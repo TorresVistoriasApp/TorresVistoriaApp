@@ -1,43 +1,43 @@
 /**
  * Gera tipos TypeScript a partir do schema do backend.
- * Requer DB_PROJECT_ID no ambiente (ou .env.local).
+ * Valida destino antes de chamar a CLI (sem inferir apenas de TORRES_ENV).
  *
- * Uso: npm run db:types
+ * Uso:
+ *   npm run db:types              — remoto (link ou DB_PROJECT_ID alinhados)
+ *   npm run db:types -- --local   — Postgres local (exige TORRES_DB_TYPES_LOCAL=1)
  */
 import { execSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DB_TYPES_LOCAL_CONFIRM_ENV,
+  evaluateDbTypesDestination,
+} from "./lib/db-types-guard.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const localMode = process.argv.includes("--local");
 
-function loadEnvLocal() {
-  try {
-    const content = readFileSync(join(root, ".env.local"), "utf8");
-    for (const line of content.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      const value = trimmed.slice(eq + 1).trim();
-      if (!process.env[key]) process.env[key] = value;
-    }
-  } catch {
-    // .env.local opcional quando DB_PROJECT_ID já está no ambiente
-  }
-}
+const destination = evaluateDbTypesDestination({
+  repoRoot: root,
+  localMode,
+});
 
-loadEnvLocal();
-
-const projectId = process.env.DB_PROJECT_ID;
-if (!projectId) {
-  console.error("Defina DB_PROJECT_ID em .env.local ou no ambiente antes de gerar tipos.");
+if (!destination.ok) {
+  console.error(destination.message);
   process.exit(1);
 }
 
-const output = execSync(`npx supabase gen types typescript --project-id ${projectId}`, {
+let cliCommand;
+if (destination.mode === "local") {
+  cliCommand = "npx supabase gen types typescript --local";
+} else {
+  cliCommand = `npx supabase gen types typescript --project-id ${destination.projectRef}`;
+}
+
+const output = execSync(cliCommand, {
   encoding: "utf8",
+  cwd: root,
 });
 
 const header = `/**
@@ -49,3 +49,8 @@ const header = `/**
 
 writeFileSync(join(root, "src/infra/supabase/database.types.ts"), header + output, "utf8");
 console.log("src/infra/supabase/database.types.ts atualizado");
+if (destination.mode === "local") {
+  console.log(`Modo: local (${DB_TYPES_LOCAL_CONFIRM_ENV} confirmado).`);
+} else {
+  console.log("Modo: remoto (destino validado contra link/DB_PROJECT_ID e produção versionada).");
+}

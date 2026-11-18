@@ -7,18 +7,36 @@ function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
     throw new Error(
-      `Defina ${name} no ambiente (ou em .env.local) para rodar E2E autenticado. Não versionamos senhas.`,
+      `Defina ${name} no ambiente (ou em .env.staging.local quando TORRES_E2E_STAGING=1). Não versionamos senhas.`,
     );
   }
   return value;
 }
 
+function isStagingE2eMode(): boolean {
+  return process.env.TORRES_E2E_STAGING === "1";
+}
+
 function credentialsFor(role: DemoRole) {
   if (role === "superAdmin") {
+    if (isStagingE2eMode()) {
+      return {
+        email: requireEnv("E2E_STAGING_ADMIN_EMAIL"),
+        password: requireEnv("E2E_STAGING_ADMIN_PASSWORD"),
+        profileName: process.env.E2E_STAGING_ADMIN_NAME?.trim() || "Admin Staging",
+      };
+    }
     return {
       email: requireEnv("E2E_ADMIN_EMAIL"),
       password: requireEnv("E2E_ADMIN_PASSWORD"),
       profileName: process.env.E2E_ADMIN_NAME?.trim() || "Torres Vistorias Admin",
+    };
+  }
+  if (isStagingE2eMode()) {
+    return {
+      email: requireEnv("E2E_STAGING_INSPECTOR_EMAIL"),
+      password: requireEnv("E2E_STAGING_INSPECTOR_PASSWORD"),
+      profileName: process.env.E2E_STAGING_INSPECTOR_NAME?.trim() || "Vistoriador Staging",
     };
   }
   return {
@@ -54,9 +72,17 @@ export async function loginAsDemo(page: Page, role: DemoRole = "vistoriador"): P
     }
 
     if (await challengeGate.isVisible().catch(() => false)) {
-      const secret = process.env.E2E_ADMIN_TOTP_SECRET?.replace(/\s+/g, "");
+      const secret = (
+        isStagingE2eMode()
+          ? process.env.E2E_STAGING_ADMIN_TOTP_SECRET
+          : process.env.E2E_ADMIN_TOTP_SECRET
+      )?.replace(/\s+/g, "");
       if (!secret) {
-        throw new Error("Defina E2E_ADMIN_TOTP_SECRET para completar o MFA do admin no E2E.");
+        throw new Error(
+          isStagingE2eMode()
+            ? "Defina E2E_STAGING_ADMIN_TOTP_SECRET para completar o MFA do admin no E2E de staging."
+            : "Defina E2E_ADMIN_TOTP_SECRET para completar o MFA do admin no E2E.",
+        );
       }
       await page.locator("#mfa-challenge-code").fill(generateTotp(secret));
       await page.getByRole("button", { name: /Confirmar código/i }).click();

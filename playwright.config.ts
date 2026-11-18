@@ -1,31 +1,19 @@
 import { defineConfig, devices } from "@playwright/test";
-import fs from "node:fs";
-import path from "node:path";
+import { buildPlaywrightStagingWebServer } from "./scripts/lib/playwright-staging-webserver.mjs";
+import { loadPlaywrightStagingEnv } from "./tests/e2e/load-staging-playwright-env.mjs";
 
 const PORT = Number(process.env.PLAYWRIGHT_PORT ?? 5174);
 const baseURL = `http://127.0.0.1:${PORT}`;
 
-function loadEnvLocal(): Record<string, string> {
-  const envPath = path.resolve(".env.local");
-  if (!fs.existsSync(envPath)) return {};
-  const vars: Record<string, string> = {};
-  for (const line of fs.readFileSync(envPath, "utf8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq === -1) continue;
-    vars[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-  }
-  return vars;
-}
-
-const localEnv = loadEnvLocal();
+/** Valida staging e aplica variáveis do arquivo (sem fallback para .env.local). */
+const localEnv = loadPlaywrightStagingEnv();
 for (const [key, value] of Object.entries(localEnv)) {
-  if (process.env[key] === undefined) process.env[key] = value;
+  process.env[key] = value;
 }
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  globalSetup: "./tests/e2e/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
@@ -42,14 +30,5 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
   ],
-  webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${PORT}`,
-    url: baseURL,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-    env: {
-      ...localEnv,
-      VITE_DEMO_MODE: "false",
-    },
-  },
+  webServer: buildPlaywrightStagingWebServer({ port: PORT, localEnv }),
 });

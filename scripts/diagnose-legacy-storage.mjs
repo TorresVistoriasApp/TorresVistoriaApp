@@ -9,7 +9,12 @@
  *   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/diagnose-legacy-storage.mjs
  */
 
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
+import { evaluateLegacyStorageRemoteTarget } from "./lib/legacy-storage-target-guard.mjs";
+
+const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function requireEnv(name) {
   const value = process.env[name];
@@ -66,7 +71,18 @@ async function listAll(supabase, bucket, prefix = "") {
 }
 
 async function main() {
-  const supabase = createClient(requireEnv("SUPABASE_URL"), requireEnv("SUPABASE_SERVICE_ROLE_KEY"), {
+  const supabaseUrl = requireEnv("SUPABASE_URL");
+  const targetGuard = evaluateLegacyStorageRemoteTarget({
+    repoRoot,
+    supabaseUrl,
+    intent: "read",
+  });
+  if (!targetGuard.ok) {
+    console.error(targetGuard.message);
+    process.exit(1);
+  }
+
+  const supabase = createClient(supabaseUrl, requireEnv("SUPABASE_SERVICE_ROLE_KEY"), {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 

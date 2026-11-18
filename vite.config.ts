@@ -13,7 +13,13 @@ const HEAVY_CHUNK_IGNORE = [
   "**/charts-*.js",
 ];
 
+const stagingDev = process.env.TORRES_STAGING_DEV === "1";
+
 export default defineConfig({
+  /** Com dev:staging, não carrega .env.local do disco — só variáveis injetadas pelo script. */
+  envDir: stagingDev
+    ? path.resolve(import.meta.dirname, "scripts/vite-staging-envdir")
+    : process.cwd(),
   server: {
     port: 3000,
     strictPort: true,

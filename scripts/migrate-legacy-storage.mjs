@@ -8,11 +8,70 @@
  * Uso:
  *   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/migrate-legacy-storage.mjs
  *   node scripts/migrate-legacy-storage.mjs --dry-run
+ *   node scripts/migrate-legacy-storage.mjs --plan-from-export=./pending-export.json
+ *
+ * `--dry-run`: consulta remota (select), sem escrita.
+ * `--plan-from-export`: somente arquivo local JSON — sem rede nem credenciais.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
+import { evaluateLegacyStorageRemoteTarget } from "./lib/legacy-storage-target-guard.mjs";
+import {
+  buildLegacyStoragePlanSummary,
+  parseLegacyStoragePendingExport,
+} from "./lib/legacy-storage-plan.mjs";
 
 const DRY_RUN = process.argv.includes("--dry-run");
+const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function getPlanExportPath() {
+  const eq = process.argv.find((arg) => arg.startsWith("--plan-from-export="));
+  if (eq) return eq.slice("--plan-from-export=".length);
+  const idx = process.argv.indexOf("--plan-from-export");
+  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1];
+  return null;
+}
+
+function runPlanFromExport(exportPath) {
+  const resolved = path.isAbsolute(exportPath)
+    ? exportPath
+    : path.join(process.cwd(), exportPath);
+  let rawText;
+  try {
+    rawText = fs.readFileSync(resolved, "utf8");
+  } catch {
+    console.error("Não foi possível ler o arquivo de export para planejamento local.");
+    process.exit(1);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    console.error("Export inválido: JSON malformado.");
+    process.exit(1);
+  }
+
+  const rowsResult = parseLegacyStoragePendingExport(parsed);
+  if (!rowsResult.ok) {
+    console.error(rowsResult.message);
+    process.exit(1);
+  }
+
+  console.log(buildLegacyStoragePlanSummary(rowsResult.rows));
+  console.log(
+    "\nPlanejamento estritamente local — não valida buckets nem objetos no Storage remoto.",
+  );
+}
+
+const planExportPath = getPlanExportPath();
+if (planExportPath) {
+  runPlanFromExport(planExportPath);
+  process.exit(0);
+}
 
 function requireEnv(name) {
   const value = process.env[name];
@@ -23,8 +82,20 @@ function requireEnv(name) {
   return value;
 }
 
+const supabaseUrl = requireEnv("SUPABASE_URL");
+
+const targetGuard = evaluateLegacyStorageRemoteTarget({
+  repoRoot,
+  supabaseUrl,
+  intent: DRY_RUN ? "read" : "write",
+});
+if (!targetGuard.ok) {
+  console.error(targetGuard.message);
+  process.exit(1);
+}
+
 const supabase = createClient(
-  requireEnv("SUPABASE_URL"),
+  supabaseUrl,
   requireEnv("SUPABASE_SERVICE_ROLE_KEY"),
   { auth: { persistSession: false, autoRefreshToken: false } },
 );
