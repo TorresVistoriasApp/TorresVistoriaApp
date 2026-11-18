@@ -1,0 +1,160 @@
+openapi: 3.1.0
+info:
+  title: Torres Vistorias API
+  version: 0.1.0-skeleton
+  description: |
+    Contrato HTTP planejado para a API independente do Torres Vistorias (Fase S1.0 — esqueleto).
+
+    **Não há implementação de servidor nesta fase.** Endpoints funcionais serão adicionados
+    conforme o backend e a migração gradual do frontend saírem do Supabase (PostgREST/Auth/Storage/Edge).
+
+    Autenticação por sessão em cookie `HttpOnly` é **arquitetura planejada**; não está implementada no repositório nesta fase.
+  contact:
+    name: Torres Vistorias
+  license:
+    name: Proprietary
+
+servers:
+  - url: http://127.0.0.1:3001/api/v1
+    description: Desenvolvimento local (backend futuro — URL e porta sujeitas a confirmação na S1.1+)
+
+tags:
+  - name: system
+    description: Saúde e metadados da API
+  - name: auth
+    description: Autenticação e sessão (planejado)
+  - name: tenant
+    description: Empresa, settings e contexto do tenant (planejado)
+  - name: inspections
+    description: Vistorias, checklist e ciclo de vida (planejado)
+  - name: media
+    description: Fotos e armazenamento autorizado (planejado)
+  - name: official-reports
+    description: Laudos oficiais PREPARE/SEAL (planejado)
+  - name: public
+    description: Operações públicas sem sessão de tenant (planejado)
+  - name: platform
+    description: Administração da plataforma SaaS (planejado)
+  - name: consumer
+    description: Torres Consulta B2C (planejado)
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [system]
+      summary: Verificação de saúde da API
+      description: Endpoint de liveness/readiness para desenvolvimento e operações. Não exige autenticação.
+      security: []
+      responses:
+        "200":
+          description: API respondendo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Dependências indisponíveis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: torres_session
+      description: |
+        Sessão server-side planejada (cookie HttpOnly, Secure, SameSite).
+        **Não implementada na Fase S1.0.** Rotas protegidas futuras referenciarão este scheme.
+
+  schemas:
+    ErrorDetail:
+      type: object
+      description: Item opcional de detalhe de validação ou contexto
+      additionalProperties: true
+
+    ErrorBody:
+      type: object
+      required: [code, message, correlationId]
+      properties:
+        code:
+          type: string
+          description: Código estável legível por máquina (ex. INSPECTION_NOT_FOUND)
+          examples: [VALIDATION_ERROR]
+        message:
+          type: string
+          description: Mensagem segura para o cliente (sem detalhes internos)
+        correlationId:
+          type: string
+          description: Identificador de correlação para logs no servidor
+        details:
+          type: array
+          items:
+            $ref: "#/components/schemas/ErrorDetail"
+          description: Detalhes opcionais (ex. campos de formulário)
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+          description: Versão do contrato ou build do serviço (quando existir)
+
+  responses:
+    BadRequest:
+      description: Requisição inválida
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Não autenticado
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: Sem permissão ou fora do tenant
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Recurso inexistente ou não visível
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    TooManyRequests:
+      description: Limite de taxa excedido
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    InternalError:
+      description: Erro interno
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+# Rotas de negócio serão adicionadas em fases posteriores, alinhadas ao inventário S0.8/S0.9.
+# Exemplo futuro (comentado — não faz parte do contrato ativo):
+# /inspections/{inspectionId}/official-report/prepare:
+#   post:
+#     tags: [official-reports]
+#     security: [{ cookieAuth: [] }]
