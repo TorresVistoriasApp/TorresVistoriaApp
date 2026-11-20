@@ -5,21 +5,6 @@ CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$;
 
-CREATE OR REPLACE FUNCTION public.get_user_company_id()
-RETURNS UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT company_id FROM public.profiles WHERE id = auth.uid() AND deleted_at IS NULL LIMIT 1;
-$$;
-
-CREATE OR REPLACE FUNCTION public.get_user_role()
-RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT role::TEXT FROM public.profiles WHERE id = auth.uid() AND deleted_at IS NULL LIMIT 1;
-$$;
-
-CREATE OR REPLACE FUNCTION public.is_super_admin()
-RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT COALESCE(public.get_user_role() = 'SUPER_ADMIN', FALSE);
-$$;
-
 CREATE TABLE public.companies (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL, document TEXT, email TEXT, phone TEXT, logo_url TEXT,
@@ -51,6 +36,21 @@ CREATE TABLE public.profiles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), deleted_at TIMESTAMPTZ,
   CONSTRAINT profiles_role_check CHECK (role IN ('SUPER_ADMIN', 'VISTORIADOR'))
 );
+
+CREATE OR REPLACE FUNCTION public.get_user_company_id()
+RETURNS UUID LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT company_id FROM public.profiles WHERE id = auth.uid() AND deleted_at IS NULL LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_user_role()
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT role::TEXT FROM public.profiles WHERE id = auth.uid() AND deleted_at IS NULL LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_super_admin()
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT COALESCE(public.get_user_role() = 'SUPER_ADMIN', FALSE);
+$$;
 
 CREATE TABLE public.settings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), company_id UUID NOT NULL UNIQUE REFERENCES public.companies(id),
