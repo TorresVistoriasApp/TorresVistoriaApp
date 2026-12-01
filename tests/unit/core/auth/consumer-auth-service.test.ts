@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   signInWithPassword: vi.fn(),
@@ -47,6 +47,11 @@ describe("consumerAuthService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getSelfInspector.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    // Testes de prazo fixam o relógio; os demais voltam ao relógio real.
+    vi.useRealTimers();
   });
 
   it("signIn aceita consumidor com perfil ativo", async () => {
@@ -130,6 +135,10 @@ describe("consumerAuthService", () => {
   });
 
   it("signIn permite conta em exclusão pendente dentro do prazo", async () => {
+    // Relógio fixo antes do prazo: o teste não pode depender do dia em que roda.
+    // Só `Date` é falsificado; promises e timers dos mocks seguem reais.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-01T00:00:00Z"));
     mocks.signInWithPassword.mockResolvedValue({ user: { id: "user-1" } });
     mocks.getSelf.mockResolvedValue({
       ...consumerProfile,
@@ -149,7 +158,31 @@ describe("consumerAuthService", () => {
     expect(mocks.signOut).not.toHaveBeenCalled();
   });
 
+  it("signIn rejeita conta cujo prazo vence exatamente agora (prazo <= agora)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    mocks.signInWithPassword.mockResolvedValue({ user: { id: "user-1" } });
+    mocks.getSelf.mockResolvedValue({
+      ...consumerProfile,
+      account_status: "pending_deletion",
+      deletion_requested_at: "2026-01-01T00:00:00Z",
+      deletion_scheduled_at: "2026-12-01T00:00:00Z",
+    });
+
+    await expect(
+      consumerAuthService.signIn({
+        email: "c@test.com",
+        password: "SenhaForte1!",
+        acceptTerms: true,
+      }),
+    ).rejects.toThrow("prazo de recuperação");
+
+    expect(mocks.signOut).toHaveBeenCalled();
+  });
+
   it("signIn rejeita conta com prazo de recuperação expirado", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-01T00:00:00Z"));
     mocks.signInWithPassword.mockResolvedValue({ user: { id: "user-1" } });
     mocks.getSelf.mockResolvedValue({
       ...consumerProfile,

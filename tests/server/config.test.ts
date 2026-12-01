@@ -124,6 +124,50 @@ describe("configurações inválidas", () => {
   });
 });
 
+describe("P1.2 — configuração do PostgreSQL", () => {
+  it("padrões do pool", () => {
+    expect(loadConfig({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL }).database).toMatchObject({
+      tls: "unspecified",
+      tlsCaFile: null,
+      poolMax: 10,
+      connectTimeoutMs: 5_000,
+      idleTimeoutMs: 30_000,
+      statementTimeoutMs: 15_000,
+      healthTimeoutMs: 2_000,
+    });
+  });
+
+  it("recusa parâmetros de TLS na URL (o pg os faria prevalecer sobre DATABASE_TLS)", () => {
+    for (const param of ["sslmode=disable", "sslmode=no-verify", "ssl=true", "sslrootcert=/x.pem"]) {
+      const error = expectConfigError(
+        { NODE_ENV: "test", DATABASE_URL: `${FAKE_DB_URL}?${param}`, DATABASE_TLS: "verify" },
+        "não deve conter parâmetros de TLS",
+      );
+      expect(error.message).not.toContain("senha_ficticia");
+    }
+  });
+
+  it("CA só com verify; statement timeout menor que o do handler", () => {
+    expectConfigError(
+      { NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_TLS_CA_FILE: "/ca.pem" },
+      "DATABASE_TLS_CA_FILE exige DATABASE_TLS=verify",
+    );
+    expectConfigError(
+      { NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_STATEMENT_TIMEOUT_MS: "30000" },
+      "DATABASE_STATEMENT_TIMEOUT_MS deve ser menor",
+    );
+    expect(
+      loadConfig({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_TLS: "verify", DATABASE_TLS_CA_FILE: "/ca.pem" })
+        .database?.tlsCaFile,
+    ).toBe("/ca.pem");
+  });
+
+  it("valida faixas do pool", () => {
+    expectConfigError({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_POOL_MAX: "0" }, "DATABASE_POOL_MAX");
+    expectConfigError({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_POOL_MAX: "500" }, "DATABASE_POOL_MAX");
+  });
+});
+
 describe("rate limit", () => {
   it("ligado por padrão com limites documentados", () => {
     expect(loadConfig({ NODE_ENV: "test" }).rateLimit).toEqual({

@@ -12,12 +12,16 @@ import {
   type LogDestination,
 } from "./infra/logging/logger.ts";
 import { createTrustedPeerMatcher } from "./infra/http/trusted-proxy.ts";
+import { registerDatabase } from "./infra/database/database-plugin.ts";
+import type { Database } from "./infra/database/postgres.ts";
 import { healthRoutes } from "./modules/health/health.routes.ts";
 
 export interface BuildAppOptions {
   config: ApiConfig;
   /** Destino alternativo dos logs (testes). Padrão: stdout. */
   logDestination?: LogDestination;
+  /** Banco injetado (testes). Ausente: pool real a partir de `config.database`. */
+  database?: Database | null;
 }
 
 /**
@@ -26,7 +30,7 @@ export interface BuildAppOptions {
  * Novos domínios (auth, vistorias, laudos, pagamentos, webhooks...) entram como
  * plugins em `modules/<dominio>/` registrados abaixo, de preferência sob `/api/v1`.
  */
-export async function buildApp({ config, logDestination }: BuildAppOptions): Promise<FastifyInstance> {
+export async function buildApp({ config, logDestination, database }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
 
@@ -93,6 +97,7 @@ export async function buildApp({ config, logDestination }: BuildAppOptions): Pro
   }
 
   registerOpenApi(app, config);
+  registerDatabase(app, { config, ...(database !== undefined ? { database } : {}) });
 
   void app.register(healthRoutes, {
     serviceName: SERVICE_NAME,

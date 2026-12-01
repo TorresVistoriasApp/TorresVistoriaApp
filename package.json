@@ -30,7 +30,12 @@
     "api:build": "npm run build --workspace=server",
     "api:start": "npm run start --workspace=server",
     "api:typecheck": "npm run typecheck --workspace=server",
-    "test:api": "vitest run tests/server"
+    "test:api": "vitest run tests/server",
+    "api:db:up": "docker compose -f infra/postgres/compose.yaml up -d --wait",
+    "api:db:status": "docker compose -f infra/postgres/compose.yaml ps",
+    "api:db:logs": "docker compose -f infra/postgres/compose.yaml logs --tail=100 postgres",
+    "api:db:down": "docker compose -f infra/postgres/compose.yaml down",
+    "api:db:reset": "docker compose -f infra/postgres/compose.yaml down --volumes"
   },
   "workspaces": [
     "server"

@@ -76,7 +76,24 @@ export interface ApiConfig {
   /** Versão publicada (ex.: tag ou SHA do CI). `null` quando não informada. */
   version: string | null;
   /** `null` quando DATABASE_URL não foi configurada. */
-  database: { url: Secret<string>; tls: DatabaseTlsMode } | null;
+  database: DatabaseConfig | null;
+}
+
+export interface DatabaseConfig {
+  url: Secret<string>;
+  tls: DatabaseTlsMode;
+  /** Arquivo PEM da CA do provedor (opcional; com `verify`, sem ele usa as CAs do sistema). */
+  tlsCaFile: string | null;
+  /** Conexões simultâneas por processo. */
+  poolMax: number;
+  /** Prazo para obter/abrir uma conexão. */
+  connectTimeoutMs: number;
+  /** Conexão ociosa é fechada após este tempo. */
+  idleTimeoutMs: number;
+  /** Limite por comando, aplicado no servidor (`statement_timeout`) e no cliente. */
+  statementTimeoutMs: number;
+  /** Prazo do `SELECT 1` do /health/ready. */
+  healthTimeoutMs: number;
 }
 
 export class ConfigError extends Error {
@@ -159,7 +176,16 @@ const rawSchema = z.object({
       errorMap: () => ({ message: "DATABASE_TLS deve ser disable ou verify." }),
     })
     .optional(),
+  DATABASE_TLS_CA_FILE: z.string().optional(),
+  DATABASE_POOL_MAX: positiveInt("DATABASE_POOL_MAX", 1, 100, 10),
+  DATABASE_CONNECT_TIMEOUT_MS: milliseconds("DATABASE_CONNECT_TIMEOUT_MS", 500, 60_000, 5_000),
+  DATABASE_IDLE_TIMEOUT_MS: milliseconds("DATABASE_IDLE_TIMEOUT_MS", 1_000, 600_000, 30_000),
+  DATABASE_STATEMENT_TIMEOUT_MS: milliseconds("DATABASE_STATEMENT_TIMEOUT_MS", 100, 300_000, 15_000),
+  DATABASE_HEALTH_TIMEOUT_MS: milliseconds("DATABASE_HEALTH_TIMEOUT_MS", 100, 30_000, 2_000),
 });
+
+/** Parâmetros de TLS na URL sobrescrevem as opções do pool no `pg`; TLS é definido só por DATABASE_TLS. */
+const URL_TLS_PARAMS = ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "sslpassword", "uselibpqcompat"];
 
 const DEFAULT_LOG_LEVEL: Record<RuntimeEnv, LogLevel> = {
   development: "debug",
@@ -243,8 +269,20 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   if (isProduction && raw.DATABASE_URL === undefined) {
     issues.push("DATABASE_URL é obrigatória em production.");
   }
+  if (raw.DATABASE_URL !== undefined && isPostgresUrl(raw.DATABASE_URL)) {
+    const params = new URL(raw.DATABASE_URL).searchParams;
+    if (URL_TLS_PARAMS.some((name) => params.has(name))) {
+      issues.push("DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use DATABASE_TLS.");
+    }
+  }
   if (raw.DATABASE_TLS !== undefined && raw.DATABASE_URL === undefined) {
     issues.push("DATABASE_TLS exige DATABASE_URL.");
+  }
+  if (raw.DATABASE_TLS_CA_FILE !== undefined && raw.DATABASE_TLS !== "verify") {
+    issues.push("DATABASE_TLS_CA_FILE exige DATABASE_TLS=verify.");
+  }
+  if (raw.DATABASE_URL !== undefined && raw.DATABASE_STATEMENT_TIMEOUT_MS >= raw.API_HANDLER_TIMEOUT_MS) {
+    issues.push("DATABASE_STATEMENT_TIMEOUT_MS deve ser menor que API_HANDLER_TIMEOUT_MS.");
   }
   if (isProduction && raw.API_DOCS_ENABLED === true) {
     issues.push("API_DOCS_ENABLED não pode ser habilitada em production.");
@@ -313,7 +351,16 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
     },
     version: raw.API_VERSION ?? null,
     database: raw.DATABASE_URL
-      ? { url: new Secret(raw.DATABASE_URL), tls: raw.DATABASE_TLS ?? "unspecified" }
+      ? {
+          url: new Secret(raw.DATABASE_URL),
+          tls: raw.DATABASE_TLS ?? "unspecified",
+          tlsCaFile: raw.DATABASE_TLS_CA_FILE ?? null,
+          poolMax: raw.DATABASE_POOL_MAX,
+          connectTimeoutMs: raw.DATABASE_CONNECT_TIMEOUT_MS,
+          idleTimeoutMs: raw.DATABASE_IDLE_TIMEOUT_MS,
+          statementTimeoutMs: raw.DATABASE_STATEMENT_TIMEOUT_MS,
+          healthTimeoutMs: raw.DATABASE_HEALTH_TIMEOUT_MS,
+        }
       : null,
   };
 }
@@ -334,5 +381,6 @@ export function describeConfig(config: ApiConfig) {
     version: config.version,
     databaseConfigured: config.database !== null,
     databaseTls: config.database?.tls ?? null,
+    databasePoolMax: config.database?.poolMax ?? null,
   };
 }

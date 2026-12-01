@@ -1,0 +1,30 @@
+# PostgreSQL LOCAL para desenvolvimento do backend (server/).
+#
+# - Independente do Supabase; sem dados reais; nunca use para produção.
+# - Credenciais só por variáveis: copie .env.example para .env (ignorado pelo Git).
+# - Porta publicada apenas em 127.0.0.1 (não fica acessível na rede local).
+# - Dados persistem no volume "torres_pg_data" (apague com: npm run api:db:reset).
+#
+# Uso (na raiz do repositório): npm run api:db:up | api:db:status | api:db:down
+name: torres-local
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?defina POSTGRES_USER em infra/postgres/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD em infra/postgres/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-torres_dev}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - torres_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  torres_pg_data:
