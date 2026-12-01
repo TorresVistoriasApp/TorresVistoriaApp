@@ -116,6 +116,43 @@ export default tseslint.config(
     files: ["scripts/**/*.mjs", "*.config.{js,ts}"],
     languageOptions: { globals: globals.node },
   },
+  {
+    // Backend próprio: Node, independente do Supabase e do código do frontend.
+    files: ["server/**/*.ts", "tests/server/**/*.ts"],
+    languageOptions: { globals: globals.node },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@supabase/*", "supabase"],
+              message: "O backend próprio não depende do Supabase (SDK, PostgREST ou Edge Functions).",
+            },
+            {
+              group: ["@/*"],
+              message: "O backend não importa código do frontend (`src/`).",
+            },
+            {
+              regex: "^(\\.\\./)+src(/|$)",
+              message: "O backend não importa código do frontend (`src/`).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Variáveis de ambiente só em server/src/config (validação) e server/src/main.ts (entrada).
+    files: ["server/src/**/*.ts"],
+    ignores: ["server/src/config/**", "server/src/main.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        { object: "process", property: "env", message: "Use o ApiConfig validado em server/src/config." },
+      ],
+    },
+  },
   ...MODULES.map((owner) => ({
     files: [`src/modules/${owner}/**/*.{ts,tsx}`],
     rules: {

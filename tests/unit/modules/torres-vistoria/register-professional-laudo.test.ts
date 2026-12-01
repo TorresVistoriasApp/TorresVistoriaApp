@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Inspection } from "@/modules/torres-vistoria/services/inspection-service";
 
 const invokeCreateReport = vi.fn();
@@ -32,22 +32,36 @@ const inspection = {
   plate: "ABC1D23",
 } as Inspection;
 
-describe("P.5 — registerProfessionalLaudo chama create-report duas vezes", () => {
-  beforeEach(() => {
-    vi.stubGlobal("window", {
-      setTimeout,
-      clearTimeout,
-      document: {
-        createElement: () => ({ href: "", download: "", rel: "", click: vi.fn() }),
-      },
-    });
-    vi.stubGlobal("document", {
+function stubBrowserGlobals() {
+  vi.stubGlobal("window", {
+    setTimeout,
+    clearTimeout,
+    document: {
       createElement: () => ({ href: "", download: "", rel: "", click: vi.fn() }),
-    });
-    Object.assign(URL, {
-      createObjectURL: () => "blob:test",
-      revokeObjectURL: () => undefined,
-    });
+    },
+  });
+  vi.stubGlobal("document", {
+    createElement: () => ({ href: "", download: "", rel: "", click: vi.fn() }),
+  });
+  Object.assign(URL, {
+    createObjectURL: () => "blob:test",
+    revokeObjectURL: () => undefined,
+  });
+}
+
+describe("P.5 — registerProfessionalLaudo chama create-report duas vezes", () => {
+  // Pré-carrega o grafo de módulos do pdf-service (pdf-lib, fontes, doc-definition)
+  // fora do timeout do 1º teste. Sob a suíte paralela esse import levava >5s e
+  // derrubava o teste; a promise pendente então consumia os mocks do teste seguinte.
+  // Mesmos stubs do beforeEach, para que o import ocorra nas mesmas condições de antes.
+  // Timeout só deste hook; o timeout global não muda.
+  beforeAll(async () => {
+    stubBrowserGlobals();
+    await import("@/modules/torres-vistoria/services/pdf-service");
+  }, 30_000);
+
+  beforeEach(() => {
+    stubBrowserGlobals();
     invokeCreateReport.mockReset();
     generateLaudoPdf.mockReset();
     laudoPdfBlobToBase64.mockReset();
