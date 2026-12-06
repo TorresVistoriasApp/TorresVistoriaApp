@@ -1,10 +1,17 @@
+import { createRequire } from "node:module";
+import path from "node:path";
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { ConfigError, describeConfig, loadConfig } from "../../server/src/config/env.ts";
 import { Secret } from "../../server/src/config/secret.ts";
 
 const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste";
-const PROD = { NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL };
+// Allowlists CSRF dos produtos: obrigatórias em production desde a P1.3.3B.2.
+const PROD_AUTH_ORIGINS = {
+  AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
+  AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
+};
+const PROD = { NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL, ...PROD_AUTH_ORIGINS };
 
 function expectConfigError(source: Record<string, string>, fragment: string): ConfigError {
   try {
@@ -301,5 +308,190 @@ describe("B2 — URL do banco protegida", () => {
 
   it("TLS fica unspecified quando não informado", () => {
     expect(loadConfig({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL }).database?.tls).toBe("unspecified");
+  });
+});
+
+describe("E7.1B — Zod 4: mensagens próprias em português", () => {
+  /** Mensagens padrão do Zod (em inglês) que nunca devem chegar ao ConfigError. */
+  const GENERIC_ZOD_MESSAGE = /Invalid (input|option|value|type)|expected|received|Too (big|small)/i;
+
+  function issuesOf(source: Record<string, string>): string[] {
+    try {
+      loadConfig(source);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      return (error as ConfigError).issues;
+    }
+    throw new Error("loadConfig deveria ter falhado");
+  }
+
+  it("o backend carrega o Zod 4 (instalado só no workspace server)", () => {
+    const requireFromServer = createRequire(path.resolve("server/src/config/env.ts"));
+    const zodPackage = requireFromServer("zod/package.json") as { version: string };
+    expect(zodPackage.version).toMatch(/^4\./);
+  });
+
+  it("NODE_ENV ausente, vazio e desconhecido têm mensagens distintas e exatas", () => {
+    const required = ["NODE_ENV é obrigatória (development, test ou production)."];
+    expect(issuesOf({})).toEqual(required);
+    expect(issuesOf({ NODE_ENV: "" })).toEqual(required);
+    expect(issuesOf({ NODE_ENV: "  " })).toEqual(required);
+    expect(issuesOf({ NODE_ENV: "staging-x" })).toEqual([
+      "NODE_ENV deve ser development, test ou production.",
+    ]);
+  });
+
+  it("API_LOG_LEVEL inválido", () => {
+    expect(issuesOf({ NODE_ENV: "test", API_LOG_LEVEL: "xyz" })).toEqual([
+      "API_LOG_LEVEL deve ser fatal, error, warn, info, debug, trace ou silent.",
+    ]);
+  });
+
+  it("timeout não numérico", () => {
+    expect(issuesOf({ NODE_ENV: "test", API_REQUEST_TIMEOUT_MS: "abc" })).toEqual([
+      "API_REQUEST_TIMEOUT_MS deve ser um número de milissegundos.",
+    ]);
+  });
+
+  it("flag booleana fora do enum", () => {
+    expect(issuesOf({ NODE_ENV: "test", API_DOCS_ENABLED: "talvez" })).toEqual([
+      "API_DOCS_ENABLED deve ser true, false, 1 ou 0.",
+    ]);
+  });
+
+  it("porta infinita (1e400) é rejeitada", () => {
+    expect(issuesOf({ NODE_ENV: "test", API_PORT: "1e400" })).toEqual(["API_PORT deve ser um número."]);
+  });
+
+  it("porta e limites numéricos mantêm as mensagens de faixa e de inteiro", () => {
+    expect(issuesOf({ NODE_ENV: "test", API_PORT: "abc" })).toEqual(["API_PORT deve ser um número."]);
+    expect(issuesOf({ NODE_ENV: "test", API_PORT: "70000" })).toEqual(["API_PORT deve estar entre 1 e 65535."]);
+    expect(issuesOf({ NODE_ENV: "test", API_PORT: "80.5" })).toEqual(["API_PORT deve ser inteiro."]);
+    expect(issuesOf({ NODE_ENV: "test", API_RATE_LIMIT_MAX: "abc" })).toEqual([
+      "API_RATE_LIMIT_MAX deve ser um número.",
+    ]);
+    expect(issuesOf({ NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, DATABASE_TLS: "talvez" })).toEqual([
+      "DATABASE_TLS deve ser disable ou verify.",
+    ]);
+  });
+
+  it.each([
+    ["NODE_ENV", "staging-x"],
+    ["API_PORT", "abc"],
+    ["API_PORT", "1e400"],
+    ["API_PORT", "-1"],
+    ["API_LOG_LEVEL", "xyz"],
+    ["API_DOCS_ENABLED", "talvez"],
+    ["API_TRUST_REQUEST_ID", "talvez"],
+    ["API_REQUEST_TIMEOUT_MS", "abc"],
+    ["API_HANDLER_TIMEOUT_MS", "1e400"],
+    ["API_RATE_LIMIT_ENABLED", "talvez"],
+    ["API_RATE_LIMIT_MAX", "abc"],
+    ["API_RATE_LIMIT_HEALTH_MAX", "0"],
+    ["API_VERSION", "x".repeat(65)],
+    ["API_VERSION", "1.0 <script>"],
+    ["DATABASE_TLS", "talvez"],
+    ["DATABASE_POOL_MAX", "abc"],
+    ["DATABASE_HEALTH_TIMEOUT_MS", "abc"],
+  ])("%s=%s: mensagem em português, nomeia a variável e não ecoa o valor", (name, value) => {
+    const source: Record<string, string> = { NODE_ENV: "test", DATABASE_URL: FAKE_DB_URL, [name]: value };
+    const issues = issuesOf(source);
+    expect(issues.length).toBeGreaterThan(0);
+    for (const issue of issues) {
+      expect(issue).not.toMatch(GENERIC_ZOD_MESSAGE);
+      expect(issue.startsWith(name)).toBe(true);
+      if (value.length > 3) expect(issue).not.toContain(value);
+    }
+  });
+
+  it("valores válidos continuam convertidos com a mesma semântica", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: FAKE_DB_URL,
+      API_PORT: "8080",
+      API_LOG_LEVEL: "warn",
+      API_DOCS_ENABLED: "0",
+      API_RATE_LIMIT_ENABLED: "1",
+      API_REQUEST_TIMEOUT_MS: "15000",
+      DATABASE_TLS: "disable",
+      ...PROD_AUTH_ORIGINS,
+    });
+    expect(config).toMatchObject({
+      env: "production",
+      port: 8080,
+      logLevel: "warn",
+      docsEnabled: false,
+      rateLimit: { enabled: true },
+      timeouts: { requestMs: 15_000 },
+    });
+    expect(config.database?.tls).toBe("disable");
+  });
+});
+
+describe("P1.3.2B — hash de senhas (Argon2id)", () => {
+  it("padrões: OWASP m=19456 KiB, t=2, p=1; concorrência 2; fila 32", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).passwordHashing).toEqual({
+      argon2id: { memoryKib: 19_456, passes: 2, parallelism: 1 },
+      maxConcurrency: 2,
+      maxQueued: 32,
+    });
+  });
+
+  it("aceita valores mais fortes dentro dos limites", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: FAKE_DB_URL,
+      PASSWORD_ARGON2_MEMORY_KIB: "65536",
+      PASSWORD_ARGON2_PASSES: "3",
+      PASSWORD_ARGON2_PARALLELISM: "2",
+      PASSWORD_HASH_MAX_CONCURRENCY: "4",
+      PASSWORD_HASH_MAX_QUEUED: "0",
+      ...PROD_AUTH_ORIGINS,
+    });
+    expect(config.passwordHashing).toEqual({
+      argon2id: { memoryKib: 65_536, passes: 3, parallelism: 2 },
+      maxConcurrency: 4,
+      maxQueued: 0,
+    });
+  });
+
+  it.each([
+    ["PASSWORD_ARGON2_MEMORY_KIB", "19455", "PASSWORD_ARGON2_MEMORY_KIB deve estar entre 19456 e 262144."],
+    ["PASSWORD_ARGON2_MEMORY_KIB", "262145", "PASSWORD_ARGON2_MEMORY_KIB deve estar entre 19456 e 262144."],
+    ["PASSWORD_ARGON2_MEMORY_KIB", "abc", "PASSWORD_ARGON2_MEMORY_KIB deve ser um número."],
+    ["PASSWORD_ARGON2_MEMORY_KIB", "19456.5", "PASSWORD_ARGON2_MEMORY_KIB deve ser inteiro."],
+    ["PASSWORD_ARGON2_PASSES", "1", "PASSWORD_ARGON2_PASSES deve estar entre 2 e 10."],
+    ["PASSWORD_ARGON2_PASSES", "11", "PASSWORD_ARGON2_PASSES deve estar entre 2 e 10."],
+    ["PASSWORD_ARGON2_PARALLELISM", "0", "PASSWORD_ARGON2_PARALLELISM deve estar entre 1 e 8."],
+    ["PASSWORD_ARGON2_PARALLELISM", "9", "PASSWORD_ARGON2_PARALLELISM deve estar entre 1 e 8."],
+    ["PASSWORD_HASH_MAX_CONCURRENCY", "0", "PASSWORD_HASH_MAX_CONCURRENCY deve estar entre 1 e 16."],
+    ["PASSWORD_HASH_MAX_CONCURRENCY", "17", "PASSWORD_HASH_MAX_CONCURRENCY deve estar entre 1 e 16."],
+    ["PASSWORD_HASH_MAX_QUEUED", "-1", "PASSWORD_HASH_MAX_QUEUED deve estar entre 0 e 1000."],
+    ["PASSWORD_HASH_MAX_QUEUED", "1001", "PASSWORD_HASH_MAX_QUEUED deve estar entre 0 e 1000."],
+  ])("%s=%s é recusada abaixo/acima da política", (name, value, message) => {
+    const error = expectConfigError({ NODE_ENV: "test", [name]: value }, name);
+    expect(error.issues).toEqual([message]);
+  });
+
+  it("memória × concorrência acima de 1 GiB é recusada", () => {
+    const error = expectConfigError(
+      { NODE_ENV: "test", PASSWORD_ARGON2_MEMORY_KIB: "262144", PASSWORD_HASH_MAX_CONCURRENCY: "5" },
+      "1 GiB",
+    );
+    expect(error.issues).toHaveLength(1);
+    expect(
+      loadConfig({ NODE_ENV: "test", PASSWORD_ARGON2_MEMORY_KIB: "262144", PASSWORD_HASH_MAX_CONCURRENCY: "4" })
+        .passwordHashing.maxConcurrency,
+    ).toBe(4);
+  });
+
+  it("describeConfig expõe só os parâmetros (não há segredo nem pepper)", () => {
+    const summary = describeConfig(loadConfig({ NODE_ENV: "test" }));
+    expect(summary.passwordHashing).toEqual({
+      argon2id: { memoryKib: 19_456, passes: 2, parallelism: 1 },
+      maxConcurrency: 2,
+      maxQueued: 32,
+    });
+    expect(JSON.stringify(summary)).not.toMatch(/pepper/i);
   });
 });

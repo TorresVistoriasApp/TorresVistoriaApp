@@ -12,7 +12,12 @@ import { useTenant, useUpdateTenant, useUpdateTenantIdentity } from "@/core/tena
 import { useUpdateUserProfile, useUploadUserAvatar } from "@/modules/admin/users/hooks/use-users";
 import { useToast } from "@/shared/hooks/use-toast";
 import { userProfileSchema, type UserProfileInput } from "@/modules/admin/users/schemas/user";
-import { companySchema, companyIdentitySchema, type CompanyInput } from "@/core/tenant/schemas/company";
+import {
+  companySchema,
+  companyIdentitySchema,
+  type CompanyFormValues,
+  type CompanyInput,
+} from "@/core/tenant/schemas/company";
 import { usePermission } from "@/core/rbac/use-permission";
 import { MaskedField } from "@/shared/components/forms/masked-fields";
 import { FormField } from "@/shared/components/forms/form-field";
@@ -155,7 +160,7 @@ function CompanySection({
   fillHeight = false,
   onCepError,
 }: {
-  form: UseFormReturn<CompanyInput>;
+  form: UseFormReturn<CompanyFormValues, unknown, CompanyInput>;
   canEdit: boolean;
   isLoading: boolean;
   dataSectionClassName?: string;
@@ -275,7 +280,7 @@ function CompanyBrandColorsSection({
   className,
   fillHeight = false,
 }: {
-  form: UseFormReturn<CompanyInput>;
+  form: UseFormReturn<CompanyFormValues, unknown, CompanyInput>;
   canEdit: boolean;
   className?: string;
   fillHeight?: boolean;
@@ -383,7 +388,7 @@ export function SettingsPage() {
     },
   });
 
-  const companyForm = useForm<CompanyInput>({
+  const companyForm = useForm<CompanyFormValues, unknown, CompanyInput>({
     resolver: zodResolver(companySchema),
     values: company
       ? {
@@ -438,7 +443,9 @@ export function SettingsPage() {
       ];
 
       if (isAdmin) {
-        tasks.push(updateCompany.mutateAsync(companyValues));
+        // Comportamento anterior preservado: envia os valores do formulário já validados
+        // por trigger(), sem parse. Com Zod 4 o tipo de entrada fica explícito.
+        tasks.push(updateCompany.mutateAsync(companyValues as CompanyInput));
       } else if (canEditCompanyIdentity) {
         tasks.push(updateCompanyIdentity.mutateAsync(companyIdentitySchema.parse(companyValues)));
       }

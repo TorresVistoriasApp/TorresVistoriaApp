@@ -8,6 +8,11 @@ const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432
 
 const apps: FastifyInstance[] = [];
 
+/** Rotas de teste do pipeline de erros, sem sessão: isenção explícita de CSRF (P1.3.3B). */
+const ERROR_PIPELINE_TEST_ROUTE = {
+  config: { auth: { csrfExempt: { reason: "teste do pipeline de erros, sem sessão" } } },
+};
+
 async function createApp(env: Record<string, string> = {}) {
   const app = await buildApp({ config: loadConfig({ NODE_ENV: "test", ...env }) });
   apps.push(app);
@@ -179,6 +184,7 @@ describe("tratamento de erros", () => {
     app.post(
       "/__test/validate",
       {
+        ...ERROR_PIPELINE_TEST_ROUTE,
         schema: {
           body: {
             type: "object",
@@ -203,7 +209,7 @@ describe("tratamento de erros", () => {
 
   it("responde 400 genérico para JSON malformado", async () => {
     const app = await createApp();
-    app.post("/__test/json", async () => ({ ok: true }));
+    app.post("/__test/json", ERROR_PIPELINE_TEST_ROUTE, async () => ({ ok: true }));
     const response = await app.inject({
       method: "POST",
       url: "/__test/json",
@@ -216,7 +222,7 @@ describe("tratamento de erros", () => {
 
   it("responde 415 para tipo de conteúdo não suportado", async () => {
     const app = await createApp();
-    app.post("/__test/json", async () => ({ ok: true }));
+    app.post("/__test/json", ERROR_PIPELINE_TEST_ROUTE, async () => ({ ok: true }));
     const response = await app.inject({
       method: "POST",
       url: "/__test/json",

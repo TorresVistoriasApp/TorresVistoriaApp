@@ -25,6 +25,9 @@ function fakeDatabase(ping: () => Promise<void> = async () => undefined): Databa
 } {
   return {
     query: vi.fn(async () => ({ rows: [], rowCount: 0 })),
+    transaction: vi.fn(async () => {
+      throw new Error("transação não usada por /health");
+    }),
     ping: vi.fn(ping),
     close: vi.fn(async () => undefined),
   };

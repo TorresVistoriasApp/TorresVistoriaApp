@@ -15,6 +15,12 @@ import { createTrustedPeerMatcher } from "./infra/http/trusted-proxy.ts";
 import { registerDatabase } from "./infra/database/database-plugin.ts";
 import type { Database } from "./infra/database/postgres.ts";
 import { healthRoutes } from "./modules/health/health.routes.ts";
+import { registerAuth } from "./modules/auth/auth-plugin.ts";
+import { corsOptionsFor, hasCorsOrigins } from "./modules/auth/http/cors-policy.ts";
+import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/principal/load-principal.ts";
+import { registerRouteAuthValidation } from "./modules/auth/route-auth-policy.ts";
+import { activeTenantRoutes } from "./modules/auth/session/active-tenant.routes.ts";
+import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
 
 export interface BuildAppOptions {
   config: ApiConfig;
@@ -22,6 +28,10 @@ export interface BuildAppOptions {
   logDestination?: LogDestination;
   /** Banco injetado (testes). Ausente: pool real a partir de `config.database`. */
   database?: Database | null;
+  /** Serviço de sessão injetado (testes). Ausente: criado sobre `app.db` (ou nenhum, sem banco). */
+  sessions?: SessionService | null;
+  /** Resolução de identidade injetada (testes). Ausente: criada sobre `app.db` (ou nenhuma, sem banco). */
+  principals?: PrincipalLoader | null;
 }
 
 /**
@@ -30,7 +40,13 @@ export interface BuildAppOptions {
  * Novos domínios (auth, vistorias, laudos, pagamentos, webhooks...) entram como
  * plugins em `modules/<dominio>/` registrados abaixo, de preferência sob `/api/v1`.
  */
-export async function buildApp({ config, logDestination, database }: BuildAppOptions): Promise<FastifyInstance> {
+export async function buildApp({
+  config,
+  logDestination,
+  database,
+  sessions,
+  principals,
+}: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
 
@@ -57,6 +73,10 @@ export async function buildApp({ config, logDestination, database }: BuildAppOpt
     forceCloseConnections: "idle",
   });
 
+  // PRIMEIRO de tudo: validação de autenticação de toda rota registrada depois
+  // daqui (CORS, documentação, saúde, produtos). Ver route-auth-policy.ts.
+  registerRouteAuthValidation(app, { environment: config.env });
+
   // Node exige headersTimeout <= requestTimeout; o padrão (60s) excederia 30s.
   app.server.headersTimeout = Math.min(60_000, config.timeouts.requestMs);
 
@@ -68,12 +88,11 @@ export async function buildApp({ config, logDestination, database }: BuildAppOpt
   });
 
   await registerSecurityHeaders(app);
-  const rateLimitPreHandler = await registerRateLimit(app, config.rateLimit);
+  // Limite geral como hook `onRequest` da aplicação, ANTES de CORS e autenticação
+  // (P1.3.6.3): cobre também 404, então o 404 não precisa de preHandler próprio.
+  await registerRateLimit(app, config.rateLimit);
 
-  registerErrorHandling(app, {
-    exposeInternalMessages: config.exposeInternalErrors,
-    notFoundPreHandler: rateLimitPreHandler,
-  });
+  registerErrorHandling(app, { exposeInternalMessages: config.exposeInternalErrors });
 
   app.addHook("onResponse", async (request, reply) => {
     request.log.info(
@@ -87,17 +106,32 @@ export async function buildApp({ config, logDestination, database }: BuildAppOpt
     );
   });
 
-  if (config.corsOrigins.length > 0) {
-    void app.register(cors, {
-      origin: config.corsOrigins,
-      credentials: true,
-      methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      exposedHeaders: ["x-request-id"],
+  // CORS por produto, coerente com as allowlists do CSRF (ver modules/auth/http/cors-policy.ts).
+  // `await`: o hook do CORS fica registrado ANTES do de sessão/CSRF, então respostas
+  // 401/403 para uma origem liberada também levam os cabeçalhos CORS (o front
+  // consegue ler o status) e o preflight é respondido antes da autenticação.
+  if (hasCorsOrigins(config)) {
+    await app.register(cors, {
+      delegator: (request, callback) => callback(null, corsOptionsFor(config, request)),
     });
   }
 
   registerOpenApi(app, config);
   registerDatabase(app, { config, ...(database !== undefined ? { database } : {}) });
+
+  // Sessões e CSRF: antes das rotas, para validar a configuração de cada uma no registro.
+  // Mesma instância do serviço de sessão para o plugin e para as rotas de sessão.
+  const sessionService =
+    sessions !== undefined ? sessions : app.db ? createSessionService({ db: app.db, config: config.session }) : null;
+  registerAuth(app, {
+    config: config.session,
+    environment: config.env,
+    sessions: sessionService,
+    principals: principals !== undefined ? principals : app.db ? createPrincipalLoader({ db: app.db }) : null,
+  });
+
+  // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
+  void app.register(activeTenantRoutes, { sessions: sessionService, sessionConfig: config.session });
 
   void app.register(healthRoutes, {
     serviceName: SERVICE_NAME,

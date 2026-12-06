@@ -4,7 +4,7 @@ import { PHOTO_CATEGORY_KEYS } from "@/modules/torres-vistoria/domain/photos/pho
 const photoCategoryEnum = z.enum(PHOTO_CATEGORY_KEYS as [string, ...string[]]);
 
 export const photoUploadSchema = z.object({
-  inspection_id: z.string().uuid(),
+  inspection_id: z.string().guid(),
   category: photoCategoryEnum,
   display_name: z.string().max(200).optional().nullable().or(z.literal("")),
   section_key: z.string().max(100).optional().nullable(),

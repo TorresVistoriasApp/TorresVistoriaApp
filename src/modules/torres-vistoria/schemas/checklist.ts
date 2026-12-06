@@ -13,7 +13,7 @@ export const checklistItemSchema = z.object({
   item_name: z.string().min(1),
   status: checklistStatusEnum.default(ChecklistStatus.NA),
   notes: z.string().max(1000).optional().nullable().or(z.literal("")),
-  photo_ids: z.array(z.string().uuid()).optional(),
+  photo_ids: z.array(z.string().guid()).optional(),
 });
 
 export const checklistCategorySchema = z.object({
@@ -23,7 +23,7 @@ export const checklistCategorySchema = z.object({
 });
 
 export const checklistBatchSchema = z.object({
-  inspectionId: z.string().uuid(),
+  inspectionId: z.string().guid(),
   categories: z.array(checklistCategorySchema),
 });
 

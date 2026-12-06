@@ -51,5 +51,7 @@ export const settingsSchema = z.object({
 });
 
 export type CompanyInput = z.infer<typeof companySchema>;
+/** Valores do formulário (entrada do schema, antes da normalização do documento). */
+export type CompanyFormValues = z.input<typeof companySchema>;
 export type CompanyIdentityInput = z.infer<typeof companyIdentitySchema>;
 export type SettingsInput = z.infer<typeof settingsSchema>;

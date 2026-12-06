@@ -2,7 +2,11 @@ import { useEffect } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { Loader2 } from "lucide-react";
-import { financialEntrySchema, type FinancialEntryInput } from "@/modules/torres-vistoria/schemas/financial";
+import {
+  financialEntrySchema,
+  type FinancialEntryFormValues,
+  type FinancialEntryInput,
+} from "@/modules/torres-vistoria/schemas/financial";
 import { FinancialEntryType } from "@/modules/torres-vistoria/domain/enums";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -60,7 +64,7 @@ export function FinancialEntryForm({
     handleSubmit,
     reset,
     formState: { errors, isSubmitting },
-  } = useForm<FinancialEntryInput>({
+  } = useForm<FinancialEntryFormValues, unknown, FinancialEntryInput>({
     resolver: zodResolver(financialEntrySchema),
     defaultValues: getDefaultValues(defaultType),
   });
@@ -150,7 +154,8 @@ export function FinancialEntryForm({
                 autoComplete="off"
                 placeholder="R$ 0,00"
                 value={
-                  field.value > 0
+                  // Entrada do schema é `unknown` (z.coerce); o campo guarda sempre número.
+                  typeof field.value === "number" && field.value > 0
                     ? maskCurrencyDecimal(String(Math.round(field.value * 100)))
                     : ""
                 }

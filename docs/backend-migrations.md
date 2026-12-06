@@ -1,0 +1,162 @@
+# Migrations do backend (PostgreSQL independente)
+
+Migrations SQL versionadas do banco do backend próprio (`server/`), executadas com
+`node-pg-migrate` 9.0.0. **Não têm relação com `supabase/migrations/`**, que continua
+sendo o histórico do Supabase (ambiente de referência durante a transição).
+
+> **Migrations nunca rodam automaticamente.** A API não aplica nada no startup.
+> Toda execução é explícita, pelos comandos abaixo.
+
+## Onde ficam
+
+| Item | Local |
+|---|---|
+| Arquivos | `server/migrations/<YYYYMMDDHHmmssSSS>_<nome>.sql` (prefixo UTC de 17 dígitos) |
+| Runner e proteções | `server/src/infra/database/migrations.ts` |
+| CLI | `server/src/migrate.ts` |
+| Histórico no banco | `public.pgmigrations` (`id`, `name`, `run_on`) |
+
+Cada arquivo tem exatamente dois blocos, separados pelos marcadores:
+
+```sql
+-- Up Migration
+CREATE ...;
+
+-- Down Migration
+DROP ...;
+```
+
+## Comandos (na raiz do repositório)
+
+| Comando | O que faz |
+|---|---|
+| `npm run api:migrate` | Aplica todas as migrations pendentes |
+| `npm run api:migrate:status` | Lista arquivos × histórico (somente leitura, não usa lock) |
+| `npm run api:migrate:down` | Reverte **uma** migration (a mais recente) |
+| `npm run api:migrate:down -- --count 2` | Reverte as N mais recentes |
+| `npm run api:migrate:create -- <nome>` | Cria um arquivo vazio com os marcadores (não acessa banco) |
+
+A conexão usa a mesma configuração validada da API (`DATABASE_URL`, `DATABASE_TLS`,
+`DATABASE_CONNECT_TIMEOUT_MS`), lida de `server/.env` (ignorado pelo Git) ou do
+ambiente. `NODE_ENV` é obrigatória, como na API. O comando sempre informa o destino
+verificado (`host:porta`), nunca a URL nem credenciais.
+
+### Pré-requisito: PostgreSQL local
+
+```bash
+npm run api:db:up        # sobe infra/postgres/compose.yaml (só 127.0.0.1:55432)
+npm run api:db:status
+```
+
+Em `server/.env`:
+
+```
+NODE_ENV=development
+DATABASE_URL=postgresql://torres_local:SUA_SENHA_LOCAL@127.0.0.1:55432/torres_dev
+DATABASE_TLS=disable
+```
+
+## Garantias do runner
+
+| Garantia | Como |
+|---|---|
+| Só banco local | Host precisa ser exatamente `localhost`, `127.0.0.1` ou `::1` (ver abaixo) |
+| Sem execução simultânea | Advisory lock do PostgreSQL (`pg_try_advisory_lock`); se outro processo estiver migrando, falha na hora |
+| Ordem | Recusa uma migration nova cujo prefixo seja anterior a uma já aplicada |
+| Atomicidade | Uma transação por migration: se falhar, nada daquela migration fica aplicado |
+| Rollback seguro | `down` reverte 1 por padrão, nunca "todas" sem `--count` |
+| Sem segredos na saída | Mensagens do runner passam por máscara de credenciais |
+
+Essas opções são fixas no código (`buildRunnerOptions`) e não podem ser relaxadas por
+variável de ambiente ou argumento.
+
+## Proteção contra bancos remotos
+
+Nesta fase, **o único destino aceito é um PostgreSQL local**. Antes de abrir qualquer
+conexão, `assertLocalDatabaseTarget`:
+
+1. exige `DATABASE_URL` válida, com esquema `postgres://` ou `postgresql://` e nome de banco;
+2. aceita **somente** os hosts `localhost`, `127.0.0.1` e `::1` — qualquer outro (Supabase,
+   pooler, IP privado, outro endereço de loopback, subdomínio parecido) é recusado;
+3. recusa os parâmetros `host`, `hostaddr` e `service` na URL, que o driver `pg` usaria para
+   trocar o destino real (ex.: `...@localhost/db?host=remoto`).
+
+**Não existe opção para desligar essa proteção** (flags como `--force` ou `--allow-remote`
+são ignoradas e o destino continua sendo verificado). Liberar staging/produção exigirá uma
+decisão própria, com um mecanismo novo e revisado — não uma variável de "bypass".
+
+As mensagens de recusa nunca contêm URL, usuário ou senha. O processo termina com código 1.
+
+## Criar uma nova migration
+
+```bash
+npm run api:migrate:create -- add-sessions-product
+```
+
+Nomes: 3 a 61 caracteres, minúsculos, dígitos, `-` ou `_`. Depois:
+
+- escreva o bloco `-- Up Migration` e o `-- Down Migration` correspondente;
+- o `down` deve remover **somente** o que o `up` criou, sem `CASCADE`;
+- nunca edite uma migration já aplicada em outro ambiente: crie uma nova;
+- não inclua dados de demonstração nem dados reais.
+
+## Verificar o histórico
+
+```bash
+npm run api:migrate:status
+```
+
+Saída: `[aplicada]` (com data), `[pendente]` ou `[sem arquivo]` (registrada no banco, mas o
+arquivo não existe — investigue antes de prosseguir).
+
+## Reverter
+
+```bash
+npm run api:migrate:down               # a mais recente
+npm run api:migrate:down -- --count 2  # as duas mais recentes
+```
+
+`npm run api:db:reset` **não** é a forma de reverter migrations: ele apaga o volume do banco
+local inteiro.
+
+## Testes
+
+| Arquivo | O que cobre | Banco |
+|---|---|---|
+| `tests/server/migrations.test.ts` | Proteção de destino, opções do runner, CLI, formato dos arquivos | Nenhum |
+| `tests/server/migrations.integration.test.ts` | Aplicar, estrutura, restrições, concorrência, lock, ordem, rollback e reaplicação | PostgreSQL local real |
+
+O teste de integração só roda com `TORRES_TEST_DATABASE_URL` apontando para localhost e
+**não altera o `torres_dev`**: cria um banco temporário `torres_migtest_<aleatório>` no mesmo
+servidor e o remove ao final. Sem a variável, é ignorado (como no CI).
+
+Para disponibilizar a variável sem expor a senha (Git Bash, na raiz):
+
+```bash
+node -e '
+const { parseEnv } = require("node:util");
+const { readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const env = parseEnv(readFileSync("infra/postgres/.env", "utf8"));
+const url = "postgresql://" + encodeURIComponent(env.POSTGRES_USER) + ":" + encodeURIComponent(env.POSTGRES_PASSWORD)
+  + "@127.0.0.1:" + (env.POSTGRES_PORT || "55432") + "/" + encodeURIComponent(env.POSTGRES_DB);
+const run = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run",
+  "tests/server/migrations.integration.test.ts", "tests/server/database.integration.test.ts"],
+  { stdio: "inherit", env: { ...process.env, TORRES_TEST_DATABASE_URL: url } });
+process.exit(run.status ?? 1);
+'
+```
+
+O resultado esperado é "passed"; "skipped" significa que a variável não chegou ao teste.
+
+## Esquema `iam` (primeira migration)
+
+`20261201183951375_create-iam-schema.sql` cria, vazias:
+
+| Tabela | Papel | Exclusão da conta |
+|---|---|---|
+| `iam.accounts` | Identidade central (e-mail normalizado e único, hash de senha opcional, status, bloqueio temporário). `id` sem default: preservará o `auth.users.id` na migração | — |
+| `iam.sessions` | Sessões opacas: só `token_hash` (SHA-256, 32 bytes) | `CASCADE` |
+| `iam.one_time_tokens` | Recuperação de senha, verificação de e-mail, convite | `CASCADE` |
+| `iam.auth_events` | Auditoria sem credenciais nem dados digitados | `SET NULL` (evento preservado) |
+| `iam.auth_attempts` | Contadores por janela (`INSERT … ON CONFLICT`) | Sem vínculo (chave é hash) |

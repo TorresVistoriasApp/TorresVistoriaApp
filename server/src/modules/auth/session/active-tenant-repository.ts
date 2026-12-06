@@ -1,0 +1,144 @@
+import type { TenantRole } from "../principal/load-principal.ts";
+import { MS, SESSION_COLUMNS, toRecord, type SessionDb, type SessionRecord, type SessionRow } from "./session-repository.ts";
+
+/**
+ * Seleção e troca da empresa ativa (P1.3.6.1). Só repositório: sem rotas.
+ *
+ * Módulo separado de session-repository.ts de propósito: lá vale o invariante
+ * de que nenhuma instrução de sessão grava auditoria (P1.3.3B.2); aqui a troca
+ * DEVE gravar `tenant_switched` junto com a mudança. Colunas, mapeamento e
+ * conversão de milissegundos são reaproveitados de session-repository.ts.
+ *
+ * Elegibilidade (as MESMAS regras nas duas instruções, e as mesmas que
+ * `loadPrincipal` aplica a cada requisição):
+ * - conta `active`;
+ * - vínculo `active` da própria conta com a empresa;
+ * - empresa `trial` ou `active`;
+ * - conta SEM administração ativa da plataforma (conflito de identidade:
+ *   `loadPrincipal` recusaria a sessão de qualquer forma).
+ * A troca exige ainda sessão `TENANT_MEMBER`, não revogada e dentro dos dois
+ * prazos.
+ */
+
+/** Empresa que a conta pode selecionar: só o necessário para a escolha. */
+export interface SelectableTenant {
+  tenantId: string;
+  /** Papel do vínculo nessa empresa (de `iam.memberships.role`). */
+  role: TenantRole;
+}
+
+/** Vínculos ativos da conta em empresas operacionais; nada sobre empresas sem vínculo ativo. */
+export const LIST_SELECTABLE_TENANTS_SQL = `SELECT m.tenant_id, m.role
+  FROM iam.memberships m
+  JOIN tenancy.tenants t ON t.id = m.tenant_id
+  JOIN iam.accounts a ON a.id = m.account_id
+ WHERE m.account_id = $1
+   AND m.status = 'active'
+   AND t.status IN ('trial', 'active')
+   AND a.status = 'active'
+   AND NOT EXISTS (
+         SELECT 1 FROM iam.platform_admins p
+          WHERE p.account_id = m.account_id AND p.status = 'active'
+       )
+ ORDER BY m.created_at, m.tenant_id`;
+
+export async function listSelectableTenants(db: SessionDb, accountId: string): Promise<SelectableTenant[]> {
+  const result = await db.query<{ tenant_id: string; role: TenantRole }>(LIST_SELECTABLE_TENANTS_SQL, [accountId]);
+  return result.rows.map((row) => ({ tenantId: row.tenant_id, role: row.role }));
+}
+
+/**
+ * Troca atômica, numa ÚNICA instrução (três CTEs que alteram dados):
+ *
+ * 1. `previous`: revoga a sessão atual com `tenant_changed` somente se TODAS
+ *    as condições de elegibilidade forem verdadeiras (compare-and-swap em
+ *    `revoked_at IS NULL`). Inelegível → nada é revogado.
+ * 2. `successor`: cria a sucessora a partir da linha revogada — novo token
+ *    (só o hash), mesma família, mesmo MFA, mesma expiração ABSOLUTA, nova
+ *    inatividade limitada pela absoluta, e a nova empresa ativa (a FK
+ *    `sessions_active_membership_fkey` ainda confere o par conta/empresa).
+ * 3. `audit`: grava `tenant_switched` com sessão anterior/nova e empresa
+ *    anterior/nova. Só identificadores; nada de token.
+ *
+ * Atomicidade: uma instrução é uma transação implícita; qualquer erro (inclusive
+ * na auditoria) desfaz as três partes.
+ *
+ * Concorrência: duas trocas com a mesma sessão disputam o lock da linha; a
+ * segunda reavalia `revoked_at IS NULL`, não encontra nada, não cria sucessora
+ * nem auditoria. Resultado: no máximo uma sucessora.
+ */
+export const SWITCH_ACTIVE_TENANT_SQL = `WITH previous AS (
+    UPDATE iam.sessions AS s
+       SET revoked_at = now(), revoked_reason = 'tenant_changed'
+      FROM iam.accounts a
+     WHERE s.id = $1
+       AND a.id = s.account_id
+       AND a.status = 'active'
+       AND s.principal_type = 'TENANT_MEMBER'
+       AND s.revoked_at IS NULL
+       AND s.idle_expires_at > now()
+       AND s.absolute_expires_at > now()
+       AND EXISTS (
+             SELECT 1
+               FROM iam.memberships m
+               JOIN tenancy.tenants t ON t.id = m.tenant_id
+              WHERE m.account_id = s.account_id
+                AND m.tenant_id = $2::uuid
+                AND m.status = 'active'
+                AND t.status IN ('trial', 'active')
+           )
+       AND NOT EXISTS (
+             SELECT 1 FROM iam.platform_admins p
+              WHERE p.account_id = s.account_id AND p.status = 'active'
+           )
+    RETURNING s.id AS previous_session_id, s.account_id, s.family_id, s.principal_type,
+              s.active_tenant_id AS previous_tenant_id, s.mfa_verified_at, s.absolute_expires_at,
+              s.user_agent_hash, s.ip_hash
+  ),
+  successor AS (
+    INSERT INTO iam.sessions AS s
+      (account_id, family_id, token_hash, principal_type, active_tenant_id, mfa_verified_at,
+       idle_expires_at, absolute_expires_at, user_agent_hash, ip_hash)
+    SELECT account_id, family_id, $3, principal_type, $2::uuid, mfa_verified_at,
+           LEAST(now() + ${MS("$4")}, absolute_expires_at), absolute_expires_at, user_agent_hash, ip_hash
+      FROM previous
+    RETURNING ${SESSION_COLUMNS}
+  ),
+  audit AS (
+    INSERT INTO iam.auth_events (account_id, event, session_id, previous_session_id, tenant_id, previous_tenant_id)
+    SELECT n.account_id, 'tenant_switched', n.id, p.previous_session_id, n.active_tenant_id, p.previous_tenant_id
+      FROM successor n
+     CROSS JOIN previous p
+    RETURNING id
+  )
+  SELECT n.*, (SELECT count(*)::int FROM audit) AS audit_count
+    FROM successor n`;
+
+export interface SwitchActiveTenantInput {
+  sessionId: string;
+  /** Empresa pedida. Formato UUID já validado pelo chamador (senão o PostgreSQL recusaria o cast). */
+  tenantId: string;
+  /** Hash do novo token (o token puro nunca chega ao banco). */
+  newTokenHash: Buffer;
+  idleTimeoutMs: number;
+}
+
+/**
+ * Executa a troca. `null` quando nada mudou: sessão já substituída, revogada
+ * ou expirada; conta inativa; tipo diferente de TENANT_MEMBER; vínculo ou
+ * empresa inelegíveis; conflito com administração da plataforma — ou porque
+ * outra troca/rotação concorrente venceu.
+ */
+export async function switchActiveTenant(db: SessionDb, input: SwitchActiveTenantInput): Promise<SessionRecord | null> {
+  const result = await db.query<SessionRow & { audit_count: number }>(SWITCH_ACTIVE_TENANT_SQL, [
+    input.sessionId,
+    input.tenantId,
+    input.newTokenHash,
+    input.idleTimeoutMs,
+  ]);
+  const row = result.rows[0];
+  if (!row) return null;
+  // Defesa: a instrução sempre grava exatamente uma auditoria junto da sucessora.
+  if (row.audit_count !== 1) throw new Error("Troca de empresa sem auditoria correspondente.");
+  return toRecord(row);
+}

@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import type { DatabaseConfig } from "../../config/env.ts";
 import { SERVICE_NAME } from "../../config/env.ts";
+import { inspectStatement, inspectTransactionStatement, type StatementRejection } from "./sql-guard.ts";
 
 /**
  * Acesso ao PostgreSQL independente (driver `pg`, sem SDK do Supabase).
@@ -23,8 +25,39 @@ export interface QueryResult<Row extends QueryResultRow = QueryResultRow> {
   rowCount: number | null;
 }
 
-export interface Database {
+/**
+ * Consultas de uma transação: TODAS pela mesma conexão reservada.
+ *
+ * - Válida só enquanto o callback de `transaction` executa; depois disso,
+ *   `query` lança `DatabaseTransactionError` (`DATABASE_TRANSACTION_CLOSED`).
+ * - Cada chamada passa por `inspectTransactionStatement` (sql-guard.ts) ANTES
+ *   de ir ao banco: uma única instrução; sem controle de transação (BEGIN,
+ *   COMMIT, ROLLBACK, SAVEPOINT...); sem estado de sessão (SET, RESET,
+ *   set_config(..., false), tabelas temporárias...). Início e fim são de `transaction`.
+ * - Compatível com `Pick<Database, "query">` (repositórios recebem `tx` ou `db`).
+ * - Contexto por transação: `SELECT set_config('app.x', $1, true)` vale só até
+ *   o COMMIT/ROLLBACK desta transação.
+ */
+export interface DatabaseTransaction {
   query<Row extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<Row>>;
+}
+
+export interface Database {
+  /**
+   * Uma instrução pelo pool global (autocommit). Antes de enviar, o texto passa
+   * por `inspectStatement(text, "pool")`: controle de transação, várias
+   * instruções, estado de sessão (SET, RESET, DISCARD, PREPARE, LISTEN,
+   * set_config...) e texto malformado lançam `DatabaseStatementError`.
+   */
+  query<Row extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<Row>>;
+  /**
+   * Executa `work` numa transação, numa conexão dedicada do pool:
+   * BEGIN → work(tx) → COMMIT; se `work` lançar, ROLLBACK e o MESMO erro é
+   * relançado. A conexão é sempre devolvida (ou descartada, se o estado dela
+   * for incerto). Sem aninhamento nem savepoints: chamar `transaction` ou
+   * `db.query` dentro do callback lança `DatabaseTransactionError`.
+   */
+  transaction<T>(work: (tx: DatabaseTransaction) => Promise<T>): Promise<T>;
   /**
    * `SELECT 1` com prazo TOTAL de `healthTimeoutMs` (aquisição + consulta);
    * lança `DatabaseUnavailableError` se não responder a tempo.
@@ -59,9 +92,76 @@ export class DatabaseQueryError extends Error {
   }
 }
 
+export type DatabaseTransactionErrorCode =
+  /** `tx.query` depois do fim da transação. */
+  | "DATABASE_TRANSACTION_CLOSED"
+  /** `db.transaction` dentro de outra transação do mesmo banco. */
+  | "DATABASE_TRANSACTION_NESTED"
+  /** `db.query` (pool global) dentro do callback de uma transação. */
+  | "DATABASE_TRANSACTION_POOL_QUERY"
+  /** Comando de controle de transação enviado por `tx.query`. */
+  | "DATABASE_TRANSACTION_CONTROL"
+  /** Mais de uma instrução numa única chamada de `tx.query`. */
+  | "DATABASE_TRANSACTION_MULTIPLE_STATEMENTS"
+  /** Comando que deixaria estado de sessão na conexão (SET, RESET, set_config(..., false)...). */
+  | "DATABASE_TRANSACTION_SESSION_STATE"
+  /** Texto vazio ou com string/identificador/comentário sem fechamento. */
+  | "DATABASE_TRANSACTION_MALFORMED"
+  /** Callback terminou "com sucesso" depois de uma consulta falhar: nada foi confirmado. */
+  | "DATABASE_TRANSACTION_ABORTED";
+
+/** Uso incorreto da API de transações (erro de programação). HTTP 500; mensagem sem dados. */
+export class DatabaseTransactionError extends Error {
+  readonly statusCode = 500;
+  readonly code: DatabaseTransactionErrorCode;
+
+  constructor(code: DatabaseTransactionErrorCode) {
+    super(`Uso inválido de transação (${code}).`);
+    this.name = "DatabaseTransactionError";
+    this.code = code;
+  }
+}
+
+export type DatabaseStatementErrorCode =
+  | "DATABASE_STATEMENT_CONTROL"
+  | "DATABASE_STATEMENT_MULTIPLE_STATEMENTS"
+  | "DATABASE_STATEMENT_SESSION_STATE"
+  | "DATABASE_STATEMENT_MALFORMED";
+
+/**
+ * `db.query` recusou a instrução ANTES de enviá-la ao banco (sql-guard.ts,
+ * escopo `pool`): controle de transação, mais de uma instrução, estado de sessão
+ * (SET, RESET, set_config...) ou texto malformado. HTTP 500; mensagem sem SQL.
+ */
+export class DatabaseStatementError extends Error {
+  readonly statusCode = 500;
+  readonly code: DatabaseStatementErrorCode;
+
+  constructor(code: DatabaseStatementErrorCode) {
+    super(`Instrução SQL recusada (${code}).`);
+    this.name = "DatabaseStatementError";
+    this.code = code;
+  }
+}
+
+/** Estado de uma transação em andamento (compartilhado com o AsyncLocalStorage). */
+interface TransactionState {
+  /** false assim que o callback termina (sucesso ou erro). */
+  active: boolean;
+  /** Alguma consulta falhou ou houve uso indevido: a transação não pode ser confirmada. */
+  failed: boolean;
+}
+
+const STATEMENT_REJECTION_CODES: Record<StatementRejection, DatabaseTransactionErrorCode> = {
+  CONTROL: "DATABASE_TRANSACTION_CONTROL",
+  MULTIPLE_STATEMENTS: "DATABASE_TRANSACTION_MULTIPLE_STATEMENTS",
+  SESSION_STATE: "DATABASE_TRANSACTION_SESSION_STATE",
+  MALFORMED: "DATABASE_TRANSACTION_MALFORMED",
+};
+
 type QueryConfig = { text: string; values?: unknown[]; query_timeout?: number };
 
-/** Subconjunto do `pg.PoolClient` usado no ping. */
+/** Subconjunto do `pg.PoolClient` usado no ping e nas transações. */
 export interface PoolClientLike {
   query(config: QueryConfig): Promise<QueryResult>;
   /** Com erro (ou `true`), o pool descarta a conexão em vez de reaproveitá-la. */
@@ -131,7 +231,8 @@ export function toDatabaseError(error: unknown): DatabaseUnavailableError | Data
   return new DatabaseQueryError(sqlState);
 }
 
-function tlsOptions(config: DatabaseConfig): pg.PoolConfig["ssl"] {
+/** Opções de TLS derivadas de DATABASE_TLS (compartilhadas pelo pool e pelo runner de migrations). */
+export function tlsOptions(config: DatabaseConfig): pg.PoolConfig["ssl"] {
   if (config.tls === "disable") return false;
   if (config.tls === "verify") {
     // Verifica cadeia e nome do host. Nunca rejectUnauthorized: false.
@@ -175,8 +276,29 @@ export function createPostgresDatabase(config: DatabaseConfig, options: CreateDa
 
   let closing: Promise<void> | null = null;
 
+  /**
+   * Transação em andamento no contexto assíncrono atual (do callback de
+   * `transaction`). Por instância: outro `Database` não é afetado. `active`
+   * vira false ao fim, então continuações soltas do callback que rodarem
+   * depois não ficam presas à regra.
+   */
+  const transactionScope = new AsyncLocalStorage<TransactionState>();
+
+  /** Transação ativa no contexto atual; marcada como falha (nunca confirma) quando há uso indevido. */
+  function rejectInsideTransaction(code: DatabaseTransactionErrorCode): void {
+    const store = transactionScope.getStore();
+    if (!store?.active) return;
+    store.failed = true;
+    throw new DatabaseTransactionError(code);
+  }
+
   async function run<Row extends QueryResultRow>(text: string, values?: unknown[]) {
     if (closing) throw new DatabaseUnavailableError("pool closed");
+    // Dentro do callback, `db.query` sairia da transação (outra conexão, sem atomicidade).
+    rejectInsideTransaction("DATABASE_TRANSACTION_POOL_QUERY");
+    // Autocommit no pool: nada de controle de transação nem de estado que sobreviva na conexão.
+    const rejection = inspectStatement(text, "pool");
+    if (rejection) throw new DatabaseStatementError(`DATABASE_STATEMENT_${rejection}`);
     try {
       const result = await pool.query({ text, ...(values ? { values } : {}) });
       return result as QueryResult<Row>;
@@ -249,8 +371,119 @@ export function createPostgresDatabase(config: DatabaseConfig, options: CreateDa
     }
   }
 
+  /** ROLLBACK após falha. Se o próprio ROLLBACK falhar, registra (sanitizado) e devolve false. */
+  async function rollbackQuietly(client: PoolClientLike): Promise<boolean> {
+    try {
+      await client.query({ text: "ROLLBACK" });
+      return true;
+    } catch (error) {
+      options.logger.error({ err: toDatabaseError(error) }, "postgres transaction rollback failed");
+      return false;
+    }
+  }
+
+  /**
+   * Conexão dedicada: BEGIN → work(tx) → COMMIT, ou ROLLBACK se `work` lançar.
+   *
+   * Devolução da conexão (sempre, no `finally`, exatamente uma vez):
+   * - estado conhecido e limpo (COMMIT ou ROLLBACK concluídos) → `release()`;
+   * - estado incerto (falha no BEGIN, no COMMIT ou no ROLLBACK) → `release(true)`:
+   *   o pool DESCARTA a conexão em vez de reaproveitá-la.
+   */
+  async function transaction<T>(work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    if (closing) throw new DatabaseUnavailableError("pool closed");
+    // Aninhamento não é suportado: seria outra conexão, sem atomicidade com a externa
+    // (e, com o pool cheio, a externa esperaria por uma conexão que ela mesma segura).
+    rejectInsideTransaction("DATABASE_TRANSACTION_NESTED");
+
+    let client: PoolClientLike;
+    try {
+      client = await pool.connect();
+    } catch (error) {
+      throw toDatabaseError(error);
+    }
+
+    const state: TransactionState = { active: true, failed: false };
+    /** Consultas da transação ainda em andamento (inclusive as que o callback não aguardou). */
+    const pending = new Set<Promise<unknown>>();
+    let discard = false;
+    try {
+      try {
+        await client.query({ text: "BEGIN" });
+      } catch (error) {
+        discard = true;
+        throw toDatabaseError(error);
+      }
+
+      const tx: DatabaseTransaction = {
+        query<Row extends QueryResultRow>(text: string, values?: unknown[]) {
+          if (!state.active) return Promise.reject(new DatabaseTransactionError("DATABASE_TRANSACTION_CLOSED"));
+          const rejection = inspectTransactionStatement(text);
+          if (rejection) {
+            // Uso indevido nunca termina em COMMIT, mesmo que o callback absorva o erro.
+            state.failed = true;
+            return Promise.reject(new DatabaseTransactionError(STATEMENT_REJECTION_CODES[rejection]));
+          }
+          const operation = (async () => {
+            try {
+              return (await client.query({ text, ...(values ? { values } : {}) })) as QueryResult<Row>;
+            } catch (error) {
+              // No PostgreSQL, qualquer erro aborta a transação inteira (25P02 daqui em diante).
+              state.failed = true;
+              throw toDatabaseError(error);
+            }
+          })();
+          pending.add(operation);
+          operation.then(
+            () => pending.delete(operation),
+            () => pending.delete(operation),
+          );
+          return operation;
+        },
+      };
+
+      let result: T;
+      try {
+        result = await transactionScope.run(state, () => work(tx));
+      } catch (error) {
+        state.active = false;
+        if (!(await rollbackQuietly(client))) discard = true;
+        // Erro ORIGINAL do callback, mesmo que o ROLLBACK tenha falhado (registrado acima).
+        throw error;
+      }
+      state.active = false;
+      // O callback pode ter retornado sem aguardar alguma consulta: a decisão entre
+      // COMMIT e ROLLBACK só é tomada depois que todas terminarem (nenhuma nova começa).
+      await Promise.allSettled([...pending]);
+
+      if (state.failed) {
+        // Erro de consulta (ou uso indevido) absorvido pelo callback: o PostgreSQL
+        // transformaria o COMMIT em ROLLBACK silencioso. Desfaz e avisa.
+        if (!(await rollbackQuietly(client))) discard = true;
+        throw new DatabaseTransactionError("DATABASE_TRANSACTION_ABORTED");
+      }
+
+      let commit: QueryResult & { command?: unknown };
+      try {
+        commit = await client.query({ text: "COMMIT" });
+      } catch (error) {
+        // Resultado do COMMIT incerto (ex.: rede): a conexão não volta ao pool.
+        discard = true;
+        throw toDatabaseError(error);
+      }
+      // Última defesa: o servidor respondeu ROLLBACK ao COMMIT (transação já abortada).
+      if (commit.command === "ROLLBACK") throw new DatabaseTransactionError("DATABASE_TRANSACTION_ABORTED");
+      return result;
+    } finally {
+      state.active = false;
+      if (discard) client.release(true);
+      else client.release();
+    }
+  }
+
   return {
     query: (text, values) => run(text, values),
+    transaction,
     ping,
     close() {
       closing ??= pool.end().catch((error: unknown) => {

@@ -1,5 +1,7 @@
 import { isIP } from "node:net";
 import { z } from "zod";
+import { ARGON2ID_DEFAULT_PARAMS, ARGON2ID_LIMITS } from "../modules/auth/password/argon2id.ts";
+import { AUTH_PRODUCTS, type AuthProduct } from "../modules/auth/products.ts";
 import { Secret } from "./secret.ts";
 
 /**
@@ -77,6 +79,50 @@ export interface ApiConfig {
   version: string | null;
   /** `null` quando DATABASE_URL não foi configurada. */
   database: DatabaseConfig | null;
+  passwordHashing: PasswordHashingConfig;
+  session: SessionConfig;
+}
+
+export type SessionSameSite = "lax" | "strict" | "none";
+
+/** Perfil de sessão de um produto (Vistoria ou Consulta). */
+export interface ProductSessionConfig {
+  /** Nome do cookie. Em production, sempre com prefixo `__Host-`. */
+  cookieName: string;
+  /** Inatividade máxima (renovação deslizante). */
+  idleTimeoutMs: number;
+  /** Vida máxima da sessão, independente de atividade. */
+  absoluteTimeoutMs: number;
+  /** Allowlist exata de `Origin` para operações mutáveis (CSRF). Vazia = só `Sec-Fetch-Site: same-origin`. */
+  allowedOrigins: string[];
+}
+
+/**
+ * Sessões opacas em `iam.sessions` (topologia A1: front e API na mesma
+ * origem, via proxy). Cookie de sessão do navegador: sem `Max-Age`/`Expires`.
+ */
+export interface SessionConfig {
+  /** Intervalo mínimo entre atualizações de `last_seen_at`. */
+  touchIntervalMs: number;
+  cookieSameSite: SessionSameSite;
+  cookieSecure: boolean;
+  products: Record<AuthProduct, ProductSessionConfig>;
+}
+
+/**
+ * Hash de senhas (Argon2id nativo). Sem pepper nesta fase. Os limites mínimos
+ * e máximos são os de `ARGON2ID_LIMITS` (política OWASP como piso).
+ */
+export interface PasswordHashingConfig {
+  argon2id: {
+    memoryKib: number;
+    passes: number;
+    parallelism: number;
+  };
+  /** Operações de hash/verificação simultâneas por processo (threadpool do libuv). */
+  maxConcurrency: number;
+  /** Operações aguardando vaga; além disso a operação é recusada (503). */
+  maxQueued: number;
 }
 
 export interface DatabaseConfig {
@@ -108,14 +154,12 @@ export class ConfigError extends Error {
 
 const booleanFlag = (name: string) =>
   z
-    .enum(["true", "false", "1", "0"], {
-      errorMap: () => ({ message: `${name} deve ser true, false, 1 ou 0.` }),
-    })
+    .enum(["true", "false", "1", "0"], { error: `${name} deve ser true, false, 1 ou 0.` })
     .transform((value) => value === "true" || value === "1");
 
 const milliseconds = (name: string, min: number, max: number, fallback: number) =>
   z.coerce
-    .number({ invalid_type_error: `${name} deve ser um número de milissegundos.` })
+    .number({ error: `${name} deve ser um número de milissegundos.` })
     .int(`${name} deve ser inteiro.`)
     .min(min, `${name} deve estar entre ${min} e ${max}.`)
     .max(max, `${name} deve estar entre ${min} e ${max}.`)
@@ -123,7 +167,7 @@ const milliseconds = (name: string, min: number, max: number, fallback: number) 
 
 const positiveInt = (name: string, min: number, max: number, fallback: number) =>
   z.coerce
-    .number({ invalid_type_error: `${name} deve ser um número.` })
+    .number({ error: `${name} deve ser um número.` })
     .int(`${name} deve ser inteiro.`)
     .min(min, `${name} deve estar entre ${min} e ${max}.`)
     .max(max, `${name} deve estar entre ${min} e ${max}.`)
@@ -131,25 +175,22 @@ const positiveInt = (name: string, min: number, max: number, fallback: number) =
 
 const rawSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"], {
-    errorMap: (issue) => ({
-      message:
-        issue.code === "invalid_type"
-          ? "NODE_ENV é obrigatória (development, test ou production)."
-          : "NODE_ENV deve ser development, test ou production.",
-    }),
+    // Zod 4 usa o mesmo código (invalid_value) para ausente e inválido; distingue pela entrada.
+    error: (issue) =>
+      issue.input === undefined
+        ? "NODE_ENV é obrigatória (development, test ou production)."
+        : "NODE_ENV deve ser development, test ou production.",
   }),
   API_HOST: z.string().min(1, "API_HOST não pode ser vazia.").default("127.0.0.1"),
   API_PORT: z.coerce
-    .number({ invalid_type_error: "API_PORT deve ser um número." })
+    .number({ error: "API_PORT deve ser um número." })
     .int("API_PORT deve ser inteiro.")
     .min(1, "API_PORT deve estar entre 1 e 65535.")
     .max(65535, "API_PORT deve estar entre 1 e 65535.")
     .default(3333),
   API_LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"], {
-      errorMap: () => ({
-        message: "API_LOG_LEVEL deve ser fatal, error, warn, info, debug, trace ou silent.",
-      }),
+      error: "API_LOG_LEVEL deve ser fatal, error, warn, info, debug, trace ou silent.",
     })
     .optional(),
   API_CORS_ORIGINS: z.string().optional(),
@@ -172,9 +213,7 @@ const rawSchema = z.object({
     .optional(),
   DATABASE_URL: z.string().optional(),
   DATABASE_TLS: z
-    .enum(["disable", "verify"], {
-      errorMap: () => ({ message: "DATABASE_TLS deve ser disable ou verify." }),
-    })
+    .enum(["disable", "verify"], { error: "DATABASE_TLS deve ser disable ou verify." })
     .optional(),
   DATABASE_TLS_CA_FILE: z.string().optional(),
   DATABASE_POOL_MAX: positiveInt("DATABASE_POOL_MAX", 1, 100, 10),
@@ -182,7 +221,91 @@ const rawSchema = z.object({
   DATABASE_IDLE_TIMEOUT_MS: milliseconds("DATABASE_IDLE_TIMEOUT_MS", 1_000, 600_000, 30_000),
   DATABASE_STATEMENT_TIMEOUT_MS: milliseconds("DATABASE_STATEMENT_TIMEOUT_MS", 100, 300_000, 15_000),
   DATABASE_HEALTH_TIMEOUT_MS: milliseconds("DATABASE_HEALTH_TIMEOUT_MS", 100, 30_000, 2_000),
+  PASSWORD_ARGON2_MEMORY_KIB: positiveInt(
+    "PASSWORD_ARGON2_MEMORY_KIB",
+    ARGON2ID_LIMITS.memoryKib.min,
+    ARGON2ID_LIMITS.memoryKib.max,
+    ARGON2ID_DEFAULT_PARAMS.memoryKib,
+  ),
+  PASSWORD_ARGON2_PASSES: positiveInt(
+    "PASSWORD_ARGON2_PASSES",
+    ARGON2ID_LIMITS.passes.min,
+    ARGON2ID_LIMITS.passes.max,
+    ARGON2ID_DEFAULT_PARAMS.passes,
+  ),
+  PASSWORD_ARGON2_PARALLELISM: positiveInt(
+    "PASSWORD_ARGON2_PARALLELISM",
+    ARGON2ID_LIMITS.parallelism.min,
+    ARGON2ID_LIMITS.parallelism.max,
+    ARGON2ID_DEFAULT_PARAMS.parallelism,
+  ),
+  PASSWORD_HASH_MAX_CONCURRENCY: positiveInt("PASSWORD_HASH_MAX_CONCURRENCY", 1, 16, 2),
+  PASSWORD_HASH_MAX_QUEUED: positiveInt("PASSWORD_HASH_MAX_QUEUED", 0, 1_000, 32),
+  // Sessões (P1.3.3B). Padrões: inatividade 30 min, absoluta 12 h, atividade a cada 5 min.
+  SESSION_VISTORIA_IDLE_TIMEOUT_MS: milliseconds("SESSION_VISTORIA_IDLE_TIMEOUT_MS", 60_000, 86_400_000, 1_800_000),
+  SESSION_VISTORIA_ABSOLUTE_TIMEOUT_MS: milliseconds(
+    "SESSION_VISTORIA_ABSOLUTE_TIMEOUT_MS",
+    300_000,
+    2_592_000_000,
+    43_200_000,
+  ),
+  SESSION_CONSULTA_IDLE_TIMEOUT_MS: milliseconds("SESSION_CONSULTA_IDLE_TIMEOUT_MS", 60_000, 86_400_000, 1_800_000),
+  SESSION_CONSULTA_ABSOLUTE_TIMEOUT_MS: milliseconds(
+    "SESSION_CONSULTA_ABSOLUTE_TIMEOUT_MS",
+    300_000,
+    2_592_000_000,
+    43_200_000,
+  ),
+  SESSION_TOUCH_INTERVAL_MS: milliseconds("SESSION_TOUCH_INTERVAL_MS", 10_000, 3_600_000, 300_000),
+  SESSION_COOKIE_SAMESITE: z
+    .enum(["lax", "strict", "none"], { error: "SESSION_COOKIE_SAMESITE deve ser lax, strict ou none." })
+    .default("lax"),
+  SESSION_COOKIE_SECURE: booleanFlag("SESSION_COOKIE_SECURE").optional(),
+  SESSION_VISTORIA_COOKIE_NAME: z.string().optional(),
+  SESSION_CONSULTA_COOKIE_NAME: z.string().optional(),
+  AUTH_VISTORIA_ORIGINS: z.string().optional(),
+  AUTH_CONSULTA_ORIGINS: z.string().optional(),
 });
+
+/** Teto de memória simultânea do Argon2id (memória × concorrência): 1 GiB. */
+const PASSWORD_HASH_MEMORY_BUDGET_KIB = 1_048_576;
+
+/** Nome de cookie (token do RFC 6265/9110), até 64 caracteres. */
+const COOKIE_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** Nomes padrão: `__Host-` em production; sem prefixo fora dela (localhost sem HTTPS). */
+const DEFAULT_SESSION_COOKIE_NAMES: Record<AuthProduct, { production: string; local: string }> = {
+  vistoria: { production: "__Host-torres_vistoria_sid", local: "torres_vistoria_sid" },
+  consulta: { production: "__Host-torres_consulta_sid", local: "torres_consulta_sid" },
+};
+
+type RawConfig = z.infer<typeof rawSchema>;
+
+/** Variáveis de sessão de cada produto (nomes usados também nas mensagens de erro). */
+function productSessionEnv(raw: RawConfig, product: AuthProduct) {
+  return product === "vistoria"
+    ? {
+        idleName: "SESSION_VISTORIA_IDLE_TIMEOUT_MS",
+        absoluteName: "SESSION_VISTORIA_ABSOLUTE_TIMEOUT_MS",
+        cookieVar: "SESSION_VISTORIA_COOKIE_NAME",
+        originsVar: "AUTH_VISTORIA_ORIGINS",
+        idle: raw.SESSION_VISTORIA_IDLE_TIMEOUT_MS,
+        absolute: raw.SESSION_VISTORIA_ABSOLUTE_TIMEOUT_MS,
+        cookieName: raw.SESSION_VISTORIA_COOKIE_NAME,
+        origins: raw.AUTH_VISTORIA_ORIGINS,
+      }
+    : {
+        idleName: "SESSION_CONSULTA_IDLE_TIMEOUT_MS",
+        absoluteName: "SESSION_CONSULTA_ABSOLUTE_TIMEOUT_MS",
+        cookieVar: "SESSION_CONSULTA_COOKIE_NAME",
+        originsVar: "AUTH_CONSULTA_ORIGINS",
+        idle: raw.SESSION_CONSULTA_IDLE_TIMEOUT_MS,
+        absolute: raw.SESSION_CONSULTA_ABSOLUTE_TIMEOUT_MS,
+        cookieName: raw.SESSION_CONSULTA_COOKIE_NAME,
+        origins: raw.AUTH_CONSULTA_ORIGINS,
+      };
+}
 
 /** Parâmetros de TLS na URL sobrescrevem as opções do pool no `pg`; TLS é definido só por DATABASE_TLS. */
 const URL_TLS_PARAMS = ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "sslpassword", "uselibpqcompat"];
@@ -244,6 +367,96 @@ function parseTrustProxy(raw: string | undefined, issues: string[]): TrustProxyS
     return false;
   }
   return entries;
+}
+
+/**
+ * Origens autorizadas (CSRF) de um produto. Allowlist exata, sem curingas.
+ * Production: só https. Fora de production: https, ou http apenas em loopback.
+ */
+function parseAuthOrigins(raw: string | undefined, name: string, isProduction: boolean, issues: string[]): string[] {
+  const origins = new Set<string>();
+  for (const entry of (raw ?? "").split(",").map((item) => item.trim())) {
+    if (entry === "") continue;
+    if (entry.includes("*")) {
+      issues.push(`${name} não aceita curingas; liste as origens explicitamente.`);
+      continue;
+    }
+    const origin = parseOrigin(entry);
+    if (!origin) {
+      issues.push(`${name} contém uma origem inválida (use esquema://host[:porta]).`);
+      continue;
+    }
+    if (origin.protocol === "http:" && (isProduction || !LOOPBACK_HOSTS.has(origin.hostname))) {
+      issues.push(
+        isProduction
+          ? `${name} deve usar apenas https em production.`
+          : `${name} só aceita http para localhost, 127.0.0.1 ou [::1].`,
+      );
+      continue;
+    }
+    origins.add(origin.origin);
+  }
+  return [...origins];
+}
+
+function parseSessionConfig(raw: RawConfig, isProduction: boolean, issues: string[]): SessionConfig {
+  const cookieSecure = raw.SESSION_COOKIE_SECURE ?? isProduction;
+  const cookieSameSite = raw.SESSION_COOKIE_SAMESITE;
+
+  if (isProduction && !cookieSecure) {
+    issues.push("SESSION_COOKIE_SECURE não pode ser desligada em production.");
+  }
+  if (cookieSameSite === "none") {
+    if (isProduction) {
+      issues.push("SESSION_COOKIE_SAMESITE=none não é permitido em production (topologia de mesma origem).");
+    } else if (!cookieSecure) {
+      issues.push("SESSION_COOKIE_SAMESITE=none exige SESSION_COOKIE_SECURE=true.");
+    }
+  }
+  if (raw.SESSION_TOUCH_INTERVAL_MS >= Math.min(raw.SESSION_VISTORIA_IDLE_TIMEOUT_MS, raw.SESSION_CONSULTA_IDLE_TIMEOUT_MS)) {
+    issues.push("SESSION_TOUCH_INTERVAL_MS deve ser menor que o timeout de inatividade de cada produto.");
+  }
+
+  const products = {} as Record<AuthProduct, ProductSessionConfig>;
+  for (const product of AUTH_PRODUCTS) {
+    const env = productSessionEnv(raw, product);
+    if (env.idle > env.absolute) {
+      issues.push(`${env.idleName} não pode ser maior que ${env.absoluteName}.`);
+    }
+
+    const defaults = DEFAULT_SESSION_COOKIE_NAMES[product];
+    const cookieName = env.cookieName?.trim() ?? (isProduction ? defaults.production : defaults.local);
+    if (!COOKIE_NAME_PATTERN.test(cookieName)) {
+      issues.push(`${env.cookieVar} deve ter até 64 caracteres válidos para nome de cookie.`);
+    } else if (isProduction && !cookieName.startsWith("__Host-")) {
+      issues.push(`${env.cookieVar} deve começar com __Host- em production.`);
+    } else if (/^__(Host|Secure)-/i.test(cookieName) && !cookieSecure) {
+      issues.push(`${env.cookieVar} com prefixo __Host-/__Secure- exige SESSION_COOKIE_SECURE=true.`);
+    }
+
+    const allowedOrigins = parseAuthOrigins(env.origins, env.originsVar, isProduction, issues);
+    // Production: allowlist obrigatória (sem ela, toda mutação do produto seria recusada sem aviso).
+    if (isProduction && allowedOrigins.length === 0) {
+      issues.push(`${env.originsVar} é obrigatória em production (origens https do produto, separadas por vírgula).`);
+    }
+
+    products[product] = {
+      cookieName,
+      idleTimeoutMs: env.idle,
+      absoluteTimeoutMs: env.absolute,
+      allowedOrigins,
+    };
+  }
+
+  // Nomes comparados sem caixa: navegadores tratam prefixos sem distinguir maiúsculas.
+  if (products.vistoria.cookieName.toLowerCase() === products.consulta.cookieName.toLowerCase()) {
+    issues.push("SESSION_VISTORIA_COOKIE_NAME e SESSION_CONSULTA_COOKIE_NAME devem ser diferentes.");
+  }
+  if (isProduction && products.vistoria.allowedOrigins.some((origin) => products.consulta.allowedOrigins.includes(origin))) {
+    issues.push("AUTH_VISTORIA_ORIGINS e AUTH_CONSULTA_ORIGINS não podem compartilhar origens em production.");
+  }
+
+  return { touchIntervalMs: raw.SESSION_TOUCH_INTERVAL_MS, cookieSameSite, cookieSecure, products };
 }
 
 /** Remove strings vazias: `FOO=` no ambiente equivale a não definida. */
@@ -330,6 +543,14 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
     issues.push("API_RATE_LIMIT_ENABLED não pode ser desligada em production.");
   }
 
+  if (raw.PASSWORD_ARGON2_MEMORY_KIB * raw.PASSWORD_HASH_MAX_CONCURRENCY > PASSWORD_HASH_MEMORY_BUDGET_KIB) {
+    issues.push(
+      "PASSWORD_ARGON2_MEMORY_KIB × PASSWORD_HASH_MAX_CONCURRENCY não deve passar de 1 GiB (1048576 KiB).",
+    );
+  }
+
+  const session = parseSessionConfig(raw, isProduction, issues);
+
   if (issues.length > 0) throw new ConfigError(issues);
 
   return {
@@ -362,6 +583,16 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
           healthTimeoutMs: raw.DATABASE_HEALTH_TIMEOUT_MS,
         }
       : null,
+    passwordHashing: {
+      argon2id: {
+        memoryKib: raw.PASSWORD_ARGON2_MEMORY_KIB,
+        passes: raw.PASSWORD_ARGON2_PASSES,
+        parallelism: raw.PASSWORD_ARGON2_PARALLELISM,
+      },
+      maxConcurrency: raw.PASSWORD_HASH_MAX_CONCURRENCY,
+      maxQueued: raw.PASSWORD_HASH_MAX_QUEUED,
+    },
+    session,
   };
 }
 
@@ -382,5 +613,26 @@ export function describeConfig(config: ApiConfig) {
     databaseConfigured: config.database !== null,
     databaseTls: config.database?.tls ?? null,
     databasePoolMax: config.database?.poolMax ?? null,
+    passwordHashing: config.passwordHashing,
+    // Sem a lista de origens (como em corsOrigins): só a quantidade.
+    session: {
+      touchIntervalMs: config.session.touchIntervalMs,
+      cookieSameSite: config.session.cookieSameSite,
+      cookieSecure: config.session.cookieSecure,
+      products: Object.fromEntries(
+        AUTH_PRODUCTS.map((product) => {
+          const profile = config.session.products[product];
+          return [
+            product,
+            {
+              cookieName: profile.cookieName,
+              idleTimeoutMs: profile.idleTimeoutMs,
+              absoluteTimeoutMs: profile.absoluteTimeoutMs,
+              allowedOrigins: profile.allowedOrigins.length,
+            },
+          ];
+        }),
+      ),
+    },
   };
 }

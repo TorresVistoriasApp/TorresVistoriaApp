@@ -96,7 +96,9 @@ describe("A2 — logs pela aplicação real", () => {
 
   it("objetos aninhados com corpo, credenciais e documentos são redigidos", async () => {
     const { app, output } = await createLoggedApp();
-    app.post("/__test/nested", async (request) => {
+    // Rota de teste de logs, sem sessão: isenção explícita de CSRF (P1.3.3B).
+    const csrfExempt = { reason: "teste de sanitização de logs, sem sessão" };
+    app.post("/__test/nested", { config: { auth: { csrfExempt } } }, async (request) => {
       request.log.info(
         {
           body: request.body,

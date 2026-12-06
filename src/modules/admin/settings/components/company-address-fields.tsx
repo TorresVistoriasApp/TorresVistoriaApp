@@ -6,16 +6,16 @@ import { MaskedInput } from "@/shared/ui/masked-input";
 import { Input } from "@/shared/ui/input";
 import { FormField } from "@/shared/components/forms/form-field";
 import { fetchAddressByCep, normalizeCep } from "@/shared/lib/cep";
-import type { CompanyInput } from "@/core/tenant/schemas/company";
+import type { CompanyFormValues, CompanyInput } from "@/core/tenant/schemas/company";
 import {
   SETTINGS_FIELD_LABEL_CLASS,
   SettingsSubheading,
 } from "@/shared/components/settings/settings-section";
 
 type CompanyAddressFieldsProps = {
-  control: Control<CompanyInput>;
-  register: UseFormRegister<CompanyInput>;
-  setValue: UseFormSetValue<CompanyInput>;
+  control: Control<CompanyFormValues, unknown, CompanyInput>;
+  register: UseFormRegister<CompanyFormValues>;
+  setValue: UseFormSetValue<CompanyFormValues>;
   canEdit: boolean;
   onCepError?: (message: string) => void;
 };

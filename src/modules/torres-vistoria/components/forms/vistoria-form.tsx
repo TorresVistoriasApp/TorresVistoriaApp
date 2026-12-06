@@ -1,7 +1,13 @@
 import { useEffect, useRef } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Controller, useForm } from "react-hook-form";
-import { vistoriaSchema, vistoriaDraftSchema, vistoriaWizardContinueSchema, type VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
+import { Controller, useForm, type Resolver } from "react-hook-form";
+import {
+  vistoriaSchema,
+  vistoriaDraftSchema,
+  vistoriaWizardContinueSchema,
+  type VistoriaFormValues,
+  type VistoriaInput,
+} from "@/modules/torres-vistoria/schemas/vistoria";
 import { InspectionSituation, InspectionStatus } from "@/modules/torres-vistoria/domain/enums";
 import { useInspectionTypes } from "@/modules/torres-vistoria/hooks/use-inspection-types";
 import { useToast } from "@/shared/hooks/use-toast";
@@ -62,8 +68,12 @@ export function VistoriaForm({
     setError,
     clearErrors,
     formState: { errors, isSubmitting, submitCount },
-  } = useForm<VistoriaInput>({
-    resolver: zodResolver(enableAutoSave ? vistoriaDraftSchema : vistoriaSchema),
+  } = useForm<VistoriaFormValues, unknown, VistoriaInput>({
+    // O rascunho tem entrada/saída próprias; o envio usa safeParse manual
+    // (handleValidatedSubmit), então a saída do resolver não é consumida.
+    resolver: enableAutoSave
+      ? (zodResolver(vistoriaDraftSchema) as unknown as Resolver<VistoriaFormValues, unknown, VistoriaInput>)
+      : zodResolver(vistoriaSchema),
     defaultValues: {
       inspection_date: new Date().toISOString().slice(0, 10),
       inspection_time: new Date().toTimeString().slice(0, 5),
@@ -230,7 +240,9 @@ export function VistoriaForm({
                 value={
                   typeof field.value === "number"
                     ? maskCurrency(String(field.value))
-                    : (field.value ?? "")
+                    : typeof field.value === "string"
+                      ? field.value
+                      : ""
                 }
                 onChange={field.onChange}
                 onBlur={field.onBlur}

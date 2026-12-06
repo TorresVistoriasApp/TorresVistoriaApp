@@ -1,6 +1,6 @@
-import { Controller, type Control, type FieldErrors } from "react-hook-form";
+import { Controller, type Control, type FieldErrors, type UseFormRegister } from "react-hook-form";
 import { Shield } from "lucide-react";
-import type { VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
+import type { VistoriaFormValues, VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
 import { InspectionSituation } from "@/modules/torres-vistoria/domain/enums";
 import { Input } from "@/shared/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
@@ -37,9 +37,9 @@ export function VeiculoForm({
   compact = false,
   evaluation = false,
 }: {
-  control: Control<VistoriaInput>;
-  register: ReturnType<typeof import("react-hook-form").useForm<VistoriaInput>>["register"];
-  errors: FieldErrors<VistoriaInput>;
+  control: Control<VistoriaFormValues, unknown, VistoriaInput>;
+  register: UseFormRegister<VistoriaFormValues>;
+  errors: FieldErrors<VistoriaFormValues>;
   embedded?: boolean;
   compact?: boolean;
   evaluation?: boolean;

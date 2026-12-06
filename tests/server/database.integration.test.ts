@@ -1,5 +1,5 @@
 import pg from "pg";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../server/src/app.ts";
 import { loadConfig } from "../../server/src/config/env.ts";
 import {
@@ -8,17 +8,23 @@ import {
   DatabaseUnavailableError,
   type PoolLike,
 } from "../../server/src/infra/database/postgres.ts";
+import { requireTestTarget, resolveTestDatabaseUrl, testDatabaseUrl } from "./support/test-database.ts";
 
 /**
  * Teste contra um PostgreSQL REAL e LOCAL (infra/postgres/compose.yaml).
  * Só roda quando TORRES_TEST_DATABASE_URL está definida; caso contrário é
- * ignorado (CI e máquinas sem Docker). Nunca aponte para banco remoto.
+ * ignorado (CI e máquinas sem Docker). Definida mas recusada (destino não
+ * local, parâmetros como ?host=/?hostaddr=/service, etc.) → os testes FALHAM.
+ * A API recebe uma URL remontada só com os campos validados (support/test-database.ts).
  */
-const url = process.env.TORRES_TEST_DATABASE_URL;
-const isLocal = url ? ["localhost", "127.0.0.1", "::1"].includes(new URL(url).hostname) : false;
+const resolution = resolveTestDatabaseUrl(process.env.TORRES_TEST_DATABASE_URL);
 
-describe.skipIf(!url || !isLocal)("PostgreSQL local (integração)", () => {
-  const config = () => loadConfig({ NODE_ENV: "test", DATABASE_URL: url!, DATABASE_TLS: "disable" });
+describe.skipIf(resolution.status === "absent")("PostgreSQL local (integração)", () => {
+  let url: string;
+  beforeAll(() => {
+    url = testDatabaseUrl(requireTestTarget(resolution));
+  });
+  const config = () => loadConfig({ NODE_ENV: "test", DATABASE_URL: url, DATABASE_TLS: "disable" });
 
   it("conecta, consulta e fecha o pool", async () => {
     const db = createPostgresDatabase(config().database!, { logger: { error: () => undefined } });
@@ -38,7 +44,7 @@ describe.skipIf(!url || !isLocal)("PostgreSQL local (integração)", () => {
 
   it("statement_timeout é aplicado pelo servidor", async () => {
     const db = createPostgresDatabase(
-      loadConfig({ NODE_ENV: "test", DATABASE_URL: url!, DATABASE_TLS: "disable", DATABASE_STATEMENT_TIMEOUT_MS: "200" })
+      loadConfig({ NODE_ENV: "test", DATABASE_URL: url, DATABASE_TLS: "disable", DATABASE_STATEMENT_TIMEOUT_MS: "200" })
         .database!,
       { logger: { error: () => undefined } },
     );
@@ -52,7 +58,7 @@ describe.skipIf(!url || !isLocal)("PostgreSQL local (integração)", () => {
     const db = createPostgresDatabase(
       loadConfig({
         NODE_ENV: "test",
-        DATABASE_URL: url!,
+        DATABASE_URL: url,
         DATABASE_TLS: "disable",
         DATABASE_POOL_MAX: "1",
         DATABASE_HEALTH_TIMEOUT_MS: "300",

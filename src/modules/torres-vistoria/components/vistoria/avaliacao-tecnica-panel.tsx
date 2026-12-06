@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, type Resolver } from "react-hook-form";
 import type { ChecklistItem } from "@/modules/torres-vistoria/services/checklist-service";
 import type { Inspection } from "@/modules/torres-vistoria/services/inspection-service";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
@@ -39,7 +39,12 @@ import {
   prepareVistoriaFormForSave,
 } from "@/modules/torres-vistoria/domain/vistoria-form-defaults";
 import { summarizeChecklist } from "@/modules/torres-vistoria/components/checklist/checklist-summary";
-import { vistoriaDraftSchema, vistoriaWizardContinueSchema, type VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
+import {
+  vistoriaDraftSchema,
+  vistoriaWizardContinueSchema,
+  type VistoriaFormValues,
+  type VistoriaInput,
+} from "@/modules/torres-vistoria/schemas/vistoria";
 import { cn } from "@/shared/lib/utils";
 import { Camera, Car, FileText, MapPin, Save, AlertCircle } from "lucide-react";
 
@@ -117,7 +122,7 @@ function humanizeZodIssueMessage(field: string, message: string): string {
 }
 
 function buildEvaluationBlockers(
-  formValues: Partial<VistoriaInput>,
+  formValues: Partial<VistoriaFormValues>,
   checklistItems: ChecklistItem[],
   parecer: ParecerTecnicoValue,
 ): EvaluationBlocker[] {
@@ -376,8 +381,10 @@ export function AvaliacaoTecnicaPanel({
     setError,
     clearErrors,
     formState: { errors, isSubmitting, submitCount },
-  } = useForm<VistoriaInput>({
-    resolver: zodResolver(vistoriaDraftSchema),
+  } = useForm<VistoriaFormValues, unknown, VistoriaInput>({
+    // O rascunho tem entrada/saída próprias; o envio usa safeParse manual,
+    // então a saída do resolver não é consumida.
+    resolver: zodResolver(vistoriaDraftSchema) as unknown as Resolver<VistoriaFormValues, unknown, VistoriaInput>,
     defaultValues: {
       inspection_date: new Date().toISOString().slice(0, 10),
       inspection_time: new Date().toTimeString().slice(0, 5),
@@ -756,7 +763,9 @@ export function AvaliacaoTecnicaPanel({
                   value={
                     typeof field.value === "number"
                       ? maskCurrency(String(field.value))
-                      : (field.value ?? "")
+                      : typeof field.value === "string"
+                        ? field.value
+                        : ""
                   }
                   onChange={field.onChange}
                   onBlur={field.onBlur}

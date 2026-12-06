@@ -15,7 +15,11 @@ const opinionEnum = z.enum(
     InspectionOpinion.APROVADO_COM_OBSERVACOES,
     InspectionOpinion.REPROVADO,
   ],
-  { required_error: "Selecione o parecer técnico" },
+  {
+    // Zod 4: só a ausência recebe a mensagem própria (antigo `required_error`);
+    // valor inválido segue com a mensagem padrão, como no Zod 3.
+    error: (issue) => (issue.input === undefined ? "Selecione o parecer técnico" : undefined),
+  },
 );
 
 const statusEnum = z.enum([
@@ -24,7 +28,7 @@ const statusEnum = z.enum([
   InspectionStatus.ARCHIVED,
 ]);
 
-const optionalNumericField = (schema: z.ZodNumber) =>
+const optionalNumericField = (schema: ReturnType<typeof z.coerce.number>) =>
   z.preprocess((value) => {
     if (value === "") return null;
     if (typeof value === "string" && value.includes("R$")) return parseCurrency(value);
@@ -38,7 +42,7 @@ export const vistoriaSchema = z
     inspection_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida"),
     inspection_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, "Hora inválida"),
     location: z.string().min(2, "Local obrigatório").max(300),
-    inspection_type_id: z.string().uuid("Selecione o tipo de vistoria"),
+    inspection_type_id: z.string().guid("Selecione o tipo de vistoria"),
     inspection_purpose: purposeField,
     requester_name: z.string().max(200).optional().nullable().or(z.literal("")),
     requester_document: z.string().max(18).optional().nullable().or(z.literal("")),
@@ -68,7 +72,12 @@ export const vistoriaSchema = z
   .merge(clienteSchema)
   .merge(veiculoSchema);
 
-export const vistoriaUpdateSchema = vistoriaSchema.partial();
+// Zod 4 aplica `.default()` mesmo após `.partial()`; os campos com padrão voltam a ser
+// apenas opcionais para que uma atualização parcial não injete valores (como no Zod 3).
+export const vistoriaUpdateSchema = vistoriaSchema.partial().extend({
+  status: statusEnum.optional(),
+  is_armored: z.boolean().optional(),
+});
 
 /**
  * Validação dos dados da vistoria antes de avançar no fluxo.
@@ -84,7 +93,7 @@ export const vistoriaWizardContinueSchema = vistoriaSchema
       )
       .optional(),
     technical_notes: z.string().max(5000).optional().or(z.literal("")),
-    inspection_type_id: z.string().uuid("Selecione o tipo de vistoria"),
+    inspection_type_id: z.string().guid("Selecione o tipo de vistoria"),
   })
   .superRefine((data, ctx) => {
     for (const { field, label } of WIZARD_REQUIRED_DRAFT_FIELDS) {
@@ -106,7 +115,7 @@ export const vistoriaDraftSchema = vistoriaSchema
     inspection_date: z.string().optional(),
     inspection_time: z.string().optional(),
     location: z.string().max(300).optional(),
-    inspection_type_id: z.union([z.string().uuid(), z.literal("")]).optional(),
+    inspection_type_id: z.union([z.string().guid(), z.literal("")]).optional(),
     client_name: z.string().max(200).optional(),
     client_document: z.union([z.literal(FIELD_NA_VALUE), z.string().max(18)]).optional(),
     plate: z.string().max(10).optional(),
@@ -123,9 +132,14 @@ export const vistoriaDraftSchema = vistoriaSchema
       )
       .optional(),
     status: statusEnum.default(InspectionStatus.DRAFT),
+    // Zod 4 aplica `.default()` mesmo após `.partial()`; sem isto o auto-save
+    // incluiria `is_armored: false` quando o campo não vem no rascunho.
+    is_armored: z.boolean().optional(),
   });
 
 export type VistoriaInput = z.infer<typeof vistoriaSchema>;
+/** Valores do formulário (entrada do schema, antes de coerção/transformação). */
+export type VistoriaFormValues = z.input<typeof vistoriaSchema>;
 export type VistoriaUpdateInput = z.infer<typeof vistoriaUpdateSchema>;
 export type VistoriaDraftInput = z.infer<typeof vistoriaDraftSchema>;
 export type VistoriaWizardContinueInput = z.infer<typeof vistoriaWizardContinueSchema>;

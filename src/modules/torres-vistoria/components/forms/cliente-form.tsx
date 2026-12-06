@@ -1,5 +1,5 @@
-import type { Control, FieldErrors } from "react-hook-form";
-import type { VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
+import type { Control, FieldErrors, UseFormRegister } from "react-hook-form";
+import type { VistoriaFormValues, VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { FormField } from "@/shared/components/forms/form-field";
 import { OptionalMaskedField } from "@/shared/components/forms/masked-fields";
@@ -13,9 +13,9 @@ export function ClienteForm({
   embedded = false,
   compact = false,
 }: {
-  control: Control<VistoriaInput>;
-  register: ReturnType<typeof import("react-hook-form").useForm<VistoriaInput>>["register"];
-  errors: FieldErrors<VistoriaInput>;
+  control: Control<VistoriaFormValues, unknown, VistoriaInput>;
+  register: UseFormRegister<VistoriaFormValues>;
+  errors: FieldErrors<VistoriaFormValues>;
   embedded?: boolean;
   compact?: boolean;
 }) {

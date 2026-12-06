@@ -23,6 +23,12 @@ export default defineConfig({
   server: {
     port: 3000,
     strictPort: true,
+    // Topologia A1 (P1.3.3B): front e API na mesma origem. Em desenvolvimento, o
+    // Vite repassa /api ao backend local; cookies e Origin ficam em localhost:3000.
+    // Produção: o proxy depende da hospedagem definitiva da API (ainda não definida).
+    proxy: {
+      "/api": { target: "http://127.0.0.1:3333", changeOrigin: false },
+    },
   },
   preview: {
     port: 3000,
@@ -52,6 +58,11 @@ export default defineConfig({
         navigateFallback: "index.html",
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
+          {
+            // API própria (mesma origem, cookie de sessão): nunca em cache do SW.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith("/api/"),
+            handler: "NetworkOnly",
+          },
           {
             // URL assinada é por sessão. CacheFirst vazaria foto/laudo após logout.
             urlPattern: ({ url }) =>

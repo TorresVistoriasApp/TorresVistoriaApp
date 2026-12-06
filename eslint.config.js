@@ -143,9 +143,10 @@ export default tseslint.config(
     },
   },
   {
-    // Variáveis de ambiente só em server/src/config (validação) e server/src/main.ts (entrada).
+    // Variáveis de ambiente só em server/src/config (validação) e nos pontos de entrada
+    // server/src/main.ts (API) e server/src/migrate.ts (CLI de migrations).
     files: ["server/src/**/*.ts"],
-    ignores: ["server/src/config/**", "server/src/main.ts"],
+    ignores: ["server/src/config/**", "server/src/main.ts", "server/src/migrate.ts"],
     rules: {
       "no-restricted-properties": [
         "error",

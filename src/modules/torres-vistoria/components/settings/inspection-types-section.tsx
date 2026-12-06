@@ -9,7 +9,11 @@ import {
   useUpdateInspectionType,
 } from "@/modules/torres-vistoria/hooks/use-inspection-types";
 import { useToast } from "@/shared/hooks/use-toast";
-import { inspectionTypeSchema, type InspectionTypeInput } from "@/modules/torres-vistoria/schemas/inspection-type";
+import {
+  inspectionTypeSchema,
+  type InspectionTypeFormValues,
+  type InspectionTypeInput,
+} from "@/modules/torres-vistoria/schemas/inspection-type";
 import type { InspectionType } from "@/modules/torres-vistoria/services/inspection-type-service";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -45,7 +49,7 @@ function TypeFormDialog({
   onSubmit: (data: InspectionTypeInput) => Promise<void>;
   isPending: boolean;
 }) {
-  const form = useForm<InspectionTypeInput>({
+  const form = useForm<InspectionTypeFormValues, unknown, InspectionTypeInput>({
     resolver: zodResolver(inspectionTypeSchema),
     values: initial
       ? {
