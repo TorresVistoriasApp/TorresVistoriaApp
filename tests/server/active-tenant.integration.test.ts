@@ -58,7 +58,7 @@ describe.skipIf(resolution.status === "absent")("troca de empresa ativa no Postg
     await admin.connect();
     db = createPostgresDatabase(config.database!, { logger });
     sessions = createSessionService({ db, config: config.session });
-    loader = createPrincipalLoader({ db });
+    loader = createPrincipalLoader({ db, environment: config.env });
   });
 
   afterAll(async () => {

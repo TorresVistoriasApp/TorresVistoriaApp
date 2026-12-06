@@ -1,0 +1,186 @@
+import { getTorresApiBaseUrl, TORRES_API_PREFIX } from "@/config/torres-api";
+import { parseRetryAfterSeconds } from "@/core/errors/app-error";
+import { defaultMessageFor, kindForStatus, TorresApiError } from "@/infra/torres-api/errors";
+
+/**
+ * Cliente HTTP central da API própria Torres (P1.4.2).
+ *
+ * Sessão: cookie `HttpOnly` emitido pelo backend. O frontend nunca lê, grava
+ * nem guarda token (nada em localStorage/sessionStorage); só envia o cookie
+ * com `credentials: "include"`.
+ *
+ * CSRF (confirmado em server/src/modules/auth/http/csrf-guard.ts): em todo
+ * método que não seja GET/HEAD/OPTIONS o backend exige, ao mesmo tempo:
+ * - `X-Torres-Request: 1` (enviado aqui);
+ * - `Content-Type: application/json` (enviado aqui; por isso toda escrita tem
+ *   corpo JSON — sem corpo informado, `{}`);
+ * - `Origin` na allowlist do produto, ou `Sec-Fetch-Site: same-origin` sem
+ *   `Origin`. Ambos são definidos pelo NAVEGADOR; o cliente nunca os define.
+ *
+ * Erros: sempre `TorresApiError` (ver errors.ts). Falha de rede vira
+ * `kind: "network"` e nunca é tratada como sucesso. O cliente não registra
+ * logs: nada de corpo, cookie ou cabeçalho sai daqui.
+ */
+
+export type TorresApiMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+const SAFE_METHODS: ReadonlySet<TorresApiMethod> = new Set(["GET"]);
+export const CSRF_HEADER = "X-Torres-Request";
+export const CSRF_HEADER_VALUE = "1";
+
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+/** Valida o corpo de uma resposta 2xx (ex.: `schema.parse`). Deve lançar se fora do contrato. */
+export type ResponseParser<T> = (body: unknown) => T;
+
+export interface TorresApiRequestOptions<T> {
+  /** Corpo JSON das escritas. Sem corpo: `{}` (exigência do CSRF do backend). */
+  body?: unknown;
+  /** Validação da resposta 2xx com corpo. Obrigatória quando a resposta tem corpo. */
+  parse?: ResponseParser<T>;
+  signal?: AbortSignal;
+}
+
+export interface TorresApiClient {
+  readonly baseUrl: string;
+  /** URL completa de um caminho relativo a `/api/v1` (ex.: `/vistoria/session`). */
+  url(path: string): string;
+  /** Resposta 204 → `undefined`. */
+  request<T = undefined>(method: TorresApiMethod, path: string, options?: TorresApiRequestOptions<T>): Promise<T>;
+}
+
+export interface TorresApiClientOptions {
+  /** Origem da API ou `""` (mesma origem). Padrão: `VITE_TORRES_API_BASE_URL`. */
+  baseUrl?: string;
+  /** Padrão: `globalThis.fetch` (resolvido a cada chamada). */
+  fetch?: FetchLike;
+}
+
+/** Caminho relativo a `/api/v1`: começa com `/`, sem esquema, query, fragmento, `..` ou `//`. */
+function assertApiPath(path: string): void {
+  if (!/^\/[A-Za-z0-9._~\-/]*$/.test(path) || path.includes("//") || path.split("/").includes("..")) {
+    throw new TypeError("Caminho da API inválido: use um caminho relativo a /api/v1, sem query.");
+  }
+}
+
+interface ErrorEnvelope {
+  code: string;
+  message: string;
+  requestId: string | null;
+  retryAfterSeconds: number | null;
+}
+
+/** Envelope `{ error: { code, message, requestId, details? } }` do backend, se for exatamente isso. */
+function readErrorEnvelope(body: unknown): ErrorEnvelope | null {
+  if (!body || typeof body !== "object") return null;
+  const error = (body as { error?: unknown }).error;
+  if (!error || typeof error !== "object") return null;
+  const { code, message, requestId, details } = error as Record<string, unknown>;
+  if (typeof code !== "string" || typeof message !== "string") return null;
+  if (code.length === 0 || code.length > 100 || message.length === 0 || message.length > 500) return null;
+  const retry = (details as { retryAfterSeconds?: unknown } | null | undefined)?.retryAfterSeconds;
+  return {
+    code,
+    message,
+    requestId: typeof requestId === "string" && requestId.length <= 200 ? requestId : null,
+    retryAfterSeconds: typeof retry === "number" && Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : null,
+  };
+}
+
+function isJson(response: Response): boolean {
+  return /^application\/(?:[\w.+-]+\+)?json\b/i.test(response.headers.get("content-type") ?? "");
+}
+
+async function readJson(response: Response): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  if (!isJson(response)) return { ok: false };
+  try {
+    return { ok: true, value: await response.json() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  return Boolean(signal?.aborted) || (error instanceof DOMException && error.name === "AbortError");
+}
+
+export function createTorresApiClient(options: TorresApiClientOptions = {}): TorresApiClient {
+  const baseUrl = options.baseUrl ?? getTorresApiBaseUrl();
+  const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+
+  const url = (path: string) => {
+    assertApiPath(path);
+    return `${baseUrl}${TORRES_API_PREFIX}${path}`;
+  };
+
+  async function request<T>(method: TorresApiMethod, path: string, requestOptions: TorresApiRequestOptions<T> = {}): Promise<T> {
+    const target = url(path);
+    const isWrite = !SAFE_METHODS.has(method);
+    if (!isWrite && requestOptions.body !== undefined) throw new TypeError("GET não tem corpo.");
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    let body: string | undefined;
+    if (isWrite) {
+      headers["Content-Type"] = "application/json";
+      headers[CSRF_HEADER] = CSRF_HEADER_VALUE;
+      body = JSON.stringify(requestOptions.body ?? {});
+    }
+
+    let response: Response;
+    try {
+      response = await doFetch(target, {
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        // Cookie de sessão em toda chamada (mesma origem ou origem configurada com CORS + credenciais).
+        credentials: "include",
+        // Respostas de autenticação nunca vêm de cache (o backend também envia no-store).
+        cache: "no-store",
+        // Redirecionamento não faz parte do contrato: recusado (vira erro de rede, nunca sucesso).
+        redirect: "error",
+        ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
+      });
+    } catch (error) {
+      if (isAbort(error, requestOptions.signal)) {
+        throw new TorresApiError({ kind: "aborted", status: null, code: "ABORTED", path });
+      }
+      // Sem resposta: nada se conclui sobre a sessão (não é logout nem 401).
+      throw new TorresApiError({ kind: "network", status: null, code: "NETWORK_ERROR", path });
+    }
+
+    const headerRequestId = response.headers.get("x-request-id");
+
+    if (!response.ok) {
+      const parsed = await readJson(response);
+      const envelope = parsed.ok ? readErrorEnvelope(parsed.value) : null;
+      const kind = kindForStatus(response.status);
+      throw new TorresApiError({
+        kind,
+        status: response.status,
+        code: envelope?.code ?? `HTTP_${response.status}`,
+        message: envelope?.message ?? defaultMessageFor(kind),
+        requestId: envelope?.requestId ?? headerRequestId,
+        retryAfterSeconds: parseRetryAfterSeconds(response.headers.get("retry-after")) ?? envelope?.retryAfterSeconds ?? null,
+        path,
+      });
+    }
+
+    const invalid = () =>
+      new TorresApiError({ kind: "invalid_response", status: response.status, code: "INVALID_RESPONSE", requestId: headerRequestId, path });
+
+    if (response.status === 204) {
+      if (requestOptions.parse) throw invalid();
+      return undefined as T;
+    }
+    if (!requestOptions.parse) throw invalid();
+    const parsed = await readJson(response);
+    if (!parsed.ok) throw invalid();
+    try {
+      return requestOptions.parse(parsed.value);
+    } catch {
+      throw invalid();
+    }
+  }
+
+  return { baseUrl, url, request };
+}

@@ -81,7 +81,29 @@ export interface ApiConfig {
   database: DatabaseConfig | null;
   passwordHashing: PasswordHashingConfig;
   session: SessionConfig;
+  login: LoginConfig;
 }
+
+/**
+ * Login (P1.4.1): limites de tentativas por janela em `iam.auth_attempts`,
+ * compartilhados entre instâncias (no banco, não em memória).
+ */
+export interface LoginConfig {
+  /**
+   * Chave do HMAC-SHA-256 dos identificadores de e-mail e IP
+   * (`AUTH_RATE_LIMIT_HMAC_KEY`). Obrigatória em production; `null` fora dela
+   * quando não informada (a aplicação usa uma chave aleatória por processo).
+   */
+  rateLimitHmacKey: Secret<Buffer> | null;
+  /** Tentativas por e-mail normalizado por janela. */
+  emailMax: number;
+  /** Tentativas por IP (IPv6 agrupado em /64) por janela. */
+  ipMax: number;
+  windowMs: number;
+}
+
+/** Tamanho mínimo da chave HMAC, em bytes decodificados. */
+export const AUTH_RATE_LIMIT_HMAC_KEY_MIN_BYTES = 32;
 
 export type SessionSameSite = "lax" | "strict" | "none";
 
@@ -265,7 +287,39 @@ const rawSchema = z.object({
   SESSION_CONSULTA_COOKIE_NAME: z.string().optional(),
   AUTH_VISTORIA_ORIGINS: z.string().optional(),
   AUTH_CONSULTA_ORIGINS: z.string().optional(),
+  // Login (P1.4.1). A chave é validada à parte (mensagem nunca repete o valor).
+  AUTH_RATE_LIMIT_HMAC_KEY: z.string().optional(),
+  AUTH_LOGIN_EMAIL_MAX: positiveInt("AUTH_LOGIN_EMAIL_MAX", 1, 1_000, 10),
+  AUTH_LOGIN_IP_MAX: positiveInt("AUTH_LOGIN_IP_MAX", 1, 100_000, 50),
+  AUTH_LOGIN_WINDOW_MS: milliseconds("AUTH_LOGIN_WINDOW_MS", 60_000, 86_400_000, 900_000),
 });
+
+/** Base64 ou base64url (com ou sem `=`), sem espaços. */
+const BASE64_KEY_PATTERN = /^(?:[A-Za-z0-9+/]+|[A-Za-z0-9_-]+)={0,2}$/;
+
+/**
+ * Chave HMAC do limite de login. Production: obrigatória. Qualquer ambiente:
+ * se informada, precisa ser base64/base64url com ao menos 32 bytes.
+ */
+function parseRateLimitHmacKey(raw: string | undefined, isProduction: boolean, issues: string[]): Secret<Buffer> | null {
+  if (raw === undefined) {
+    if (isProduction) issues.push("AUTH_RATE_LIMIT_HMAC_KEY é obrigatória em production.");
+    return null;
+  }
+  const value = raw.trim();
+  const bytes = BASE64_KEY_PATTERN.test(value) ? Buffer.from(value, value.includes("-") || value.includes("_") ? "base64url" : "base64") : null;
+  if (!bytes || bytes.length < AUTH_RATE_LIMIT_HMAC_KEY_MIN_BYTES) {
+    issues.push(
+      `AUTH_RATE_LIMIT_HMAC_KEY deve ser base64 ou base64url com pelo menos ${AUTH_RATE_LIMIT_HMAC_KEY_MIN_BYTES} bytes aleatórios.`,
+    );
+    return null;
+  }
+  if (bytes.every((byte) => byte === bytes[0])) {
+    issues.push("AUTH_RATE_LIMIT_HMAC_KEY não pode ter todos os bytes iguais.");
+    return null;
+  }
+  return new Secret(bytes);
+}
 
 /** Teto de memória simultânea do Argon2id (memória × concorrência): 1 GiB. */
 const PASSWORD_HASH_MEMORY_BUDGET_KIB = 1_048_576;
@@ -550,6 +604,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   }
 
   const session = parseSessionConfig(raw, isProduction, issues);
+  const rateLimitHmacKey = parseRateLimitHmacKey(raw.AUTH_RATE_LIMIT_HMAC_KEY, isProduction, issues);
 
   if (issues.length > 0) throw new ConfigError(issues);
 
@@ -593,6 +648,12 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
       maxQueued: raw.PASSWORD_HASH_MAX_QUEUED,
     },
     session,
+    login: {
+      rateLimitHmacKey,
+      emailMax: raw.AUTH_LOGIN_EMAIL_MAX,
+      ipMax: raw.AUTH_LOGIN_IP_MAX,
+      windowMs: raw.AUTH_LOGIN_WINDOW_MS,
+    },
   };
 }
 
@@ -633,6 +694,13 @@ export function describeConfig(config: ApiConfig) {
           ];
         }),
       ),
+    },
+    // Só se a chave existe; nunca o valor nem o tamanho.
+    login: {
+      rateLimitHmacKey: config.login.rateLimitHmacKey ? "configured" : "ephemeral",
+      emailMax: config.login.emailMax,
+      ipMax: config.login.ipMax,
+      windowMs: config.login.windowMs,
     },
   };
 }

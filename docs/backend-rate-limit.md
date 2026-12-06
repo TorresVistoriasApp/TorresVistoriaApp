@@ -11,6 +11,8 @@ falta antes de rodar mais de uma instância.
 | Saúde | Hook da rota `/health` e `/health/ready` (contador próprio; o geral não conta essas rotas) | IP do cliente | `API_RATE_LIMIT_HEALTH_MAX` (600 / 60 s) |
 | Troca de empresa, por IP | Hook da rota `PUT /api/v1/vistoria/session/active-tenant`, depois da autenticação | IP do cliente | 30 / 60 s |
 | Troca de empresa, por sessão | Mesmo hook | Família da sessão (identificador do servidor, sobrevive à rotação do token) | 10 / 60 s |
+| Login, por e-mail | Serviço de login (`POST /api/v1/vistoria/auth/login`), antes de verificar a senha | HMAC do e-mail normalizado, em `iam.auth_attempts` (escopo `login_email`) | `AUTH_LOGIN_EMAIL_MAX` por `AUTH_LOGIN_WINDOW_MS` (10 / 15 min) |
+| Login, por IP | Mesmo ponto | HMAC do IP (IPv6 agrupado em /64), em `iam.auth_attempts` (escopo `login_ip`) | `AUTH_LOGIN_IP_MAX` por `AUTH_LOGIN_WINDOW_MS` (50 / 15 min) |
 
 O limite geral roda antes de qualquer consulta de sessão ao banco: requisições
 sem cookie, com token forjado, com CSRF inválido ou para rota inexistente
@@ -23,7 +25,31 @@ Rotas sob `/api/` não podem declarar `config.rateLimit` (esse limite rodaria
 depois da autenticação); a aplicação recusa a rota no registro. Limites
 adicionais de rotas da API usam `createRouteLimiter` (`server/src/http/security.ts`).
 
-Nenhuma chave usa token de sessão, cookie ou dado enviado pelo cliente.
+Nenhuma chave usa token de sessão ou cookie. O único dado enviado pelo cliente usado como chave é o e-mail do login, sempre como HMAC (nunca em claro).
+
+## Limites de login (P1.4.1)
+
+Diferente das outras camadas, os contadores de login ficam **no PostgreSQL**
+(`iam.auth_attempts`), então valem para todas as instâncias juntas:
+
+- Cada tentativa conta uma vez por e-mail e uma vez por IP, numa única
+  instrução (upsert atômico): tentativas simultâneas nunca perdem incremento.
+- A contagem acontece **antes** de buscar a conta e de verificar a senha, e
+  inclui tentativas bem-sucedidas. Excedido qualquer limite: 429
+  `RATE_LIMITED` com `Retry-After` até o fim da janela, sem verificar a
+  senha e sem gravar `login_failed`.
+- Janela fixa (`date_bin` com origem fixa), igual em todas as instâncias.
+  Nenhuma conta é bloqueada: ao fim da janela a contagem recomeça.
+- E-mail e IP nunca são gravados em claro: `key_hash` = HMAC-SHA-256 com uma
+  subchave derivada (HKDF) de `AUTH_RATE_LIMIT_HMAC_KEY`, uma por finalidade
+  (e-mail, IP, `ip_hash` da auditoria), então os identificadores não se
+  correlacionam entre si.
+- `AUTH_RATE_LIMIT_HMAC_KEY`: obrigatória em production (a API não sobe sem
+  ela); base64/base64url com ao menos 32 bytes. Fora de production, sem a
+  variável, a API usa uma chave aleatória por processo. Cada ambiente tem a
+  sua: nunca copie a chave de produção.
+- Pendente: limpeza periódica das janelas expiradas (`auth_attempts_expires_at_idx`
+  já existe; nada apaga as linhas ainda).
 
 ## Proxy de borda e IP do cliente
 

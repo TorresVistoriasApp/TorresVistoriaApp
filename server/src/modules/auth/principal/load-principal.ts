@@ -1,3 +1,4 @@
+import type { RuntimeEnv } from "../../../config/env.ts";
 import type { Database } from "../../../infra/database/postgres.ts";
 import { isPrincipalAllowedForProduct } from "../products.ts";
 import type { SessionPrincipal } from "../session/session-service.ts";
@@ -19,6 +20,12 @@ import type { SessionPrincipal } from "../session/session-service.ts";
  *
  * Tipos ainda sem fonte autoritativa no banco independente (CUSTOMER,
  * PENDING_INSPECTOR) são recusados.
+ *
+ * MFA de PLATFORM_ADMIN (P1.4.1, decisão D2): em NODE_ENV=production uma
+ * sessão PLATFORM_ADMIN só vale como identidade com `mfa_verified_at`
+ * preenchido (relido do banco nesta mesma instrução). Vale para QUALQUER
+ * sessão, inclusive uma inserida fora do login. A política vem do ambiente
+ * (`createPrincipalLoader`), sem variável que a desligue.
  */
 
 /**
@@ -79,6 +86,8 @@ export type PrincipalFailureReason =
   | "principal_type_mismatch"
   /** Sessão PLATFORM_ADMIN sem registro ativo em iam.platform_admins. */
   | "not_platform_admin"
+  /** Sessão PLATFORM_ADMIN sem MFA verificado, em production (D2). */
+  | "mfa_required"
   /** Sessão TENANT_MEMBER sem empresa ativa escolhida. */
   | "tenant_not_selected"
   | "membership_not_found"
@@ -99,6 +108,20 @@ export interface PrincipalLoader {
   loadPrincipal(session: SessionPrincipal): Promise<PrincipalResolution>;
 }
 
+/** Regras do ambiente aplicadas à decisão. */
+export interface PrincipalPolicy {
+  /** `true` em production: PLATFORM_ADMIN exige `mfa_verified_at`. */
+  platformAdminRequiresMfa: boolean;
+}
+
+/** Política de cada ambiente. Não existe outra forma de obtê-la (nenhuma variável de ambiente a altera). */
+export function principalPolicyFor(environment: RuntimeEnv): PrincipalPolicy {
+  return Object.freeze({ platformAdminRequiresMfa: environment === "production" });
+}
+
+/** Sem política informada: a mais restritiva (falha fechada). */
+const STRICT_POLICY: PrincipalPolicy = Object.freeze({ platformAdminRequiresMfa: true });
+
 /**
  * Fatos autoritativos da conta, num único snapshot. A empresa considerada é a
  * `active_tenant_id` RELIDA da sessão (nunca um valor da requisição).
@@ -106,6 +129,7 @@ export interface PrincipalLoader {
  */
 export const LOAD_PRINCIPAL_SQL = `SELECT s.principal_type,
        s.active_tenant_id,
+       s.mfa_verified_at,
        s.revoked_at IS NULL AS session_active,
        a.status AS account_status,
        pa.status AS platform_admin_status,
@@ -129,6 +153,8 @@ export interface PrincipalFactsRow {
   [column: string]: unknown;
   principal_type: string;
   active_tenant_id: string | null;
+  /** Relido da sessão. Ausente (fatos de versões anteriores/testes) = não verificado. */
+  mfa_verified_at?: Date | null;
   session_active: boolean;
   account_status: string;
   platform_admin_status: string | null;
@@ -146,7 +172,11 @@ const isTenantRole = (role: string | null): role is TenantRole =>
   role !== null && (TENANT_ROLES as readonly string[]).includes(role);
 
 /** Decisão pura sobre os fatos do banco (testável sem banco). */
-export function decidePrincipal(session: SessionPrincipal, facts: PrincipalFactsRow | undefined): PrincipalResolution {
+export function decidePrincipal(
+  session: SessionPrincipal,
+  facts: PrincipalFactsRow | undefined,
+  policy: PrincipalPolicy = STRICT_POLICY,
+): PrincipalResolution {
   if (!facts) return fail("session_not_found");
   if (facts.session_active !== true) return fail("session_revoked");
   // O que o serviço de sessão entregou precisa ser exatamente o que está no banco agora.
@@ -168,6 +198,8 @@ export function decidePrincipal(session: SessionPrincipal, facts: PrincipalFacts
 
   if (declared === "PLATFORM_ADMIN") {
     if (isPlatformAdmin) {
+      // D2: em production, sem MFA verificado não há identidade de administrador (sem exceção).
+      if (policy.platformAdminRequiresMfa && !(facts.mfa_verified_at instanceof Date)) return fail("mfa_required");
       // Nenhum acesso a empresa é derivado daqui (sem tenantId, sem papel).
       return { ok: true, principal: { type: "PLATFORM_ADMIN", ...base } };
     }
@@ -200,12 +232,18 @@ export function decidePrincipal(session: SessionPrincipal, facts: PrincipalFacts
  * Lê os fatos e decide. Erros do banco são propagados (já convertidos em
  * erros seguros pela camada de banco): sem banco, nenhuma identidade é concedida.
  */
-export async function loadPrincipal(db: PrincipalDb, session: SessionPrincipal): Promise<PrincipalResolution> {
+export async function loadPrincipal(
+  db: PrincipalDb,
+  session: SessionPrincipal,
+  policy: PrincipalPolicy = STRICT_POLICY,
+): Promise<PrincipalResolution> {
   const result = await db.query<PrincipalFactsRow>(LOAD_PRINCIPAL_SQL, [session.sessionId, session.accountId]);
   if (result.rows.length > 1) throw new Error("loadPrincipal: mais de uma linha para a mesma sessão.");
-  return decidePrincipal(session, result.rows[0]);
+  return decidePrincipal(session, result.rows[0], policy);
 }
 
-export function createPrincipalLoader(options: { db: PrincipalDb }): PrincipalLoader {
-  return { loadPrincipal: (session) => loadPrincipal(options.db, session) };
+/** `environment` é obrigatório: a regra de MFA de PLATFORM_ADMIN depende dele (D2). */
+export function createPrincipalLoader(options: { db: PrincipalDb; environment: RuntimeEnv }): PrincipalLoader {
+  const policy = principalPolicyFor(options.environment);
+  return { loadPrincipal: (session) => loadPrincipal(options.db, session, policy) };
 }

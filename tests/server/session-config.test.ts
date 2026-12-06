@@ -10,6 +10,8 @@ const PROD = {
   DATABASE_URL: FAKE_DB_URL,
   AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
   AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
+  // Obrigatória em production desde a P1.4.1 (chave fictícia de teste).
+  AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
 };
 const { AUTH_VISTORIA_ORIGINS: _v, AUTH_CONSULTA_ORIGINS: _c, ...PROD_WITHOUT_ORIGINS } = PROD;
 

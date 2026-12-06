@@ -19,6 +19,8 @@ const prodConfig = () =>
     DATABASE_URL: FAKE_DB_URL,
     AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
     AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
+    // Obrigatória em production desde a P1.4.1 (chave fictícia de teste).
+    AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
   }).session;
 const devConfig = () => loadConfig({ NODE_ENV: "development" }).session;
 const tokenA = generateSessionToken();

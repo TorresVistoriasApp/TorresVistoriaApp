@@ -6,6 +6,7 @@ import {
   createPrincipalLoader,
   decidePrincipal,
   loadPrincipal,
+  principalPolicyFor,
   type PrincipalDb,
   type PrincipalFactsRow,
 } from "../../server/src/modules/auth/principal/load-principal.ts";
@@ -94,7 +95,8 @@ describe("conta", () => {
 
 describe("PLATFORM_ADMIN", () => {
   it("ativo → só accountId e sessionId (nenhum acesso a empresa derivado)", () => {
-    const result = decidePrincipal(adminSession(), adminFacts());
+    // Fora de production (P1.4.1: em production exige MFA; ver load-principal-mfa.test.ts).
+    const result = decidePrincipal(adminSession(), adminFacts(), principalPolicyFor("test"));
     expect(result).toEqual({ ok: true, principal: { type: "PLATFORM_ADMIN", accountId: ACCOUNT, sessionId: SESSION } });
     expect(Object.keys((result as { principal: object }).principal).sort()).toEqual(["accountId", "sessionId", "type"]);
   });
@@ -254,7 +256,7 @@ describe("loadPrincipal (leitura)", () => {
       [memberFacts({ tenant_status: "suspended" })],
       [memberFacts({ membership_role: "SUPER_ADMIN" })],
     );
-    const loader = createPrincipalLoader({ db });
+    const loader = createPrincipalLoader({ db, environment: "test" });
     expect(await loader.loadPrincipal(session())).toMatchObject({ ok: true, principal: { role: "INSPECTOR" } });
     expect(await loader.loadPrincipal(session())).toEqual(rejected("membership_inactive"));
     expect(await loader.loadPrincipal(session())).toEqual(rejected("tenant_inactive"));

@@ -1,0 +1,28 @@
+/**
+ * API própria Torres (P1.4.2): cliente HTTP central e serviço de autenticação.
+ * Ainda não usado pelas telas (o login atual continua no Supabase até a P1.4.3).
+ */
+export {
+  createTorresApiClient,
+  CSRF_HEADER,
+  CSRF_HEADER_VALUE,
+  type FetchLike,
+  type ResponseParser,
+  type TorresApiClient,
+  type TorresApiClientOptions,
+  type TorresApiMethod,
+  type TorresApiRequestOptions,
+} from "@/infra/torres-api/http-client";
+export { isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api/errors";
+export {
+  createTorresAuthApi,
+  torresSessionSchema,
+  VISTORIA_LOGIN_PATH,
+  VISTORIA_LOGOUT_PATH,
+  VISTORIA_SESSION_PATH,
+  type TorresAuthApi,
+  type TorresAuthenticatedSession,
+  type TorresLoginInput,
+  type TorresSession,
+  type TorresTenantRole,
+} from "@/infra/torres-api/auth-api";

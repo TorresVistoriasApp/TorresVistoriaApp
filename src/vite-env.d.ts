@@ -8,6 +8,11 @@ interface ImportMetaEnv {
   readonly VITE_SUPABASE_URL?: string;
   /** @deprecated Use VITE_API_ANON_KEY */
   readonly VITE_SUPABASE_ANON_KEY?: string;
+  /**
+   * Origem da API própria Torres (P1.4.2). Ausente = mesma origem (`/api/v1`).
+   * Diferente de VITE_API_URL (Supabase).
+   */
+  readonly VITE_TORRES_API_BASE_URL?: string;
   readonly VITE_APP_NAME?: string;
   readonly VITE_APP_URL?: string;
   readonly VITE_DEMO_MODE?: string;

@@ -57,10 +57,10 @@ beforeAll(async () => {
 });
 
 describe("migration add-tenant-switch-audit", () => {
-  it("é a última, depois da migration de tenancy", () => {
+  // P1.4.2.1: deixou de ser a última (add-tenant-display-name vem depois); a ordem relativa é o que importa.
+  it("vem depois da migration de tenancy", () => {
     const index = (suffix: string) => files.findIndex((name) => name.endsWith(`_${suffix}`));
     expect(index(NAME)).toBeGreaterThan(index("create-tenancy-memberships-platform-admins"));
-    expect(files.at(-1)).toMatch(new RegExp(`_${NAME}$`));
   });
 
   it("a migration IAM inicial continua com a lista original de eventos (migrations antigas intactas)", async () => {

@@ -16,6 +16,10 @@ import { registerDatabase } from "./infra/database/database-plugin.ts";
 import type { Database } from "./infra/database/postgres.ts";
 import { healthRoutes } from "./modules/health/health.routes.ts";
 import { registerAuth } from "./modules/auth/auth-plugin.ts";
+import { createAttemptKeys, ephemeralAttemptKey } from "./modules/auth/login/attempt-keys.ts";
+import { authRoutes } from "./modules/auth/login/auth.routes.ts";
+import { createLoginService, type LoginService } from "./modules/auth/login/login-service.ts";
+import { createPasswordHasher } from "./modules/auth/password/password-hasher.ts";
 import { corsOptionsFor, hasCorsOrigins } from "./modules/auth/http/cors-policy.ts";
 import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/principal/load-principal.ts";
 import { registerRouteAuthValidation } from "./modules/auth/route-auth-policy.ts";
@@ -32,6 +36,8 @@ export interface BuildAppOptions {
   sessions?: SessionService | null;
   /** Resolução de identidade injetada (testes). Ausente: criada sobre `app.db` (ou nenhuma, sem banco). */
   principals?: PrincipalLoader | null;
+  /** Login/logout injetados (testes). Ausente: criados sobre `app.db` (ou nenhum, sem banco). */
+  login?: LoginService | null;
 }
 
 /**
@@ -46,6 +52,7 @@ export async function buildApp({
   database,
   sessions,
   principals,
+  login,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -123,11 +130,23 @@ export async function buildApp({
   // Mesma instância do serviço de sessão para o plugin e para as rotas de sessão.
   const sessionService =
     sessions !== undefined ? sessions : app.db ? createSessionService({ db: app.db, config: config.session }) : null;
+  // Regra de MFA de PLATFORM_ADMIN conforme o ambiente (P1.4.1, D2).
+  const principalLoader =
+    principals !== undefined ? principals : app.db ? createPrincipalLoader({ db: app.db, environment: config.env }) : null;
   registerAuth(app, {
     config: config.session,
     environment: config.env,
     sessions: sessionService,
-    principals: principals !== undefined ? principals : app.db ? createPrincipalLoader({ db: app.db }) : null,
+    principals: principalLoader,
+  });
+
+  // Login, logout e sessão atual do Vistoria (P1.4.1).
+  const loginService = login !== undefined ? login : app.db ? createDefaultLoginService(app, config) : null;
+  void app.register(authRoutes, {
+    login: loginService,
+    sessions: sessionService,
+    principals: principalLoader,
+    sessionConfig: config.session,
   });
 
   // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
@@ -142,4 +161,26 @@ export async function buildApp({
   });
 
   return app;
+}
+
+/**
+ * Serviço de login real: hasher Argon2id da configuração e chave HMAC dos
+ * limites. Sem `AUTH_RATE_LIMIT_HMAC_KEY` (só fora de production: a
+ * configuração recusa a ausência em production), chave aleatória do processo.
+ */
+function createDefaultLoginService(app: FastifyInstance, config: ApiConfig): LoginService {
+  if (!app.db) throw new Error("createDefaultLoginService exige banco.");
+  const key = config.login.rateLimitHmacKey;
+  if (!key && config.env === "production") throw new Error("AUTH_RATE_LIMIT_HMAC_KEY é obrigatória em production.");
+  if (!key) app.log.warn({ code: "LOGIN_HMAC_KEY_EPHEMERAL" }, "AUTH_RATE_LIMIT_HMAC_KEY ausente: chave aleatória por processo");
+  const logger = { warn: (object: Record<string, unknown>, message: string) => app.log.warn(object, message) };
+  return createLoginService({
+    db: app.db,
+    hasher: createPasswordHasher({ config: config.passwordHashing, logger }),
+    keys: createAttemptKeys(key ?? ephemeralAttemptKey()),
+    sessionConfig: config.session,
+    limits: config.login,
+    environment: config.env,
+    logger,
+  });
 }
