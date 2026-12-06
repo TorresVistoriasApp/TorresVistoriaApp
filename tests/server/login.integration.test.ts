@@ -212,7 +212,7 @@ describe.skipIf(resolution.status === "absent")("login, logout e sessão atual n
       // A sessão criada é aceita pelo mecanismo existente (sessão atual e lista de empresas).
       expect((await getSession(app, token)).json()).toMatchObject({ authenticated: true, activeTenantId: acc.tenantId, role: "INSPECTOR" });
       const tenants = await app.inject({ method: "GET", url: LIST_TENANTS_URL, headers: { cookie: `${COOKIE}=${token}` } });
-      expect(tenants.json()).toEqual({ tenants: [{ tenantId: acc.tenantId, role: "INSPECTOR" }] });
+      expect(tenants.json()).toEqual({ tenants: [{ tenantId: acc.tenantId, role: "INSPECTOR", displayName: null }] });
     });
 
     it("rehash: hash com política mais fraca é regravado com a atual após o login (password_changed_at intacto)", async () => {

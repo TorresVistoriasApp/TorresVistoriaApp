@@ -25,6 +25,12 @@ export interface SelectableTenant {
   tenantId: string;
   /** Papel do vínculo nessa empresa (de `iam.memberships.role`). */
   role: TenantRole;
+  /**
+   * Nome de exibição (`tenancy.tenants.display_name`, P1.4.3.1). `null` quando a
+   * empresa ainda não tem nome (coluna nulável, decisão C7): o servidor não
+   * inventa um nome; quem exibe decide o texto alternativo.
+   */
+  displayName: string | null;
 }
 
 /**
@@ -36,7 +42,7 @@ export interface SelectableTenant {
  * Com `$3` verdadeiro (production), vínculo SUPER_ADMIN sem MFA verificado na
  * sessão não aparece: a lista não revela que ele existe.
  */
-export const LIST_SELECTABLE_TENANTS_SQL = `SELECT m.tenant_id, m.role
+export const LIST_SELECTABLE_TENANTS_SQL = `SELECT m.tenant_id, m.role, t.display_name
   FROM iam.sessions s
   JOIN iam.accounts a ON a.id = s.account_id
   JOIN iam.memberships m ON m.account_id = s.account_id
@@ -62,12 +68,17 @@ export interface ListSelectableTenantsInput {
 
 export async function listSelectableTenants(db: SessionDb, input: ListSelectableTenantsInput): Promise<SelectableTenant[]> {
   if (typeof input.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
-  const result = await db.query<{ tenant_id: string; role: TenantRole }>(LIST_SELECTABLE_TENANTS_SQL, [
+  const result = await db.query<{ tenant_id: string; role: TenantRole; display_name: unknown }>(LIST_SELECTABLE_TENANTS_SQL, [
     input.sessionId,
     input.accountId,
     input.superAdminRequiresMfa,
   ]);
-  return result.rows.map((row) => ({ tenantId: row.tenant_id, role: row.role }));
+  return result.rows.map((row) => ({
+    tenantId: row.tenant_id,
+    role: row.role,
+    // Só texto vira nome; qualquer outra coisa (inclusive ausência) é `null` explícito.
+    displayName: typeof row.display_name === "string" ? row.display_name : null,
+  }));
 }
 
 /**

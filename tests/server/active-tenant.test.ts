@@ -88,9 +88,10 @@ describe("SQL da troca de empresa", () => {
     expect(audit).not.toMatch(/token|hash|email|password/i);
   });
 
-  it("listagem: só vínculos ativos, empresas operacionais, conta ativa e sem conflito; só tenant_id e papel", () => {
+  it("listagem: só vínculos ativos, empresas operacionais, conta ativa e sem conflito; só tenant_id, papel e nome", () => {
     // P1.4.3.0.1: a listagem parte da sessão (id E conta) para aplicar a regra de MFA (B2).
-    expect(LIST).toMatch(/^SELECT m\.tenant_id, m\.role FROM iam\.sessions s /);
+    // P1.4.3.1: + t.display_name (nome de exibição da empresa).
+    expect(LIST).toMatch(/^SELECT m\.tenant_id, m\.role, t\.display_name FROM iam\.sessions s /);
     for (const condition of ["s.id = $1", "s.account_id = $2", "m.status = 'active'", "t.status IN ('trial', 'active')", "a.status = 'active'", "p.status = 'active'"]) {
       expect(LIST).toContain(condition);
     }
@@ -108,7 +109,7 @@ describe("SQL da troca de empresa", () => {
 // ---------------------------------------------------------------------------
 
 describe("listSelectableTenants", () => {
-  it("só vínculos ativos em empresas trial/active; só tenantId e papel", async () => {
+  it("só vínculos ativos em empresas trial/active; só tenantId, papel e nome", async () => {
     const { fake, service, member } = setup();
     const { account, tenantA, tenantB, issued } = await member();
     const suspendedTenant = fake.addTenant("suspended");
@@ -121,8 +122,8 @@ describe("listSelectableTenants", () => {
     fake.addMembership(fake.addAccount().id, fake.addTenant("active"));
 
     expect(await service.listSelectableTenants(issued.principal)).toEqual([
-      { tenantId: tenantA, role: "INSPECTOR" },
-      { tenantId: tenantB, role: "SUPER_ADMIN" },
+      { tenantId: tenantA, role: "INSPECTOR", displayName: null },
+      { tenantId: tenantB, role: "SUPER_ADMIN", displayName: null },
     ]);
   });
 

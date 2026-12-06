@@ -725,3 +725,30 @@ empresas `SUPER_ADMIN` bloqueadas chega ao cliente.
 - **Execução da integração PostgreSQL** de
   `tests/server/super-admin-mfa.integration.test.ts`, com a credencial
   `torres_test` (prefixo temporário `mfa`).
+
+---
+
+## P1.4.3.1 — `displayName` na listagem de empresas da sessão
+
+Resolve a pendência "API" da P1.4.2.1.
+
+**Contrato.** `GET /api/v1/vistoria/session/tenants` agora devolve:
+
+```json
+{ "tenants": [{ "tenantId": "<uuid>", "role": "INSPECTOR | SUPER_ADMIN", "displayName": "<texto> | null" }] }
+```
+
+- **Origem:** `tenancy.tenants.display_name`, lido pelo mesmo
+  `LIST_SELECTABLE_TENANTS_SQL` (só acrescentou `t.display_name`). Nada vem do
+  Supabase. Não houve migration.
+- **`null` explícito:** quando a empresa ainda não tem nome. O campo está
+  sempre presente. O servidor não inventa nome; quem exibe decide o texto
+  alternativo.
+- **Mesmas regras de antes:**
+  - só vínculos ativos da conta da sessão, em empresas `trial`/`active`;
+  - sem conflito com administração da plataforma;
+  - em produção, `SUPER_ADMIN` sem MFA continua omitido (P1.4.3.0.1), inclusive
+    o nome.
+- **Nenhum dado interno novo:** nada de `membershipId`, `accountId` ou status.
+- **Compatibilidade:** campo aditivo. Hoje o frontend não consome esta rota;
+  isso fica para a P1.4.3.2.

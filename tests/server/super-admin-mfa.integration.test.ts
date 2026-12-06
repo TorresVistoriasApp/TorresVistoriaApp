@@ -193,7 +193,7 @@ describe.skipIf(resolution.status === "absent")("SUPER_ADMIN sem MFA no PostgreS
       const token = tokenFrom("prod", response.headers["set-cookie"])!;
       expect((await sessionsOf(acc.id))[0]).toMatchObject({ active_tenant_id: inspector!.tenantId });
       const listed = await list("prod", token);
-      expect(listed.json()).toEqual({ tenants: [{ tenantId: inspector!.tenantId, role: "INSPECTOR" }] });
+      expect(listed.json()).toEqual({ tenants: [{ tenantId: inspector!.tenantId, role: "INSPECTOR", displayName: null }] });
       expect(listed.body).not.toContain(sa!.tenantId);
     });
 
@@ -260,7 +260,7 @@ describe.skipIf(resolution.status === "absent")("SUPER_ADMIN sem MFA no PostgreS
       const sessionId = ok!.record.id;
 
       expect(await listSelectableTenants(db, { sessionId, accountId: acc.id, superAdminRequiresMfa: true })).toEqual([
-        { tenantId: inspector!.tenantId, role: "INSPECTOR" },
+        { tenantId: inspector!.tenantId, role: "INSPECTOR", displayName: null },
       ]);
       // Sessão de OUTRA conta com o mesmo id não lista nada (sessão por id E conta).
       expect(await listSelectableTenants(db, { sessionId, accountId: randomUUID(), superAdminRequiresMfa: true })).toEqual([]);

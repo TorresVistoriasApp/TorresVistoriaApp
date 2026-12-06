@@ -87,6 +87,8 @@ export function createFakeSessionDb(start = Date.parse("2026-12-02T12:00:00.000Z
   const sessions: FakeSession[] = [];
   const statements: string[] = [];
   const tenants = new Map<string, FakeTenantStatus>();
+  /** `tenancy.tenants.display_name` (P1.4.3.1); ausente = NULL. */
+  const tenantNames = new Map<string, string>();
   const memberships: FakeMembership[] = [];
   const platformAdmins = new Map<string, "active" | "revoked">();
   const authEvents: FakeAuthEvent[] = [];
@@ -220,7 +222,13 @@ export function createFakeSessionDb(start = Date.parse("2026-12-02T12:00:00.000Z
         // Sessão pelo id E pela conta, como o SQL.
         const session = sessions.find((s) => s.id === sessionId && s.account_id === accountId);
         if (!session) return result([]);
-        return result(selectable(session, requiredBoolean(requireMfa)).map((m) => ({ tenant_id: m.tenant_id, role: m.role })));
+        return result(
+          selectable(session, requiredBoolean(requireMfa)).map((m) => ({
+            tenant_id: m.tenant_id,
+            role: m.role,
+            display_name: tenantNames.get(m.tenant_id) ?? null,
+          })),
+        );
       }
       case SWITCH_ACTIVE_TENANT_SQL: {
         const [id, tenantId, newHash, idleMs, requireMfa] = values as [string, string, Buffer, number, unknown];
@@ -281,12 +289,14 @@ export function createFakeSessionDb(start = Date.parse("2026-12-02T12:00:00.000Z
       return account;
     },
     tenants,
+    tenantNames,
     memberships,
     platformAdmins,
     authEvents,
-    addTenant(status: FakeTenantStatus = "active") {
+    addTenant(status: FakeTenantStatus = "active", displayName: string | null = null) {
       const id = randomUUID();
       tenants.set(id, status);
+      if (displayName !== null) tenantNames.set(id, displayName);
       return id;
     },
     addMembership(accountId: string, tenantId: string, role: FakeMembership["role"] = "INSPECTOR", status: FakeMembership["status"] = "active") {

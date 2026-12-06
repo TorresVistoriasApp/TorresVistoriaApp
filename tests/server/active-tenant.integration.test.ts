@@ -172,8 +172,8 @@ describe.skipIf(resolution.status === "absent")("troca de empresa ativa no Postg
     await membership(id, await tenant("active"), "INSPECTOR", "revoked");
     await membership(await account(), await tenant("active"));
     expect(await sessions.listSelectableTenants(issued.principal)).toEqual([
-      { tenantId: tenantA, role: "INSPECTOR" },
-      { tenantId: tenantB, role: "SUPER_ADMIN" },
+      { tenantId: tenantA, role: "INSPECTOR", displayName: null },
+      { tenantId: tenantB, role: "SUPER_ADMIN", displayName: null },
     ]);
   });
 
@@ -363,8 +363,8 @@ describe.skipIf(resolution.status === "absent")("troca de empresa ativa no Postg
         const old = issued.token.reveal();
         expect((await list(old)).json()).toEqual({
           tenants: [
-            { tenantId: tenantA, role: "INSPECTOR" },
-            { tenantId: tenantB, role: "SUPER_ADMIN" },
+            { tenantId: tenantA, role: "INSPECTOR", displayName: null },
+            { tenantId: tenantB, role: "SUPER_ADMIN", displayName: null },
           ],
         });
         expect((await principal(old)).statusCode).toBe(401); // sem empresa ativa

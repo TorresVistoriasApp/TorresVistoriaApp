@@ -246,7 +246,7 @@ describe("production: SUPER_ADMIN sem MFA", () => {
     const listed = await s.list(token);
     expect(listed.statusCode).toBe(200);
     expect(listed.json()).toEqual({
-      tenants: acc.tenants.filter((t) => t.role === "INSPECTOR").map((t) => ({ tenantId: t.tenantId, role: "INSPECTOR" })),
+      tenants: acc.tenants.filter((t) => t.role === "INSPECTOR").map((t) => ({ tenantId: t.tenantId, role: "INSPECTOR", displayName: null })),
     });
     expect(listed.body).not.toContain(acc.tenants[1]!.tenantId);
   });

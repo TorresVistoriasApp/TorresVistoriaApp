@@ -41,11 +41,13 @@ const SESSION_ONLY = {
 
 const selectableTenantSchema = {
   type: "object",
-  required: ["tenantId", "role"],
+  required: ["tenantId", "role", "displayName"],
   additionalProperties: false,
   properties: {
     tenantId: { type: "string", format: "uuid" },
     role: { type: "string", enum: [...TENANT_ROLES] },
+    // P1.4.3.1: `tenancy.tenants.display_name`; sempre presente, `null` quando a empresa ainda não tem nome.
+    displayName: { type: ["string", "null"], maxLength: 200 },
   },
 } as const;
 

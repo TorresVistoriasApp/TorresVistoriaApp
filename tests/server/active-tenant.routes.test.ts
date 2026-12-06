@@ -130,7 +130,7 @@ describe("política das rotas de sessão", () => {
 // ---------------------------------------------------------------------------
 
 describe(`GET ${LIST_TENANTS_URL}`, () => {
-  it("sessão válida → 200 só com tenantId e papel das empresas selecionáveis", async () => {
+  it("sessão válida → 200 só com tenantId, papel e nome (P1.4.3.1) das empresas selecionáveis", async () => {
     const { fake, member, list } = await setup();
     const { account, tenantA, tenantB, issued } = await member();
     fake.addMembership(account.id, fake.addTenant("suspended"), "SUPER_ADMIN");
@@ -139,8 +139,8 @@ describe(`GET ${LIST_TENANTS_URL}`, () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
       tenants: [
-        { tenantId: tenantA, role: "INSPECTOR" },
-        { tenantId: tenantB, role: "SUPER_ADMIN" },
+        { tenantId: tenantA, role: "INSPECTOR", displayName: null },
+        { tenantId: tenantB, role: "SUPER_ADMIN", displayName: null },
       ],
     });
     expect(response.headers["set-cookie"]).toBeUndefined();
