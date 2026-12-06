@@ -82,7 +82,11 @@ export const FIND_LOGIN_ACCOUNT_SQL = `SELECT a.id,
           WHERE am.account_id = a.id AND am.status = 'active'
        ) AS has_active_membership,
        COALESCE((
-         SELECT json_agg(json_build_object('tenantId', m.tenant_id, 'role', m.role) ORDER BY m.tenant_id)
+         -- usable (B2, P1.4.3.0.1): com $2 verdadeiro (production), vínculo SUPER_ADMIN não é
+         -- utilizável no login, porque a sessão criada pelo login nunca tem MFA verificado.
+         SELECT json_agg(json_build_object('tenantId', m.tenant_id, 'role', m.role,
+                                           'usable', (m.role <> 'SUPER_ADMIN' OR NOT $2::boolean))
+                         ORDER BY m.tenant_id)
            FROM iam.memberships m
            JOIN tenancy.tenants t ON t.id = m.tenant_id
           WHERE m.account_id = a.id AND m.status = 'active' AND t.status IN ${ELIGIBLE_TENANT_STATUSES_SQL}
@@ -99,7 +103,14 @@ export interface LoginAccountFacts {
   locked: boolean;
   platformAdminStatus: string | null;
   hasActiveMembership: boolean;
-  eligibleTenants: { tenantId: string; role: string }[];
+  eligibleTenants: EligibleLoginTenant[];
+}
+
+/** Vínculo ativo em empresa trial/active. `usable`: utilizável pela política de MFA do ambiente (B2). */
+export interface EligibleLoginTenant {
+  tenantId: string;
+  role: string;
+  usable: boolean;
 }
 
 interface LoginAccountRow {
@@ -114,19 +125,24 @@ interface LoginAccountRow {
   eligible_tenants: unknown;
 }
 
-function eligibleTenantsOf(value: unknown): { tenantId: string; role: string }[] {
+function eligibleTenantsOf(value: unknown): EligibleLoginTenant[] {
   if (!Array.isArray(value)) throw new Error("findLoginAccount: lista de empresas inválida.");
   return value.map((item: unknown) => {
-    const entry = item as { tenantId?: unknown; role?: unknown } | null;
-    if (typeof entry?.tenantId !== "string" || typeof entry.role !== "string") {
+    const entry = item as { tenantId?: unknown; role?: unknown; usable?: unknown } | null;
+    if (typeof entry?.tenantId !== "string" || typeof entry.role !== "string" || typeof entry.usable !== "boolean") {
       throw new Error("findLoginAccount: empresa elegível inválida.");
     }
-    return { tenantId: entry.tenantId, role: entry.role };
+    return { tenantId: entry.tenantId, role: entry.role, usable: entry.usable };
   });
 }
 
-export async function findLoginAccount(db: LoginDb, normalizedEmail: string): Promise<LoginAccountFacts | null> {
-  const result = await db.query<LoginAccountRow>(FIND_LOGIN_ACCOUNT_SQL, [normalizedEmail]);
+export async function findLoginAccount(
+  db: LoginDb,
+  normalizedEmail: string,
+  policy: { superAdminRequiresMfa: boolean },
+): Promise<LoginAccountFacts | null> {
+  if (typeof policy?.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
+  const result = await db.query<LoginAccountRow>(FIND_LOGIN_ACCOUNT_SQL, [normalizedEmail, policy.superAdminRequiresMfa]);
   if (result.rows.length > 1) throw new Error("findLoginAccount: mais de uma conta para o mesmo e-mail.");
   const row = result.rows[0];
   if (!row) return null;
@@ -161,6 +177,12 @@ export async function findLoginAccount(db: LoginDb, normalizedEmail: string): Pr
  *    token antigo não pode apagar o cookie novo.
  * 4. `audit`: `login_succeeded` com conta, sessão criada e `ip_hash`.
  *    (`auth_events_tenant_switch_check` proíbe empresa em eventos de login.)
+ *
+ * MFA (P1.4.3.0.1): a sessão criada aqui nunca tem `mfa_verified_at`. Por
+ * isso, com `$9` verdadeiro (production, B2), vínculo SUPER_ADMIN não conta
+ * como empresa pedida nem na contagem de 2+ empresas; com `$10` verdadeiro
+ * (production, D2), PLATFORM_ADMIN não é criado. Uma chamada direta a este
+ * repositório não contorna a política do serviço.
  */
 export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
     SELECT a.id
@@ -171,6 +193,7 @@ export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
        AND (
          (
            $3::text = 'PLATFORM_ADMIN' AND $4::uuid IS NULL
+           AND NOT $10::boolean
            AND EXISTS (SELECT 1 FROM iam.platform_admins pa WHERE pa.account_id = a.id AND pa.status = 'active')
            AND NOT EXISTS (SELECT 1 FROM iam.memberships am WHERE am.account_id = a.id AND am.status = 'active')
          )
@@ -185,6 +208,7 @@ export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
                    JOIN tenancy.tenants t ON t.id = m.tenant_id
                   WHERE m.account_id = a.id AND m.tenant_id = $4::uuid
                     AND m.status = 'active' AND t.status IN ${ELIGIBLE_TENANT_STATUSES_SQL}
+                    AND (m.role <> 'SUPER_ADMIN' OR NOT $9::boolean)
                )
              )
              OR (
@@ -193,6 +217,7 @@ export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
                  SELECT count(*) FROM iam.memberships m
                    JOIN tenancy.tenants t ON t.id = m.tenant_id
                   WHERE m.account_id = a.id AND m.status = 'active' AND t.status IN ${ELIGIBLE_TENANT_STATUSES_SQL}
+                    AND (m.role <> 'SUPER_ADMIN' OR NOT $9::boolean)
                ) >= 2
              )
            )
@@ -239,6 +264,10 @@ export interface CreateLoginSessionInput {
   /** SHA-256 do token do cookie recebido (se houver): revogado só se for da mesma conta. */
   previousTokenHash: Buffer | null;
   ipHash: Buffer;
+  /** Política do ambiente (B2): vínculo SUPER_ADMIN não utilizável por sessão sem MFA. Sem padrão. */
+  superAdminRequiresMfa: boolean;
+  /** Política do ambiente (D2): PLATFORM_ADMIN não utilizável por sessão sem MFA. Sem padrão. */
+  platformAdminRequiresMfa: boolean;
 }
 
 export interface CreatedLoginSession {
@@ -248,6 +277,9 @@ export interface CreatedLoginSession {
 
 /** `null` se a reconferência no banco recusou (estado mudou entre a leitura e a escrita). */
 export async function createLoginSession(db: LoginDb, input: CreateLoginSessionInput): Promise<CreatedLoginSession | null> {
+  if (typeof input.superAdminRequiresMfa !== "boolean" || typeof input.platformAdminRequiresMfa !== "boolean") {
+    throw new TypeError("createLoginSession exige a política de MFA (superAdminRequiresMfa e platformAdminRequiresMfa).");
+  }
   const result = await db.query<SessionRow & { previous_revoked: number; audit_count: number }>(CREATE_LOGIN_SESSION_SQL, [
     input.accountId,
     input.tokenHash,
@@ -257,6 +289,8 @@ export async function createLoginSession(db: LoginDb, input: CreateLoginSessionI
     input.absoluteTimeoutMs,
     input.previousTokenHash,
     input.ipHash,
+    input.superAdminRequiresMfa,
+    input.platformAdminRequiresMfa,
   ]);
   const row = result.rows[0];
   if (!row) return null;

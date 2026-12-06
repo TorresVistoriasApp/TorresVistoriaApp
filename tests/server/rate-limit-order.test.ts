@@ -31,7 +31,7 @@ afterEach(async () => {
 async function setup(env: Record<string, string> = {}) {
   const config = loadConfig({ ...BASE, ...env });
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const lines: string[] = [];
   const app = await buildApp({ config, sessions, principals: null, logDestination: { write: (chunk) => void lines.push(chunk) } });
   apps.push(app);

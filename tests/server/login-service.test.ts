@@ -70,7 +70,12 @@ function scriptedDb() {
     }
     if (text === FIND_LOGIN_ACCOUNT_SQL) {
       order.push("find");
-      const found = accounts.filter((a) => a.email === values[0]);
+      // Mesma política do SQL: o parâmetro booleano marca o SUPER_ADMIN como não utilizável.
+      if (typeof values[1] !== "boolean") throw new Error("FIND_LOGIN_ACCOUNT_SQL sem o parâmetro de MFA");
+      const requireMfa = values[1];
+      const found = accounts
+        .filter((a) => a.email === values[0])
+        .map((a) => ({ ...a, eligible_tenants: a.eligible_tenants.map((t) => ({ ...t, usable: t.role !== "SUPER_ADMIN" || !requireMfa })) }));
       return { rows: found, rowCount: found.length };
     }
     if (text === CREATE_LOGIN_SESSION_SQL) {
@@ -172,11 +177,11 @@ describe("normalizeLoginEmail (mesma política do banco)", () => {
 });
 
 describe("decideLoginIdentity", () => {
-  const T1 = { tenantId: "00000000-0000-4000-8000-0000000000b1", role: "INSPECTOR" };
-  const T2 = { tenantId: "00000000-0000-4000-8000-0000000000b2", role: "SUPER_ADMIN" };
+  const T1 = { tenantId: "00000000-0000-4000-8000-0000000000b1", role: "INSPECTOR", usable: true };
+  const T2 = { tenantId: "00000000-0000-4000-8000-0000000000b2", role: "SUPER_ADMIN", usable: true };
   const base = { platformAdminStatus: null, hasActiveMembership: true, eligibleTenants: [T1] };
-  const off = { platformAdminRequiresMfa: false };
-  const on = { platformAdminRequiresMfa: true };
+  const off = { platformAdminRequiresMfa: false, superAdminRequiresMfa: false };
+  const on = { platformAdminRequiresMfa: true, superAdminRequiresMfa: true };
 
   it("um vínculo elegível → TENANT_MEMBER com a empresa ativa e o papel", () => {
     expect(decideLoginIdentity(base, off)).toEqual({
@@ -471,5 +476,55 @@ describe("SQL do login", () => {
 
   it("login_failed não grava motivo, e-mail nem empresa", () => {
     expect(RECORD_LOGIN_FAILED_SQL).toMatch(/\(account_id, event, ip_hash\)/);
+  });
+});
+
+describe("login: SUPER_ADMIN sem MFA em production (B2, P1.4.3.0.1)", () => {
+  const sa = () => ({ tenantId: randomUUID(), role: "SUPER_ADMIN" });
+  const ins = () => ({ tenantId: randomUUID(), role: "INSPECTOR" });
+
+  it("só SUPER_ADMIN, senha CORRETA → invalid_credentials (super_admin_mfa_required), sem sessão, login_failed, senha verificada antes", async () => {
+    const s = await setup({ environment: "production" });
+    const acc = await s.account({ eligible_tenants: [sa()] });
+    expect(await s.login({ email: acc.email })).toEqual({ ok: false, kind: "invalid_credentials", reason: "super_admin_mfa_required" });
+    expect(s.fake.createdSessions).toHaveLength(0);
+    expect(s.fake.failedEvents).toEqual([{ accountId: acc.id, ipHash: KEYS.auditIp("192.0.2.10") }]);
+    expect(s.verify).toHaveBeenCalledTimes(1);
+  });
+
+  it("só SUPER_ADMIN, senha ERRADA → password_mismatch (o bloqueio por papel nunca aparece sem a senha)", async () => {
+    const s = await setup({ environment: "production" });
+    const acc = await s.account({ eligible_tenants: [sa()] });
+    expect(await s.login({ email: acc.email, password: "errada-123" })).toMatchObject({ reason: "password_mismatch" });
+  });
+
+  it("SUPER_ADMIN + um INSPECTOR → sessão com a empresa INSPECTOR; política repassada ao SQL", async () => {
+    const s = await setup({ environment: "production" });
+    const inspector = ins();
+    const acc = await s.account({ eligible_tenants: [sa(), inspector] });
+    expect(await s.login({ email: acc.email })).toMatchObject({
+      ok: true,
+      identity: { principalType: "TENANT_MEMBER", activeTenantId: inspector.tenantId, role: "INSPECTOR", tenantSelectionRequired: false },
+    });
+    const values = s.fake.createdSessions[0]!;
+    expect(values[3]).toBe(inspector.tenantId);
+    expect([values[8], values[9]]).toEqual([true, true]);
+    const find = s.fake.query.mock.calls.find((call) => call[0] === FIND_LOGIN_ACCOUNT_SQL)!;
+    expect((find[1] as unknown[])[1]).toBe(true);
+  });
+
+  it("dois INSPECTOR + um SUPER_ADMIN → seleção exigida, sem empresa ativa", async () => {
+    const s = await setup({ environment: "production" });
+    const acc = await s.account({ eligible_tenants: [ins(), sa(), ins()] });
+    expect(await s.login({ email: acc.email })).toMatchObject({ ok: true, identity: { tenantSelectionRequired: true, activeTenantId: null } });
+    expect(s.fake.createdSessions[0]![3]).toBeNull();
+  });
+
+  it("test: só SUPER_ADMIN continua entrando (comportamento anterior); booleanos falsos no SQL", async () => {
+    const s = await setup({ environment: "test" });
+    const only = sa();
+    const acc = await s.account({ eligible_tenants: [only] });
+    expect(await s.login({ email: acc.email })).toMatchObject({ ok: true, identity: { activeTenantId: only.tenantId, role: "SUPER_ADMIN" } });
+    expect([s.fake.createdSessions[0]![8], s.fake.createdSessions[0]![9]]).toEqual([false, false]);
   });
 });

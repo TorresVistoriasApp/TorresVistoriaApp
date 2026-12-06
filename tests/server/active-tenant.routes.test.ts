@@ -30,7 +30,7 @@ afterEach(async () => {
 async function setup() {
   const config = loadConfig(ENV);
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const switchSpy = vi.spyOn(sessions, "switchActiveTenant");
   const listSpy = vi.spyOn(sessions, "listSelectableTenants");
 

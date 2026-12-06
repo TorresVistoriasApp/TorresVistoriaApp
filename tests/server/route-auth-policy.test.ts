@@ -371,7 +371,7 @@ const adminOf = (session: SessionPrincipal): AuthenticatedPrincipal => ({
 async function setup() {
   const config = loadConfig(ENV);
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   /** Decide a identidade pela sessão: o teste escolhe por accountId. */
   const identities = new Map<string, (session: SessionPrincipal) => PrincipalResolution>();
   const loadPrincipal = vi.fn(async (session: SessionPrincipal): Promise<PrincipalResolution> => {

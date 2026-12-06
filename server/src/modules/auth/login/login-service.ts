@@ -3,7 +3,7 @@ import type { LoginConfig, RuntimeEnv, SessionConfig } from "../../../config/env
 import { PasswordHashOverloadedError } from "../password/operation-limiter.ts";
 import type { PasswordHasher, PasswordHasherLogger, PasswordVerifyResult } from "../password/password-hasher.ts";
 import { rehashPasswordIfNeeded } from "../password/password-rehash.ts";
-import { TENANT_ROLES, principalPolicyFor, type TenantRole } from "../principal/load-principal.ts";
+import { TENANT_ROLES, principalPolicyFor, roleRequiresMfa, type PrincipalPolicy, type TenantRole } from "../principal/load-principal.ts";
 import { PRODUCT_PRINCIPAL_TYPES, type AuthProduct } from "../products.ts";
 import type { IssuedSession, SessionPrincipal } from "../session/session-service.ts";
 import { generateSessionToken, hashSessionToken, isWellFormedSessionToken, type RandomSource } from "../session/session-token.ts";
@@ -56,6 +56,11 @@ export type LoginFailureReason =
   | "identity_conflict"
   /** PLATFORM_ADMIN em production: MFA ainda não existe (D2). */
   | "platform_admin_mfa_required"
+  /**
+   * Production (B2): os únicos vínculos elegíveis são SUPER_ADMIN, que exigem
+   * MFA (inexistente até a P1.4.6). Para o cliente: o mesmo 401 genérico.
+   */
+  | "super_admin_mfa_required"
   /** Nenhum vínculo ativo em empresa trial/active (e não é administrador). */
   | "no_eligible_membership"
   /** O estado mudou entre a leitura e a criação da sessão (reconferência no banco recusou). */
@@ -74,10 +79,19 @@ const isTenantRole = (role: string): role is TenantRole => (TENANT_ROLES as read
  * Identidade do login a partir dos fatos do banco (função pura). Mesmas regras
  * de `decidePrincipal`: administrador e vínculo ativo ao mesmo tempo é
  * conflito, sem precedência; MFA de administrador conforme o ambiente.
+ *
+ * Empresas UTILIZÁVEIS (B2, P1.4.3.0.1): a sessão criada pelo login nunca tem
+ * MFA verificado. Com a política de production, vínculo SUPER_ADMIN não é
+ * utilizável: ele não conta para a seleção automática nem para a seleção
+ * exigida, e nada sobre ele chega ao cliente. Decisão D1 (P1.4.3.0.1): uma
+ * única empresa utilizável (por exemplo, o único INSPECTOR de uma conta
+ * mista) é selecionada automaticamente.
+ * Dupla verificação: a marca `usable` calculada pelo SQL com a mesma política
+ * E a regra da política aqui; basta uma das duas recusar.
  */
 export function decideLoginIdentity(
   facts: Pick<LoginAccountFacts, "platformAdminStatus" | "hasActiveMembership" | "eligibleTenants">,
-  options: { platformAdminRequiresMfa: boolean },
+  options: Pick<PrincipalPolicy, "platformAdminRequiresMfa" | "superAdminRequiresMfa">,
 ): LoginIdentityDecision {
   const isPlatformAdmin = facts.platformAdminStatus === "active";
   if (isPlatformAdmin && facts.hasActiveMembership) return { ok: false, reason: "identity_conflict" };
@@ -86,8 +100,12 @@ export function decideLoginIdentity(
     if (options.platformAdminRequiresMfa) return { ok: false, reason: "platform_admin_mfa_required" };
     return { ok: true, identity: { principalType: "PLATFORM_ADMIN", activeTenantId: null, role: null, tenantSelectionRequired: false } };
   }
-  const eligible = facts.eligibleTenants.filter((tenant) => isTenantRole(tenant.role));
-  if (eligible.length === 0) return { ok: false, reason: "no_eligible_membership" };
+  const known = facts.eligibleTenants.filter((tenant) => isTenantRole(tenant.role));
+  const eligible = known.filter((tenant) => tenant.usable === true && !roleRequiresMfa(tenant.role, options));
+  if (eligible.length === 0) {
+    // Só o log distingue; o cliente recebe o mesmo 401 genérico de qualquer falha.
+    return { ok: false, reason: known.length > 0 ? "super_admin_mfa_required" : "no_eligible_membership" };
+  }
   if (eligible.length === 1) {
     const only = eligible[0]!;
     return {
@@ -156,7 +174,8 @@ export function normalizeLoginEmail(raw: unknown): string | null {
 
 export function createLoginService(options: LoginServiceOptions): LoginService {
   const { db, hasher, keys, sessionConfig, limits } = options;
-  const { platformAdminRequiresMfa } = principalPolicyFor(options.environment);
+  // Política do ambiente (D2 + B2): a mesma usada por loadPrincipal e pela troca de empresa.
+  const policy = principalPolicyFor(options.environment);
 
   // Hash fictício com a política ATUAL (mesmo custo de uma verificação real),
   // gerado uma vez por processo a partir de uma senha aleatória descartada.
@@ -217,7 +236,7 @@ export function createLoginService(options: LoginServiceOptions): LoginService {
       }
 
       // 2–3. Fatos e UMA verificação Argon2id (real ou fictícia).
-      const facts = await findLoginAccount(db, email);
+      const facts = await findLoginAccount(db, email, { superAdminRequiresMfa: policy.superAdminRequiresMfa });
       const { verification, usable } = await verify(facts, input.password);
       if (!verification.ok && verification.reason === "overloaded") {
         return { ok: false, kind: "unavailable", reason: "password_hash_overloaded" };
@@ -236,7 +255,7 @@ export function createLoginService(options: LoginServiceOptions): LoginService {
       if (facts.locked) return fail("account_locked");
 
       // 5. Identidade pelos fatos do banco.
-      const decision = decideLoginIdentity(facts, { platformAdminRequiresMfa });
+      const decision = decideLoginIdentity(facts, policy);
       if (!decision.ok) return fail(decision.reason);
       const { identity } = decision;
 
@@ -253,6 +272,8 @@ export function createLoginService(options: LoginServiceOptions): LoginService {
         previousTokenHash:
           input.previousToken !== null && isWellFormedSessionToken(input.previousToken) ? hashSessionToken(input.previousToken) : null,
         ipHash,
+        superAdminRequiresMfa: policy.superAdminRequiresMfa,
+        platformAdminRequiresMfa: policy.platformAdminRequiresMfa,
       });
       if (!created) return fail("session_not_created");
 

@@ -78,7 +78,7 @@ describe.skipIf(resolution.status === "absent")("sessões no PostgreSQL local (i
     config = loadConfig({ NODE_ENV: "test", DATABASE_URL: temp.url, DATABASE_TLS: "disable" }).database!;
     await runMigrations({ config, direction: "up", logger });
     db = createPostgresDatabase(config, { logger });
-    service = createSessionService({ db, config: sessionConfig });
+    service = createSessionService({ db, config: sessionConfig, environment: "test" });
   });
 
   afterAll(async () => {

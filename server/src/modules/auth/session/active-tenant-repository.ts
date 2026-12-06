@@ -27,12 +27,22 @@ export interface SelectableTenant {
   role: TenantRole;
 }
 
-/** Vínculos ativos da conta em empresas operacionais; nada sobre empresas sem vínculo ativo. */
+/**
+ * Vínculos ativos da conta em empresas operacionais, UTILIZÁVEIS pela sessão
+ * informada; nada sobre empresas sem vínculo ativo.
+ *
+ * A sessão entra pelo `id` E pela conta (`$1`/`$2`): a regra de MFA (B2,
+ * P1.4.3.0.1) depende do `mfa_verified_at` DESSA sessão, relido do banco.
+ * Com `$3` verdadeiro (production), vínculo SUPER_ADMIN sem MFA verificado na
+ * sessão não aparece: a lista não revela que ele existe.
+ */
 export const LIST_SELECTABLE_TENANTS_SQL = `SELECT m.tenant_id, m.role
-  FROM iam.memberships m
+  FROM iam.sessions s
+  JOIN iam.accounts a ON a.id = s.account_id
+  JOIN iam.memberships m ON m.account_id = s.account_id
   JOIN tenancy.tenants t ON t.id = m.tenant_id
-  JOIN iam.accounts a ON a.id = m.account_id
- WHERE m.account_id = $1
+ WHERE s.id = $1
+   AND s.account_id = $2
    AND m.status = 'active'
    AND t.status IN ('trial', 'active')
    AND a.status = 'active'
@@ -40,10 +50,23 @@ export const LIST_SELECTABLE_TENANTS_SQL = `SELECT m.tenant_id, m.role
          SELECT 1 FROM iam.platform_admins p
           WHERE p.account_id = m.account_id AND p.status = 'active'
        )
+   AND (m.role <> 'SUPER_ADMIN' OR NOT $3::boolean OR s.mfa_verified_at IS NOT NULL)
  ORDER BY m.created_at, m.tenant_id`;
 
-export async function listSelectableTenants(db: SessionDb, accountId: string): Promise<SelectableTenant[]> {
-  const result = await db.query<{ tenant_id: string; role: TenantRole }>(LIST_SELECTABLE_TENANTS_SQL, [accountId]);
+export interface ListSelectableTenantsInput {
+  sessionId: string;
+  accountId: string;
+  /** Política do ambiente (B2): vínculo SUPER_ADMIN exige MFA verificado na sessão. Sem padrão. */
+  superAdminRequiresMfa: boolean;
+}
+
+export async function listSelectableTenants(db: SessionDb, input: ListSelectableTenantsInput): Promise<SelectableTenant[]> {
+  if (typeof input.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
+  const result = await db.query<{ tenant_id: string; role: TenantRole }>(LIST_SELECTABLE_TENANTS_SQL, [
+    input.sessionId,
+    input.accountId,
+    input.superAdminRequiresMfa,
+  ]);
   return result.rows.map((row) => ({ tenantId: row.tenant_id, role: row.role }));
 }
 
@@ -86,6 +109,8 @@ export const SWITCH_ACTIVE_TENANT_SQL = `WITH previous AS (
                 AND m.tenant_id = $2::uuid
                 AND m.status = 'active'
                 AND t.status IN ('trial', 'active')
+                -- B2 (P1.4.3.0.1): SUPER_ADMIN só com MFA verificado NESTA sessão (s, a linha atualizada).
+                AND (m.role <> 'SUPER_ADMIN' OR NOT $5::boolean OR s.mfa_verified_at IS NOT NULL)
            )
        AND NOT EXISTS (
              SELECT 1 FROM iam.platform_admins p
@@ -121,6 +146,8 @@ export interface SwitchActiveTenantInput {
   /** Hash do novo token (o token puro nunca chega ao banco). */
   newTokenHash: Buffer;
   idleTimeoutMs: number;
+  /** Política do ambiente (B2): troca para vínculo SUPER_ADMIN exige MFA verificado na sessão. Sem padrão. */
+  superAdminRequiresMfa: boolean;
 }
 
 /**
@@ -130,11 +157,13 @@ export interface SwitchActiveTenantInput {
  * outra troca/rotação concorrente venceu.
  */
 export async function switchActiveTenant(db: SessionDb, input: SwitchActiveTenantInput): Promise<SessionRecord | null> {
+  if (typeof input.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
   const result = await db.query<SessionRow & { audit_count: number }>(SWITCH_ACTIVE_TENANT_SQL, [
     input.sessionId,
     input.tenantId,
     input.newTokenHash,
     input.idleTimeoutMs,
+    input.superAdminRequiresMfa,
   ]);
   const row = result.rows[0];
   if (!row) return null;

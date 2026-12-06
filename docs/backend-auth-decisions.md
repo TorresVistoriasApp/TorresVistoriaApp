@@ -542,3 +542,186 @@ texto original.
 - **API.** Nenhuma rota devolve o nome ainda. A exposição em
   `GET /session/tenants` é da P1.4.3 ou de uma etapa de API combinada antes
   dela.
+
+---
+
+## P1.4.3.0 — Escopo do modo Torres e MFA de contas privilegiadas
+
+Decisões aprovadas antes da integração da autenticação Torres ao frontend,
+com base na auditoria da P1.4.3. As seções anteriores continuam valendo, salvo
+o esclarecimento de D2 registrado em B2.
+
+### Contexto
+
+A auditoria da P1.4.3 mostrou dois bloqueios:
+
+- **Dados de negócio presos ao Supabase.** Empresas, configurações,
+  permissões, vistorias, laudos, Storage e Edge Functions são lidos pelo
+  cliente Supabase (37 arquivos do frontend). Eles são protegidos por RLS
+  (136 políticas e 141 usos de `auth.uid()`), que depende da sessão do
+  Supabase Auth. Sem essa sessão, essas telas param de funcionar.
+- **MFA do SUPER_ADMIN.** O frontend atual exige MFA (TOTP) também do
+  `SUPER_ADMIN` da empresa, e não só do administrador da plataforma
+  (`isPrivilegedAccount` e `RequirePrivilegedMfa`).
+
+### B1 — Escopo do modo Torres
+
+**Decisão.** O modo de autenticação Torres será usado exclusivamente em
+ambiente isolado de validação até que os dados de negócio sejam migrados para
+a Torres API.
+
+Regras:
+
+1. O produto atual continua usando o Supabase enquanto a migração dos dados de
+   negócio não for concluída.
+2. O modo Torres não monta os providers de autenticação do Supabase.
+3. Não pode haver duas autoridades de autenticação simultâneas para a mesma
+   sessão (reforça D1 e C1).
+4. O modo Torres tem uma área restrita às funcionalidades efetivamente
+   disponíveis na Torres API.
+5. Nenhuma tela do modo Torres pode depender de consultas às tabelas de
+   negócio do Supabase.
+6. O build de produção recusa a ativação do modo Torres enquanto o corte
+   definitivo não for formalmente autorizado.
+7. A migração dos dados de negócio é uma etapa independente, com testes
+   próprios de segurança e de isolamento por tenant.
+8. O funcionamento atual do produto não pode ser interrompido por esta etapa.
+
+**Consequência para a P1.4.3.** As subetapas seguintes validam o fluxo de
+autenticação Torres (login, sessão atual, seleção e troca de empresa, logout,
+guards) nesse ambiente isolado. Elas **não** fazem o corte do produto.
+
+### B2 — MFA obrigatório para contas privilegiadas
+
+**Decisão.** `PLATFORM_ADMIN` e `SUPER_ADMIN` têm MFA obrigatório em
+produção.
+
+Regras:
+
+1. A política atual de MFA do `SUPER_ADMIN` não é flexibilizada.
+2. Até a implementação e validação da P1.4.6, contas privilegiadas sem MFA
+   disponível no novo backend não podem usar o novo fluxo em produção.
+3. A validação local pode usar contas específicas de teste. Isso não
+   representa autorização para produção.
+4. A exigência é aplicada no **backend**, com falha fechada.
+5. O frontend não é autoridade para validar MFA: ele apenas reflete o que o
+   backend decide.
+
+**Esclarecimento de D2 e C5.** "Usuários comuns", que podem entrar só com
+senha, passam a significar apenas contas sem papel privilegiado: hoje, o
+`INSPECTOR`. O `SUPER_ADMIN` deixa de estar nesse grupo.
+
+**Lacuna em relação à P1.4.1.** O backend implementado na P1.4.1 recusa sem
+MFA, em `NODE_ENV=production`, **apenas** o `PLATFORM_ADMIN`, no login
+(`decideLoginIdentity`) e no carregamento do principal (`decidePrincipal`).
+Um `SUPER_ADMIN` ainda autentica só com senha em produção. Isso descumpre a
+regra B2.4 e precisa ser corrigido **antes de qualquer exposição da Torres
+API em produção**, numa subetapa própria de backend.
+
+Pontos que essa correção precisa cobrir:
+
+- **O papel é por vínculo, não por conta.** Uma conta pode ser `SUPER_ADMIN`
+  numa empresa e `INSPECTOR` em outra. A verificação precisa considerar o
+  papel na empresa **ativa**, no carregamento do principal (a cada
+  requisição, com falha fechada), e também:
+  - no login com uma única empresa elegível em que o papel é `SUPER_ADMIN`;
+  - na troca para uma empresa em que o papel é `SUPER_ADMIN`.
+- **Listagem de empresas.** Falta decidir se a lista de empresas
+  selecionáveis mostra as empresas em que a conta é `SUPER_ADMIN` sem MFA
+  verificado, ou se as omite.
+- **Ambiente.** A regra segue o mesmo critério de D2/C2: só
+  `NODE_ENV=production` e nenhuma variável que a desligue.
+- **Mitigação até lá.** Enquanto a correção não existe, a mitigação é o B1.6
+  (o build de produção não ativa o modo Torres). Isso protege só o frontend:
+  a API em si não deve ficar acessível em produção até a correção.
+
+### Pré-requisitos do corte definitivo
+
+O corte definitivo da autenticação do produto para a Torres API depende, no
+mínimo, de:
+
+1. **Migração dos dados de negócio** para a Torres API (B1.7), com testes de
+   segurança e de isolamento por tenant. Inclui o RLS e o papel de banco da
+   API previstos na trilha P1.3.7.x.
+2. **MFA no novo backend** (P1.4.6), aplicado a `PLATFORM_ADMIN` e
+   `SUPER_ADMIN` com falha fechada (B2), incluindo a lacuna acima.
+3. **Importação das contas** do Supabase (P1.4.7): contas, hashes bcrypt com
+   rehash para Argon2id, empresas, vínculos e `trade_name` → `display_name`.
+4. **Autorização formal do corte** (B1.6), com o procedimento de volta
+   definido em D1.
+
+### Pendências para decisão antes do corte
+
+- **Turnstile.** Integrar a verificação ao backend. O login da Torres API
+  hoje só tem os limites por e-mail e IP; o Turnstile do formulário atual é
+  verificado pelo Supabase.
+- **Perfil e dados de exibição do usuário** (D5). Definir a entidade de
+  perfil (nome de exibição, avatar) e quais dados pessoais são realmente
+  necessários. A sessão atual (`GET /session`) não devolve nome nem e-mail.
+- **Migração dos dados de negócio.** Definir a estratégia completa: ordem dos
+  domínios, convivência ou corte por domínio, volta atrás, e verificação de
+  contagens e de isolamento.
+
+---
+
+## P1.4.3.0.1 — Proteção de SUPER_ADMIN sem MFA (lacuna B2 fechada)
+
+**Estado:** a lacuna registrada em P1.4.3.0 ("Lacuna em relação à P1.4.1")
+está **corrigida no backend**.
+
+**Até a P1.4.6, não existe MFA próprio no backend.** Nenhum código grava
+`iam.sessions.mfa_verified_at`; a rotação e a troca de empresa só copiam o
+valor. Em produção, portanto, nenhuma sessão criada pela aplicação pode usar
+vínculos `SUPER_ADMIN`, assim como já não podia ser `PLATFORM_ADMIN` (D2).
+
+### Regra única
+
+Em `NODE_ENV=production`, um vínculo com papel `SUPER_ADMIN` só pode ser usado
+por uma sessão cujo `iam.sessions.mfa_verified_at` seja uma data válida.
+
+- O papel vem de `iam.memberships.role`, ou seja, do vínculo com a empresa
+  ativa, não da conta.
+- O MFA vem do banco, relido na mesma instrução. Nunca vem do cliente nem do
+  objeto de sessão em memória.
+- O ambiente vem só de `NODE_ENV`. Nenhuma variável desliga a regra, e a
+  política padrão (sem ambiente informado) é a restritiva.
+- O `INSPECTOR` não muda. Fora de produção, o comportamento anterior é
+  preservado.
+
+### Onde a regra é aplicada
+
+| Ponto | Aplicação |
+|---|---|
+| Carregamento do principal (`decidePrincipal`) | A cada requisição protegida e em `GET /session`: recusa `mfa_required` |
+| Login (`decideLoginIdentity`) | Só empresas utilizáveis contam |
+| Login, SQL (`FIND_LOGIN_ACCOUNT_SQL`) | Marca `usable` por vínculo, com parâmetro booleano |
+| Login, SQL (`CREATE_LOGIN_SESSION_SQL`) | Reconferência atômica no CTE `eligible`, para a empresa pedida e para a contagem de 2+ empresas. Também recusa `PLATFORM_ADMIN` em produção (D2) quando o repositório é chamado diretamente |
+| Listagem (`LIST_SELECTABLE_TENANTS_SQL`) | Parte da sessão (`id` e conta); omite o `SUPER_ADMIN` sem MFA |
+| Troca (`SWITCH_ACTIVE_TENANT_SQL`) | A condição é avaliada sobre a própria sessão atualizada. Recusa com o mesmo `404 TENANT_NOT_SELECTABLE`, sem rotação e sem `tenant_switched` |
+| Serviço de sessão | `createSessionService` exige `environment`, sem padrão |
+
+Os repositórios recusam a chamada (erro de programação) se o booleano da
+política não for informado.
+
+### D1 — Contas mistas (decisão aprovada)
+
+Em produção, as empresas `SUPER_ADMIN` sem MFA não são consideradas
+utilizáveis no login:
+
+- **Só vínculos `SUPER_ADMIN`:** login recusado com o motivo interno
+  `super_admin_mfa_required`. Para o cliente, é o mesmo 401
+  `INVALID_CREDENTIALS` de qualquer falha, e `login_failed` é gravado.
+- **Exatamente uma empresa utilizável** (por exemplo, o único `INSPECTOR` de
+  uma conta mista): selecionada automaticamente.
+- **Duas ou mais utilizáveis:** seleção exigida, só entre elas.
+
+A senha é verificada antes de qualquer decisão sobre os vínculos, e nada sobre
+empresas `SUPER_ADMIN` bloqueadas chega ao cliente.
+
+### Pendente
+
+- **P1.4.6 (MFA próprio):** é ela que passa a gravar `mfa_verified_at`. Até
+  lá, o `SUPER_ADMIN` não usa a Torres API em produção.
+- **Execução da integração PostgreSQL** de
+  `tests/server/super-admin-mfa.integration.test.ts`, com a credencial
+  `torres_test` (prefixo temporário `mfa`).

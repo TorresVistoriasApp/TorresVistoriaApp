@@ -38,7 +38,7 @@ const csrfHeaders = (origin = VISTORIA_ORIGIN) => ({
 async function setup(env: Record<string, string> = {}) {
   const config = loadConfig({ ...ENV, ...env });
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const lines: string[] = [];
   const app = await buildApp({
     config: loadConfig({ ...ENV, API_LOG_LEVEL: "trace", ...env }),

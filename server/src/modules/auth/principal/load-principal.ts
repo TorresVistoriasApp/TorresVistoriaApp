@@ -26,6 +26,13 @@ import type { SessionPrincipal } from "../session/session-service.ts";
  * preenchido (relido do banco nesta mesma instrução). Vale para QUALQUER
  * sessão, inclusive uma inserida fora do login. A política vem do ambiente
  * (`createPrincipalLoader`), sem variável que a desligue.
+ *
+ * MFA de SUPER_ADMIN (P1.4.3.0.1, decisão B2): em NODE_ENV=production um
+ * vínculo com papel SUPER_ADMIN (papel do VÍNCULO com a empresa ativa, de
+ * `iam.memberships.role`) só vale como identidade para uma sessão com
+ * `mfa_verified_at` preenchido, relido do banco nesta mesma instrução. A
+ * verificação roda a cada requisição: promover um INSPECTOR a SUPER_ADMIN no
+ * meio da sessão vale na requisição seguinte. INSPECTOR não muda.
  */
 
 /**
@@ -86,7 +93,7 @@ export type PrincipalFailureReason =
   | "principal_type_mismatch"
   /** Sessão PLATFORM_ADMIN sem registro ativo em iam.platform_admins. */
   | "not_platform_admin"
-  /** Sessão PLATFORM_ADMIN sem MFA verificado, em production (D2). */
+  /** Sessão PLATFORM_ADMIN (D2) ou vínculo ativo SUPER_ADMIN (B2) sem MFA verificado, em production. */
   | "mfa_required"
   /** Sessão TENANT_MEMBER sem empresa ativa escolhida. */
   | "tenant_not_selected"
@@ -112,15 +119,28 @@ export interface PrincipalLoader {
 export interface PrincipalPolicy {
   /** `true` em production: PLATFORM_ADMIN exige `mfa_verified_at`. */
   platformAdminRequiresMfa: boolean;
+  /** `true` em production: vínculo SUPER_ADMIN só é utilizável com `mfa_verified_at` (B2). */
+  superAdminRequiresMfa: boolean;
 }
 
 /** Política de cada ambiente. Não existe outra forma de obtê-la (nenhuma variável de ambiente a altera). */
 export function principalPolicyFor(environment: RuntimeEnv): PrincipalPolicy {
-  return Object.freeze({ platformAdminRequiresMfa: environment === "production" });
+  const production = environment === "production";
+  return Object.freeze({ platformAdminRequiresMfa: production, superAdminRequiresMfa: production });
 }
 
 /** Sem política informada: a mais restritiva (falha fechada). */
-const STRICT_POLICY: PrincipalPolicy = Object.freeze({ platformAdminRequiresMfa: true });
+const STRICT_POLICY: PrincipalPolicy = Object.freeze({ platformAdminRequiresMfa: true, superAdminRequiresMfa: true });
+
+/** MFA verificado = data VÁLIDA vinda do banco (nunca `Invalid Date`, texto ou valor do cliente). */
+export function isVerifiedMfaTimestamp(value: unknown): value is Date {
+  return value instanceof Date && !Number.isNaN(value.getTime());
+}
+
+/** O papel exige MFA nesta política? (única definição, usada também por login e troca de empresa). */
+export function roleRequiresMfa(role: string, policy: Pick<PrincipalPolicy, "superAdminRequiresMfa">): boolean {
+  return policy.superAdminRequiresMfa && role === "SUPER_ADMIN";
+}
 
 /**
  * Fatos autoritativos da conta, num único snapshot. A empresa considerada é a
@@ -199,7 +219,7 @@ export function decidePrincipal(
   if (declared === "PLATFORM_ADMIN") {
     if (isPlatformAdmin) {
       // D2: em production, sem MFA verificado não há identidade de administrador (sem exceção).
-      if (policy.platformAdminRequiresMfa && !(facts.mfa_verified_at instanceof Date)) return fail("mfa_required");
+      if (policy.platformAdminRequiresMfa && !isVerifiedMfaTimestamp(facts.mfa_verified_at)) return fail("mfa_required");
       // Nenhum acesso a empresa é derivado daqui (sem tenantId, sem papel).
       return { ok: true, principal: { type: "PLATFORM_ADMIN", ...base } };
     }
@@ -215,6 +235,10 @@ export function decidePrincipal(
   if (facts.tenant_id !== facts.active_tenant_id) return fail("session_mismatch");
   if (!OPERATIONAL_TENANT_STATUSES.has(facts.tenant_status)) return fail("tenant_inactive");
   if (!isTenantRole(facts.membership_role)) return fail("unknown_role");
+  // B2: papel efetivo do vínculo ativo; MFA relido do banco (nunca o objeto de sessão em memória).
+  if (roleRequiresMfa(facts.membership_role, policy) && !isVerifiedMfaTimestamp(facts.mfa_verified_at)) {
+    return fail("mfa_required");
+  }
 
   return {
     ok: true,

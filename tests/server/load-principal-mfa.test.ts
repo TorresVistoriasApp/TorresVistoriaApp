@@ -67,10 +67,10 @@ const memberFacts = (overrides: Partial<PrincipalFactsRow> = {}): PrincipalFacts
 const PRODUCTION = principalPolicyFor("production");
 
 describe("política por ambiente", () => {
-  it("só production exige MFA de PLATFORM_ADMIN; a política é congelada", () => {
-    expect(principalPolicyFor("production")).toEqual({ platformAdminRequiresMfa: true });
-    expect(principalPolicyFor("development")).toEqual({ platformAdminRequiresMfa: false });
-    expect(principalPolicyFor("test")).toEqual({ platformAdminRequiresMfa: false });
+  it("só production exige MFA de PLATFORM_ADMIN e de SUPER_ADMIN (P1.4.3.0.1); a política é congelada", () => {
+    expect(principalPolicyFor("production")).toEqual({ platformAdminRequiresMfa: true, superAdminRequiresMfa: true });
+    expect(principalPolicyFor("development")).toEqual({ platformAdminRequiresMfa: false, superAdminRequiresMfa: false });
+    expect(principalPolicyFor("test")).toEqual({ platformAdminRequiresMfa: false, superAdminRequiresMfa: false });
     expect(Object.isFrozen(PRODUCTION)).toBe(true);
   });
 
@@ -113,11 +113,11 @@ describe("decidePrincipal com MFA (production)", () => {
     expect(decidePrincipal(adminSession(), adminFacts(), principalPolicyFor("development"))).toMatchObject({ ok: true });
   });
 
-  it("TENANT_MEMBER não é afetado pela regra (usuários comuns entram só com senha)", () => {
-    expect(decidePrincipal({ ...adminSession(), principalType: "TENANT_MEMBER", activeTenantId: TENANT }, memberFacts(), PRODUCTION)).toMatchObject({
-      ok: true,
-      principal: { type: "TENANT_MEMBER", role: "SUPER_ADMIN" },
-    });
+  // P1.4.3.0.1 (B2): antes este caso usava SUPER_ADMIN; agora só o INSPECTOR é "usuário comum".
+  it("INSPECTOR não é afetado pela regra (usuários comuns entram só com senha)", () => {
+    expect(
+      decidePrincipal({ ...adminSession(), principalType: "TENANT_MEMBER", activeTenantId: TENANT }, memberFacts({ membership_role: "INSPECTOR" }), PRODUCTION),
+    ).toMatchObject({ ok: true, principal: { type: "TENANT_MEMBER", role: "INSPECTOR" } });
   });
 
   it("as recusas anteriores continuam valendo antes do MFA (conflito, registro revogado)", () => {

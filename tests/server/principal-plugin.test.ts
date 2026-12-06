@@ -37,7 +37,7 @@ afterEach(async () => {
 async function setup(options: { principals?: PrincipalLoader | null; env?: Record<string, string> } = {}) {
   const config = loadConfig({ ...ENV, ...options.env });
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const answers: Array<PrincipalResolution | Error> = [];
   const loadPrincipal = vi.fn(async (_session: SessionPrincipal): Promise<PrincipalResolution> => {
     const next = answers.shift() ?? { ok: false, reason: "membership_not_found" };

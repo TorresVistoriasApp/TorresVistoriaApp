@@ -1,5 +1,6 @@
 import type { Secret } from "../../../config/secret.ts";
-import type { SessionConfig } from "../../../config/env.ts";
+import type { RuntimeEnv, SessionConfig } from "../../../config/env.ts";
+import { principalPolicyFor } from "../principal/load-principal.ts";
 import { isPrincipalAllowedForProduct, type AuthProduct, type PrincipalType } from "../products.ts";
 import {
   listSelectableTenants as listSelectableTenantRows,
@@ -100,6 +101,11 @@ export interface IssuedSession {
 export interface SessionServiceOptions {
   db: SessionDb;
   config: SessionConfig;
+  /**
+   * Ambiente (P1.4.3.0.1): define a política de MFA de SUPER_ADMIN aplicada na
+   * listagem e na troca de empresa (B2). Obrigatório, sem padrão.
+   */
+  environment: RuntimeEnv;
   /** Fonte aleatória substituível (testes). */
   random?: RandomSource;
 }
@@ -152,6 +158,11 @@ function toPrincipal(product: AuthProduct, record: SessionRecord): SessionPrinci
 export function createSessionService(options: SessionServiceOptions): SessionService {
   const { db, config } = options;
   const profile = (product: AuthProduct) => config.products[product];
+  // Falha fechada também para chamadas sem tipagem: ambiente desconhecido não gera política.
+  if (options.environment !== "development" && options.environment !== "test" && options.environment !== "production") {
+    throw new TypeError("createSessionService exige environment (development, test ou production).");
+  }
+  const { superAdminRequiresMfa } = principalPolicyFor(options.environment);
 
   return {
     async createSession({ product, accountId, principalType }) {
@@ -216,7 +227,7 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
 
     async listSelectableTenants(session) {
       if (session.principalType !== "TENANT_MEMBER") return [];
-      return listSelectableTenantRows(db, session.accountId);
+      return listSelectableTenantRows(db, { sessionId: session.sessionId, accountId: session.accountId, superAdminRequiresMfa });
     },
 
     async switchActiveTenant(session, tenantId) {
@@ -229,6 +240,7 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
         tenantId: tenantId.toLowerCase(),
         newTokenHash: hashSessionToken(token.reveal()),
         idleTimeoutMs: profile(session.product).idleTimeoutMs,
+        superAdminRequiresMfa,
       });
       return record ? { token, principal: toPrincipal(session.product, record) } : null;
     },

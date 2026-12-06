@@ -93,14 +93,23 @@ export function createFakeSessionDb(start = Date.parse("2026-12-02T12:00:00.000Z
   /** Simula falha na gravação da auditoria (a troca inteira deve ser desfeita). */
   let auditFailure: Error | null = null;
 
-  /** Mesmas regras de LIST_SELECTABLE_TENANTS_SQL / SWITCH_ACTIVE_TENANT_SQL. */
-  const selectable = (accountId: string) =>
-    active(accountId) && platformAdmins.get(accountId) !== "active"
+  /**
+   * Mesmas regras de LIST_SELECTABLE_TENANTS_SQL / SWITCH_ACTIVE_TENANT_SQL,
+   * inclusive a de MFA (B2, P1.4.3.0.1): com `superAdminRequiresMfa`, vínculo
+   * SUPER_ADMIN só é utilizável pela sessão com `mfa_verified_at`.
+   */
+  const selectable = (session: FakeSession, superAdminRequiresMfa: boolean) =>
+    active(session.account_id) && platformAdmins.get(session.account_id) !== "active"
       ? memberships
-          .filter((m) => m.account_id === accountId && m.status === "active")
+          .filter((m) => m.account_id === session.account_id && m.status === "active")
           .filter((m) => ["trial", "active"].includes(tenants.get(m.tenant_id) ?? ""))
+          .filter((m) => m.role !== "SUPER_ADMIN" || !superAdminRequiresMfa || session.mfa_verified_at !== null)
           .sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || a.tenant_id.localeCompare(b.tenant_id))
       : [];
+  const requiredBoolean = (value: unknown) => {
+    if (typeof value !== "boolean") throw new Error("banco falso: parâmetro booleano de MFA ausente");
+    return value;
+  };
 
   const now = () => new Date(nowMs);
   const plus = (ms: number) => new Date(nowMs + ms);
@@ -207,18 +216,22 @@ export function createFakeSessionDb(start = Date.parse("2026-12-02T12:00:00.000Z
         return result(hit.map((s) => ({ id: s.id })));
       }
       case LIST_SELECTABLE_TENANTS_SQL: {
-        const [accountId] = values as [string];
-        return result(selectable(accountId).map((m) => ({ tenant_id: m.tenant_id, role: m.role })));
+        const [sessionId, accountId, requireMfa] = values as [string, string, unknown];
+        // Sessão pelo id E pela conta, como o SQL.
+        const session = sessions.find((s) => s.id === sessionId && s.account_id === accountId);
+        if (!session) return result([]);
+        return result(selectable(session, requiredBoolean(requireMfa)).map((m) => ({ tenant_id: m.tenant_id, role: m.role })));
       }
       case SWITCH_ACTIVE_TENANT_SQL: {
-        const [id, tenantId, newHash, idleMs] = values as [string, string, Buffer, number];
+        const [id, tenantId, newHash, idleMs, requireMfa] = values as [string, string, Buffer, number, unknown];
+        const superAdminRequiresMfa = requiredBoolean(requireMfa);
         const previous = sessions.find((x) => x.id === id);
         const eligible =
           previous !== undefined &&
           isCurrent(previous) &&
           active(previous.account_id) &&
           previous.principal_type === "TENANT_MEMBER" &&
-          selectable(previous.account_id).some((m) => m.tenant_id === tenantId);
+          selectable(previous, superAdminRequiresMfa).some((m) => m.tenant_id === tenantId);
         if (!eligible) return result([]);
         // Instrução única: a falha da auditoria acontece antes de qualquer mudança ficar visível.
         if (auditFailure) throw auditFailure;

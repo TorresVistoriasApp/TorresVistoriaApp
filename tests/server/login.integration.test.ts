@@ -355,6 +355,9 @@ describe.skipIf(resolution.status === "absent")("login, logout e sessão atual n
         absoluteTimeoutMs: 120_000,
         previousTokenHash: null,
         ipHash: KEYS.auditIp("127.0.0.1"),
+        // Política de test (o motivo da recusa aqui é a empresa suspensa, não MFA).
+        superAdminRequiresMfa: false,
+        platformAdminRequiresMfa: false,
       });
       expect(created).toBeNull();
       expect(await sessionsOf(acc.id)).toEqual([]);

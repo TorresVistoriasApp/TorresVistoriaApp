@@ -234,7 +234,8 @@ describe.skipIf(resolution.status === "absent")("tenancy.tenants.display_name no
   });
 
   it("regras de tenancy inalteradas: empresas selecionáveis e identidade de negócio iguais", async () => {
-    const selectable = await listSelectableTenants(asSessionDb(db), seed.account);
+    const listInput = { sessionId: seed.session, accountId: seed.account, superAdminRequiresMfa: false };
+    const selectable = await listSelectableTenants(asSessionDb(db), listInput);
     expect(selectable.map((t) => t.tenantId).sort()).toEqual([seed.tenantA, seed.tenantB].sort());
     expect(await loadPrincipal(asSessionDb(db), sessionPrincipal(), principalPolicyFor("test"))).toMatchObject({
       ok: true,
@@ -242,7 +243,7 @@ describe.skipIf(resolution.status === "absent")("tenancy.tenants.display_name no
     });
     // Nome gravado não muda nada nas regras (nem aparece nelas).
     await db.query("UPDATE tenancy.tenants SET display_name = 'Empresa A' WHERE id = $1", [seed.tenantA]);
-    expect((await listSelectableTenants(asSessionDb(db), seed.account)).map((t) => t.tenantId).sort()).toEqual([seed.tenantA, seed.tenantB].sort());
+    expect((await listSelectableTenants(asSessionDb(db), listInput)).map((t) => t.tenantId).sort()).toEqual([seed.tenantA, seed.tenantB].sort());
     await db.query("UPDATE tenancy.tenants SET display_name = NULL WHERE id = $1", [seed.tenantA]);
   });
 

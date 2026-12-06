@@ -64,7 +64,7 @@ function browserFetch(app: FastifyInstance, options: { origin?: string } = {}) {
 async function setup(options: { origin?: string } = {}) {
   const config = loadConfig(ENV);
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const logins: LoginInput[] = [];
   let next: () => Promise<LoginResult> = async () => ({ ok: false, kind: "invalid_credentials", reason: "password_mismatch" });
   const login: LoginService = {
@@ -156,7 +156,7 @@ describe("contrato do frontend com o backend real", () => {
     s.fake.addMembership(account.id, s.fake.addTenant("active"));
     s.fake.addMembership(account.id, s.fake.addTenant("active"));
     // Sessão sem empresa criada diretamente e colocada no pote de cookies.
-    const sessions = createSessionService({ db: s.fake.db, config: loadConfig(ENV).session });
+    const sessions = createSessionService({ db: s.fake.db, config: loadConfig(ENV).session, environment: "test" });
     const issued = (await sessions.createSession({ product: "vistoria", accountId: account.id, principalType: "TENANT_MEMBER" }))!;
     s.jar.set(COOKIE, issued.token.reveal());
     expect(await s.api.getSession()).toMatchObject({ authenticated: true, activeTenantId: null, role: null, tenantSelectionRequired: true });

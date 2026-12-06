@@ -21,7 +21,7 @@ const config = loadConfig({ NODE_ENV: "test" }).session;
 
 function setup() {
   const fake = createFakeSessionDb();
-  const service = createSessionService({ db: fake.db, config });
+  const service = createSessionService({ db: fake.db, config, environment: "test" });
   return { fake, service };
 }
 

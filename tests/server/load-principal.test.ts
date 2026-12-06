@@ -119,7 +119,8 @@ describe("PLATFORM_ADMIN", () => {
 
 describe("TENANT_MEMBER: vínculo", () => {
   it("ativo em empresa ativa → tenantId, membershipId e papel DO BANCO", () => {
-    expect(decidePrincipal(session(), memberFacts({ membership_role: "SUPER_ADMIN" }))).toEqual({
+    // Fora de production (P1.4.3.0.1: em production SUPER_ADMIN exige MFA; ver load-principal-mfa.test.ts).
+    expect(decidePrincipal(session(), memberFacts({ membership_role: "SUPER_ADMIN" }), principalPolicyFor("test"))).toEqual({
       ok: true,
       principal: {
         type: "TENANT_MEMBER",

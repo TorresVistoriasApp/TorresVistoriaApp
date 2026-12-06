@@ -22,7 +22,7 @@ const flat = (sql: string) => sql.replace(/\s+/g, " ").trim();
 
 function setup() {
   const fake = createFakeSessionDb();
-  const service = createSessionService({ db: fake.db, config: config.session });
+  const service = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   /** Conta TENANT_MEMBER com vínculos ativos em duas empresas operacionais, e sessão sem empresa. */
   async function member(options: { role?: "SUPER_ADMIN" | "INSPECTOR" } = {}) {
     const account = fake.addAccount();
@@ -89,8 +89,9 @@ describe("SQL da troca de empresa", () => {
   });
 
   it("listagem: só vínculos ativos, empresas operacionais, conta ativa e sem conflito; só tenant_id e papel", () => {
-    expect(LIST).toMatch(/^SELECT m\.tenant_id, m\.role FROM iam\.memberships m/);
-    for (const condition of ["m.account_id = $1", "m.status = 'active'", "t.status IN ('trial', 'active')", "a.status = 'active'", "p.status = 'active'"]) {
+    // P1.4.3.0.1: a listagem parte da sessão (id E conta) para aplicar a regra de MFA (B2).
+    expect(LIST).toMatch(/^SELECT m\.tenant_id, m\.role FROM iam\.sessions s /);
+    for (const condition of ["s.id = $1", "s.account_id = $2", "m.status = 'active'", "t.status IN ('trial', 'active')", "a.status = 'active'", "p.status = 'active'"]) {
       expect(LIST).toContain(condition);
     }
     expect(LIST).not.toMatch(/\b(UPDATE|INSERT|DELETE)\b/);
@@ -293,7 +294,7 @@ describe("switchActiveTenant", () => {
       query: async () => ({ rows: [{ audit_count: 0 }], rowCount: 1 }),
     } as unknown as sessionRepository.SessionDb;
     await expect(
-      activeTenant.switchActiveTenant(db, { sessionId: "s", tenantId: "t", newTokenHash: Buffer.alloc(32), idleTimeoutMs: 1 }),
+      activeTenant.switchActiveTenant(db, { sessionId: "s", tenantId: "t", newTokenHash: Buffer.alloc(32), idleTimeoutMs: 1, superAdminRequiresMfa: true }),
     ).rejects.toThrow(/sem auditoria/);
   });
 });

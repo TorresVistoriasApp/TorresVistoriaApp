@@ -34,7 +34,7 @@ afterEach(async () => {
 async function setup(options: { login?: LoginService | null } = {}) {
   const config = loadConfig(ENV);
   const fake = createFakeSessionDb(Date.now());
-  const sessions = createSessionService({ db: fake.db, config: config.session });
+  const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
 
   const loginCalls: LoginInput[] = [];
   let nextLogin: (input: LoginInput) => Promise<LoginResult> = async () => ({ ok: false, kind: "invalid_credentials", reason: "account_not_found" });

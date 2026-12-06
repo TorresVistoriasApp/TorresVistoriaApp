@@ -129,7 +129,7 @@ export async function buildApp({
   // Sessões e CSRF: antes das rotas, para validar a configuração de cada uma no registro.
   // Mesma instância do serviço de sessão para o plugin e para as rotas de sessão.
   const sessionService =
-    sessions !== undefined ? sessions : app.db ? createSessionService({ db: app.db, config: config.session }) : null;
+    sessions !== undefined ? sessions : app.db ? createSessionService({ db: app.db, config: config.session, environment: config.env }) : null;
   // Regra de MFA de PLATFORM_ADMIN conforme o ambiente (P1.4.1, D2).
   const principalLoader =
     principals !== undefined ? principals : app.db ? createPrincipalLoader({ db: app.db, environment: config.env }) : null;
