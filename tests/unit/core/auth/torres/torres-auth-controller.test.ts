@@ -3,7 +3,9 @@ import {
   createTorresAuthController,
   TorresAuthBusyError,
   TorresAuthNotAuthenticatedError,
+  TorresAuthSessionNotConfirmedError,
   type TorresAuthState,
+  type TorresLoginInput,
   type TorresAuthPort,
   type TorresSessionResponse,
   type TorresSessionView,
@@ -55,6 +57,7 @@ function fakeApi() {
     getSession: [] as Pending<TorresSessionResponse>[],
     switchTenant: [] as (Pending<TorresTenantSwitchResult> & { tenantId: string })[],
     logout: [] as Pending<void>[],
+    login: [] as (Pending<TorresSessionView> & { input: TorresLoginInput })[],
   };
   const wire = <T>(signal: AbortSignal | undefined, list: Pending<T>[], extra: object = {}) =>
     new Promise<T>((resolve, reject) => {
@@ -67,6 +70,7 @@ function fakeApi() {
     getSession: vi.fn((options) => wire(options?.signal, pending.getSession)),
     switchTenant: vi.fn((tenantId: string, options) => wire(options?.signal, pending.switchTenant, { tenantId })),
     logout: vi.fn((options) => wire(options?.signal, pending.logout)),
+    login: vi.fn((input: TorresLoginInput, options) => wire(options?.signal, pending.login, { input })),
   };
   return { api, pending };
 }
@@ -519,5 +523,198 @@ describe("cancelamento e descarte", () => {
     await started;
     expect(good).not.toHaveBeenCalled();
     expect(other).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("login (P1.4.3.4b.1)", () => {
+  const CREDENTIALS: TorresLoginInput = { email: "pessoa@exemplo.test", password: "senha-secreta-xyz" };
+
+  /** Controlador já sem sessão (carga concluída com `{ authenticated: false }`). */
+  async function signedOut() {
+    const s = setup();
+    const started = s.controller.start();
+    s.pending.getSession.shift()!.resolve({ authenticated: false });
+    await started;
+    s.log.length = 0;
+    s.states.length = 0;
+    return s;
+  }
+
+  it("sucesso: repassa as credenciais; o estado publicado vem de getSession(), não da resposta do login", async () => {
+    const { controller, pending, api } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    expect(controller.getPendingOperation()).toBe("login");
+    expect(pending.login[0]!.input).toEqual(CREDENTIALS);
+    // A resposta do login diz SUPER_ADMIN em A; a sessão autoritativa diz INSPECTOR em B.
+    pending.login.shift()!.resolve(session());
+    await flush();
+    expect(api.getSession).toHaveBeenCalledTimes(2);
+    pending.getSession.shift()!.resolve(session({ activeTenantId: TENANT_B, role: "INSPECTOR" }));
+    const state = await attempt;
+    expect(state.status).toBe("authenticated");
+    if (state.status !== "authenticated") return;
+    expect(state.session).toMatchObject({ activeTenantId: TENANT_B, role: "INSPECTOR" });
+    // Permissões calculadas do papel da SESSÃO.
+    expect(state.permissions?.role).toBe("INSPECTOR");
+    expect(state.permissions?.isSuperAdmin).toBe(false);
+    expect(controller.getPendingOperation()).toBeNull();
+  });
+
+  it("credenciais e qualquer token nunca aparecem no estado publicado", async () => {
+    const { controller, pending, states } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.resolve({ ...session(), token: "token-secreto" } as TorresSessionView);
+    await flush();
+    pending.getSession.shift()!.resolve({ ...session(), token: "token-secreto" } as TorresSessionView);
+    await attempt;
+    const dump = JSON.stringify([controller.getState(), ...states]);
+    for (const secret of [CREDENTIALS.email, CREDENTIALS.password, "token-secreto"]) expect(dump).not.toContain(secret);
+  });
+
+  it.each([
+    ["validation", "erro de validação"],
+    ["unauthorized", "credenciais inválidas"],
+    ["rate_limited", "limite de tentativas"],
+    ["unavailable", "serviço indisponível"],
+    ["forbidden", "CSRF/origem recusada"],
+  ])("recusa %s (%s) → erro relançado com o kind; estado anterior intacto; sem getSession", async (kind) => {
+    const { controller, pending, api, states } = await signedOut();
+    const before = controller.getState();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.reject(new FakeApiError(kind));
+    await expect(attempt).rejects.toMatchObject({ kind });
+    expect(controller.getState()).toBe(before);
+    expect(states).toHaveLength(0);
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("falha de login com sessão existente NÃO derruba a sessão (o backend não a toca)", async () => {
+    const { controller, pending, boundary } = await authenticated();
+    const before = controller.getState();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.reject(new FakeApiError("unauthorized"));
+    await expect(attempt).rejects.toMatchObject({ kind: "unauthorized" });
+    expect(controller.getState()).toBe(before);
+    expect(boundary).not.toHaveBeenCalled();
+  });
+
+  it("falha de rede (resultado desconhecido) sem sessão: consulta o servidor; sem sessão → continua sem sessão, nunca vira logout de nada", async () => {
+    const { controller, pending } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.reject(new FakeApiError("network"));
+    await flush();
+    pending.getSession.shift()!.resolve({ authenticated: false });
+    await expect(attempt).rejects.toMatchObject({ kind: "network" });
+    expect(controller.getState()).toEqual({ status: "unauthenticated", lastError: null });
+  });
+
+  it("falha de rede mas o servidor CRIOU a sessão → publica a sessão confirmada por getSession()", async () => {
+    const { controller, pending } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.reject(new FakeApiError("network"));
+    await flush();
+    pending.getSession.shift()!.resolve(session());
+    await expect(attempt).rejects.toMatchObject({ kind: "network" });
+    expect(controller.getState()).toMatchObject({ status: "authenticated", session: { activeTenantId: TENANT_A } });
+  });
+
+  it("falha de rede no login E na consulta, com sessão anterior → nenhum principal sobrevive (troca de identidade possível)", async () => {
+    const { controller, pending, log } = await authenticated();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.reject(new FakeApiError("network"));
+    await flush();
+    pending.getSession.shift()!.reject(new FakeApiError("network"));
+    await expect(attempt).rejects.toMatchObject({ kind: "network" });
+    expect(log).toEqual(["state:transitioning", "boundary:signed_in", "state:error"]);
+    expect(controller.getState()).toEqual({ status: "error", error: "network" });
+  });
+
+  it("login aceito mas getSession() diz que não há sessão → TorresAuthSessionNotConfirmedError; unauthenticated 'session_not_confirmed'", async () => {
+    const { controller, pending } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.resolve(session());
+    await flush();
+    pending.getSession.shift()!.resolve({ authenticated: false });
+    const error = await attempt.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TorresAuthSessionNotConfirmedError);
+    expect((error as TorresAuthSessionNotConfirmedError).reason).toBeNull();
+    expect(controller.getState()).toEqual({ status: "unauthenticated", lastError: "session_not_confirmed" });
+  });
+
+  it("login aceito e getSession() com falha de rede → não confirmado (reason 'network'), sem inventar sessão", async () => {
+    const { controller, pending } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.resolve(session());
+    await flush();
+    pending.getSession.shift()!.reject(new FakeApiError("network"));
+    const error = await attempt.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TorresAuthSessionNotConfirmedError);
+    expect((error as TorresAuthSessionNotConfirmedError).reason).toBe("network");
+    expect(controller.getState()).toEqual({ status: "unauthenticated", lastError: "network" });
+  });
+
+  it("login com sessão anterior = troca de identidade: descarta o principal e limpa ('signed_in') antes de publicar o novo", async () => {
+    const { controller, pending, log } = await authenticated();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.resolve(session());
+    await flush();
+    expect(controller.getState()).toEqual({ status: "transitioning", reason: "sign_in" });
+    // Mesma empresa e mesmo tipo: ainda assim é outra sessão/identidade, então limpa.
+    pending.getSession.shift()!.resolve(session());
+    await attempt;
+    expect(log).toEqual(["state:transitioning", "boundary:signed_in", "state:authenticated"]);
+  });
+
+  it("sem sessão anterior: nenhuma limpeza (não há dados de outra identidade)", async () => {
+    const { controller, pending, boundary } = await signedOut();
+    const attempt = controller.login(CREDENTIALS);
+    pending.login.shift()!.resolve(session());
+    await flush();
+    pending.getSession.shift()!.resolve(session());
+    await attempt;
+    expect(boundary).not.toHaveBeenCalled();
+  });
+
+  it("cancelamento pelo chamador → erro 'aborted' relançado; estado anterior intacto; sem getSession", async () => {
+    const { controller, pending, api } = await signedOut();
+    const before = controller.getState();
+    const caller = new AbortController();
+    const attempt = controller.login(CREDENTIALS, { signal: caller.signal });
+    expect(pending.login[0]!.signal?.aborted).toBe(false);
+    caller.abort();
+    await expect(attempt).rejects.toMatchObject({ kind: "aborted" });
+    expect(controller.getState()).toBe(before);
+    expect(api.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("uma operação por vez: login durante troca/logout/login é recusado; troca e logout durante login também", async () => {
+    const auth = await authenticated();
+    const swap = auth.controller.switchTenant(TENANT_B);
+    await expect(auth.controller.login(CREDENTIALS)).rejects.toBeInstanceOf(TorresAuthBusyError);
+    auth.pending.switchTenant.shift()!.reject(new FakeApiError("not_found"));
+    await expect(swap).rejects.toMatchObject({ kind: "not_found" });
+
+    const { controller, pending, api } = await signedOut();
+    const first = controller.login(CREDENTIALS);
+    await expect(controller.login(CREDENTIALS)).rejects.toBeInstanceOf(TorresAuthBusyError);
+    await expect(controller.logout()).rejects.toBeInstanceOf(TorresAuthBusyError);
+    expect(api.login).toHaveBeenCalledTimes(1);
+    pending.login.shift()!.reject(new FakeApiError("unauthorized"));
+    await expect(first).rejects.toMatchObject({ kind: "unauthorized" });
+  });
+
+  it("revalidação durante o login espera o login; revalidação antiga não sobrescreve o resultado", async () => {
+    const { controller, pending } = await signedOut();
+    const stale = controller.revalidate(); // iniciada antes do login
+    const attempt = controller.login(CREDENTIALS);
+    const during = controller.revalidate();
+    pending.login.shift()!.resolve(session());
+    await flush();
+    pending.getSession.pop()!.resolve(session({ activeTenantId: TENANT_B })); // getSession do login
+    await attempt;
+    pending.getSession.shift()!.resolve({ authenticated: false }); // resposta antiga chega por último
+    await stale;
+    expect(await during).toMatchObject({ status: "authenticated", session: { activeTenantId: TENANT_B } });
+    expect(controller.getState()).toMatchObject({ status: "authenticated", session: { activeTenantId: TENANT_B } });
   });
 });

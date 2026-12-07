@@ -4,6 +4,7 @@ import {
   torresErrorKind,
   type TorresAuthPort,
   type TorresErrorKind,
+  type TorresLoginInput,
   type TorresRequestOptions,
   type TorresSessionResponse,
   type TorresSessionView,
@@ -33,6 +34,16 @@ import {
  *   troca → resultado desconhecido → descarta o principal e consulta
  *   `getSession()`, sem supor sucesso nem fracasso.
  * - Logout: o estado só é limpo com a confirmação do servidor.
+ * - Login (P1.4.3.4b.1): as credenciais só são repassadas à API, nunca guardadas.
+ *   A resposta do login é só a confirmação; o estado publicado vem de
+ *   `getSession()` (mesma resolução de sessão e permissões da revalidação).
+ *   Falha recusada pelo servidor (validação, credenciais, limite, indisponível,
+ *   CSRF) → estado anterior intacto. Resultado desconhecido (rede, resposta
+ *   inválida) → o servidor pode ter criado a sessão: consulta `getSession()`.
+ *   Se havia sessão no navegador, o login é uma troca de identidade: o principal
+ *   anterior é descartado e `onBoundary("signed_in")` roda antes do novo.
+ *   Login aceito sem sessão confirmada por `getSession()` →
+ *   `TorresAuthSessionNotConfirmedError`.
  * - Fronteira de sessão/empresa (troca confirmada, logout confirmado, sessão
  *   encerrada ou empresa diferente detectada na revalidação): o gancho opcional
  *   `onBoundary` roda ANTES de publicar o estado novo (o consumidor limpa ali os
@@ -57,13 +68,13 @@ export type TorresAuthState =
       readonly stale: TorresAuthErrorKind | null;
     }
   /** Troca de empresa confirmada pelo servidor; o principal anterior já foi descartado. */
-  | { readonly status: "transitioning"; readonly reason: "tenant_switch" }
+  | { readonly status: "transitioning"; readonly reason: "tenant_switch" | "sign_in" }
   /** Sem sessão conhecida e sem resposta válida (recuperável com `revalidate()`). */
   | { readonly status: "error"; readonly error: TorresAuthErrorKind };
 
-export type TorresAuthErrorKind = TorresErrorKind | "unknown" | "cleanup_failed";
+export type TorresAuthErrorKind = TorresErrorKind | "unknown" | "cleanup_failed" | "session_not_confirmed";
 
-export type TorresAuthBoundaryReason = "tenant_changed" | "signed_out" | "session_ended";
+export type TorresAuthBoundaryReason = "tenant_changed" | "signed_in" | "signed_out" | "session_ended";
 
 export interface TorresAuthControllerOptions {
   api: TorresAuthPort;
@@ -73,10 +84,13 @@ export interface TorresAuthControllerOptions {
 
 export type TorresAuthListener = (state: TorresAuthState) => void;
 
+/** Operações de escrita (uma por vez). */
+export type TorresAuthOperation = "login" | "switch_tenant" | "logout";
+
 export interface TorresAuthController {
   getState(): TorresAuthState;
   /** Operação de escrita em andamento (`null` se nenhuma). */
-  getPendingOperation(): "switch_tenant" | "logout" | null;
+  getPendingOperation(): TorresAuthOperation | null;
   subscribe(listener: TorresAuthListener): () => void;
   /** Carga inicial (igual a `revalidate`). */
   start(options?: TorresRequestOptions): Promise<TorresAuthState>;
@@ -92,6 +106,13 @@ export interface TorresAuthController {
   switchTenant(tenantId: string, options?: TorresRequestOptions): Promise<TorresAuthState>;
   /** Logout confirmado pelo servidor → `unauthenticated`. Erro → estado inalterado e relançado. */
   logout(options?: TorresRequestOptions): Promise<TorresAuthState>;
+  /**
+   * Login (P1.4.3.4b.1). Sucesso confirmado por `getSession()` → `authenticated`.
+   * Erros da API são relançados (estado anterior intacto, salvo resultado
+   * desconhecido). Login aceito sem sessão confirmada →
+   * `TorresAuthSessionNotConfirmedError` (estado `unauthenticated`).
+   */
+  login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresAuthState>;
   /** Cancela requisições em andamento e para de publicar estados. */
   dispose(): void;
 }
@@ -101,6 +122,17 @@ export class TorresAuthBusyError extends Error {
   constructor() {
     super("Já existe uma operação de autenticação em andamento.");
     this.name = "TorresAuthBusyError";
+  }
+}
+
+/** O servidor aceitou o login, mas `getSession()` não confirmou uma sessão autenticada. */
+export class TorresAuthSessionNotConfirmedError extends Error {
+  /** Por que não confirmou: `null` = o servidor disse que não há sessão; senão, a falha da consulta. */
+  readonly reason: TorresAuthErrorKind | null;
+  constructor(reason: TorresAuthErrorKind | null) {
+    super("Login aceito, mas a sessão não foi confirmada pelo servidor.");
+    this.name = "TorresAuthSessionNotConfirmedError";
+    this.reason = reason;
   }
 }
 
@@ -140,7 +172,7 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
   let generation = 0;
   let disposed = false;
   let revalidation: Promise<TorresAuthState> | null = null;
-  let mutation: { kind: "switch_tenant" | "logout"; promise: Promise<TorresAuthState> } | null = null;
+  let mutation: { kind: TorresAuthOperation; promise: Promise<TorresAuthState> } | null = null;
   const listeners = new Set<TorresAuthListener>();
   const controllers = new Set<AbortController>();
 
@@ -177,6 +209,10 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
 
   /** Estado anterior tem dados de sessão/empresa que precisam ser limpos antes de outro principal? */
   const pendingCleanup = (previous: TorresAuthState) => previous.status === "error" && previous.error === "cleanup_failed";
+
+  /** O navegador tinha (ou pode ter tido) uma sessão cujos dados precisam ser limpos antes de outra identidade. */
+  const hadSession = (previous: TorresAuthState) =>
+    previous.status === "authenticated" || previous.status === "transitioning" || pendingCleanup(previous);
 
   /** Roda o gancho de fronteira; `false` = falhou (o estado já foi para `cleanup_failed`). */
   async function crossBoundary(reason: TorresAuthBoundaryReason, gen: number): Promise<boolean> {
@@ -263,7 +299,7 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
     return revalidation;
   }
 
-  function runExclusive(kind: "switch_tenant" | "logout", work: () => Promise<TorresAuthState>): Promise<TorresAuthState> {
+  function runExclusive(kind: TorresAuthOperation, work: () => Promise<TorresAuthState>): Promise<TorresAuthState> {
     if (mutation) return Promise.reject(new TorresAuthBusyError());
     const promise = work().finally(() => {
       if (mutation?.promise === promise) mutation = null;
@@ -329,6 +365,55 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
     });
   }
 
+  function login(input: TorresLoginInput, requestOptions: TorresRequestOptions = {}): Promise<TorresAuthState> {
+    if (disposed) return Promise.resolve(state);
+    return runExclusive("login", async () => {
+      const gen = ++generation;
+      const previous = state;
+
+      /**
+       * Publica a sessão que o SERVIDOR confirmar. Se havia sessão no navegador,
+       * é troca de identidade: descarta o principal e limpa antes.
+       */
+      const confirmFromServer = async (signal?: AbortSignal): Promise<TorresAuthState> => {
+        if (hadSession(previous)) {
+          publish({ status: "transitioning", reason: "sign_in" });
+          if (!(await crossBoundary("signed_in", gen))) return state;
+          if (!isCurrent(gen)) return state;
+        }
+        return refresh(gen, state, signal);
+      };
+
+      const { signal, release } = linkSignal(requestOptions.signal);
+      try {
+        // As credenciais só passam por aqui: nunca são guardadas nem publicadas.
+        await api.login(input, { signal });
+      } catch (error) {
+        release();
+        if (!isCurrent(gen)) throw error;
+        const kind = torresErrorKind(error);
+        if (kind === "network" || kind === "invalid_response" || kind === "unknown") {
+          // Resultado desconhecido: a sessão pode ter sido criada no servidor.
+          await confirmFromServer();
+        }
+        // Recusa do servidor ou cancelamento: estado anterior intacto.
+        throw error;
+      }
+      release();
+      if (!isCurrent(gen)) return state;
+
+      const after = await confirmFromServer(requestOptions.signal);
+      if (!isCurrent(gen) || after.status === "authenticated") return after;
+      if (after.status === "unauthenticated" && after.lastError === null) {
+        // O servidor diz que não há sessão: o login não pegou (ex.: cookie recusado pelo navegador).
+        publish({ status: "unauthenticated", lastError: "session_not_confirmed" });
+        throw new TorresAuthSessionNotConfirmedError(null);
+      }
+      const reason = after.status === "unauthenticated" ? after.lastError : after.status === "error" ? after.error : null;
+      throw new TorresAuthSessionNotConfirmedError(reason);
+    });
+  }
+
   return {
     getState: () => state,
     getPendingOperation: () => mutation?.kind ?? null,
@@ -342,6 +427,7 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
     revalidate,
     switchTenant,
     logout,
+    login,
     dispose() {
       disposed = true;
       for (const controller of [...controllers]) controller.abort();

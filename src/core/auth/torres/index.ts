@@ -1,16 +1,18 @@
 /**
- * Núcleo da autenticação Torres (P1.4.3.4b): controlador puro e porta injetável.
+ * Núcleo da autenticação Torres (P1.4.3.4b; login na P1.4.3.4b.1): controlador puro e porta injetável.
  * Sem React, Supabase ou `src/infra`. Ainda não usado pela aplicação.
  */
 export {
   createTorresAuthController,
   TorresAuthBusyError,
   TorresAuthNotAuthenticatedError,
+  TorresAuthSessionNotConfirmedError,
   type TorresAuthBoundaryReason,
   type TorresAuthController,
   type TorresAuthControllerOptions,
   type TorresAuthErrorKind,
   type TorresAuthListener,
+  type TorresAuthOperation,
   type TorresAuthState,
 } from "@/core/auth/torres/torres-auth-controller";
 export {
@@ -18,6 +20,7 @@ export {
   torresErrorKind,
   type TorresAuthPort,
   type TorresErrorKind,
+  type TorresLoginInput,
   type TorresRequestOptions,
   type TorresSessionResponse,
   type TorresSessionView,

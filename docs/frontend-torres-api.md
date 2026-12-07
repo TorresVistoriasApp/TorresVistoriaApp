@@ -275,8 +275,8 @@ await controller.start();
 ```
 
 **Porta (`TorresAuthPort`)**
-- Usa só `getSession`, `switchTenant` e `logout`, com os campos reais do
-  backend.
+- Usa só `login`, `getSession`, `switchTenant` e `logout`, com os campos
+  reais do backend.
 - O cliente real (`createTorresAuthApi()`) satisfaz a porta. Isso é verificado
   em `tests/unit/core/auth/torres/torres-auth-isolation.test.ts`, que também
   confirma que o núcleo não chega a React, Supabase nem `src/infra`.
@@ -286,12 +286,12 @@ await controller.start();
 | `status` | Significado |
 |---|---|
 | `initializing` | Antes da primeira resposta |
-| `unauthenticated` | Sem sessão (`lastError`: falha da última consulta, se houver) |
+| `unauthenticated` | Sem sessão (`lastError`: falha da última consulta, se houver; `session_not_confirmed` se um login aceito não foi confirmado por `getSession()`) |
 | `authenticated` | `session` (visão de `getSession()`, só os campos do contrato), `permissions` (`createPermissionChecker(role)`, só para membro com empresa ativa) e `stale` (última revalidação falhou sem encerrar a sessão) |
-| `transitioning` | Troca de empresa confirmada; o principal anterior já foi descartado |
+| `transitioning` | `reason: "tenant_switch"` (troca de empresa confirmada ou incerta) ou `"sign_in"` (login com sessão anterior no navegador); o principal anterior já foi descartado |
 | `error` | Sem sessão conhecida e sem resposta válida (recuperável com `revalidate()`); `cleanup_failed` se a limpeza de fronteira falhou |
 
-**Operações:** `start`, `revalidate`, `switchTenant`, `logout`, `subscribe`,
+**Operações:** `start`, `revalidate`, `login`, `switchTenant`, `logout`, `subscribe`,
 `getState`, `getPendingOperation` e `dispose`.
 
 **Garantias**
@@ -313,9 +313,31 @@ await controller.start();
   - resultado desconhecido (`network`, `aborted`, `invalid_response`)
     descarta o principal, limpa e consulta o servidor, sem supor sucesso.
 - **Logout:** o estado só é limpo com o 204 do servidor.
+- **Login (P1.4.3.4b.1):**
+  - as credenciais (`{ email, password }`) só são repassadas à API; nunca
+    ficam no estado;
+  - a resposta do login é só a confirmação. O estado publicado vem de
+    `getSession()`, com a mesma resolução de sessão e permissões da
+    revalidação, e nada é inventado a partir das credenciais;
+  - recusa do servidor (`validation`, `unauthorized` = credenciais
+    inválidas, `rate_limited`, `unavailable`, `forbidden`) ou cancelamento
+    (`aborted`): erro relançado com o `kind`, estado anterior intacto
+    (inclusive uma sessão existente);
+  - resultado desconhecido (`network`, `invalid_response`): o servidor pode
+    ter criado a sessão, então o controlador consulta `getSession()` e publica
+    o que o servidor confirmar;
+  - login com sessão anterior no navegador é **troca de identidade**: o
+    principal anterior é descartado (`transitioning`/`sign_in`) e
+    `onBoundary("signed_in")` roda antes de publicar o novo;
+  - login aceito sem sessão confirmada por `getSession()` →
+    `TorresAuthSessionNotConfirmedError` (`reason`: `null` se o servidor disse
+    que não há sessão; senão, a falha da consulta);
+  - uma operação por vez também vale para o login: login, troca e logout se
+    excluem (`TorresAuthBusyError`).
 - **`onBoundary`:**
   - roda antes de publicar um estado de outra sessão ou empresa: troca
-    confirmada ou incerta, logout, sessão encerrada, ou empresa diferente
+    confirmada ou incerta, login com sessão anterior, logout, sessão encerrada,
+    ou empresa diferente
     detectada na revalidação (por exemplo, uma troca feita em outra aba);
   - se falhar, o estado vira `error`/`cleanup_failed`, e a próxima
     transição tenta limpar de novo antes de publicar.

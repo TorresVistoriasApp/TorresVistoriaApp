@@ -22,6 +22,12 @@ const VITE_BIN = path.join(ROOT, "node_modules/vite/bin/vite.js");
 const VITE_URL = pathToFileURL(path.join(ROOT, "node_modules/vite/dist/node/index.js")).href;
 const STAGING_ENV_DIR = path.join(ROOT, "scripts/vite-staging-envdir");
 const REFUSAL = /VITE_AUTH_PROVIDER=torres não é permitido em build de produção/;
+/**
+ * Cada `resolveInChild` sobe um processo Node e carrega o Vite (1–2 s; mais sob
+ * a carga da suíte completa). O padrão de 5 s do Vitest não basta: os casos que
+ * usam processo filho recebem este timeout explícito (só eles; nada global).
+ */
+const CHILD_PROCESS_TEST_TIMEOUT_MS = 60_000;
 
 const temps: string[] = [];
 function tempDir(files: Record<string, string> = {}): string {
@@ -88,16 +94,16 @@ describe("vite.config.ts: proteção do modo de autenticação no build", () => 
     expect(parsed.ok).toBe(false);
     expect(parsed.name).toBe("AuthModeConfigError");
     expect(parsed.message).toMatch(REFUSAL);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("build sem a variável e com supabase → configuração resolvida (comportamento atual)", () => {
     expect(resolveInChild({ command: "build", mode: "production", cwd: tempDir() }).parsed.ok).toBe(true);
     expect(resolveInChild({ command: "build", mode: "production", cwd: tempDir(), env: { VITE_AUTH_PROVIDER: "supabase" } }).parsed.ok).toBe(true);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it.each([["Torres"], [" torres"], ["torres "], ["1"]])("valor inválido %j não ativa Torres e não bloqueia o build", (value) => {
     expect(resolveInChild({ command: "build", mode: "production", cwd: tempDir(), env: { VITE_AUTH_PROVIDER: value } }).parsed.ok).toBe(true);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("qualquer --mode de build também é recusado (ex.: staging e development)", () => {
     for (const mode of ["staging", "development"]) {
@@ -105,11 +111,11 @@ describe("vite.config.ts: proteção do modo de autenticação no build", () => 
       expect(parsed.ok, mode).toBe(false);
       expect(parsed.message, mode).toMatch(REFUSAL);
     }
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("servidor de desenvolvimento (serve) com torres NÃO é bloqueado (o modo isolado vive só no dev)", () => {
     expect(resolveInChild({ command: "serve", mode: "development", cwd: tempDir(), env: { VITE_AUTH_PROVIDER: "torres" } }).parsed.ok).toBe(true);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("valor vindo de arquivo .env do envDir é aplicado; a variável do processo tem precedência", () => {
     const withTorresFile = () => tempDir({ ".env.production": "VITE_AUTH_PROVIDER=torres\n" });
@@ -118,7 +124,7 @@ describe("vite.config.ts: proteção do modo de autenticação no build", () => 
     expect(fromFile.parsed.message).toMatch(REFUSAL);
     // O processo diz supabase: vence o arquivo, como no próprio Vite.
     expect(resolveInChild({ command: "build", mode: "production", cwd: withTorresFile(), env: { VITE_AUTH_PROVIDER: "supabase" } }).parsed.ok).toBe(true);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("envDir preservado: padrão = diretório de trabalho; TORRES_STAGING_DEV=1 = scripts/vite-staging-envdir", () => {
     const cwd = tempDir();
@@ -133,7 +139,7 @@ describe("vite.config.ts: proteção do modo de autenticação no build", () => 
       env: { TORRES_STAGING_DEV: "1" },
     });
     expect(stagingBuild.parsed.ok).toBe(true);
-  });
+  }, CHILD_PROCESS_TEST_TIMEOUT_MS);
 
   it("vite build DIRETO pela CLI com torres: falha antes de gerar saída; mensagem clara e sem segredos", () => {
     const cwd = tempDir({ ".env.production": "VITE_SEGREDO_FICTICIO=valor-que-nao-pode-vazar-123\n" });

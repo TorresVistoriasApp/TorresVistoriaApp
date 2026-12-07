@@ -38,8 +38,20 @@ export interface TorresRequestOptions {
   signal?: AbortSignal;
 }
 
+/** Credenciais de `POST /auth/login` (exatamente os dois campos do contrato). */
+export interface TorresLoginInput {
+  email: string;
+  password: string;
+}
+
 /** O que o controlador precisa do cliente da Torres API. */
 export interface TorresAuthPort {
+  /**
+   * Cria a sessão (o backend emite o cookie). Resolve com a visão da sessão;
+   * o controlador a trata só como confirmação e publica o estado a partir de
+   * `getSession()`.
+   */
+  login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresSessionView>;
   getSession(options?: TorresRequestOptions): Promise<TorresSessionResponse>;
   switchTenant(tenantId: string, options?: TorresRequestOptions): Promise<TorresTenantSwitchResult>;
   /** Resolve SOMENTE com a confirmação do servidor (204). */
