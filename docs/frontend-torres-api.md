@@ -254,3 +254,70 @@ const session = await auth.getSession(); // papel e estado da empresa nova
 A compatibilidade com o backend real é verificada em
 `tests/integration/torres-api-contract.test.ts`. Esse teste usa o cliente
 contra `buildApp` real via `inject`, sem rede.
+
+## Controlador de autenticação Torres (P1.4.3.4b)
+
+`src/core/auth/torres/` contém o controlador da sessão do modo Torres. É
+TypeScript puro: não usa React, Supabase, `src/infra`, APIs do navegador nem
+armazenamento local. Ainda **não é usado pela aplicação**; o provider React e
+a ligação ao modo `torres` vêm nas próximas etapas.
+
+```ts
+import { createTorresAuthController } from "@/core/auth/torres";
+
+const controller = createTorresAuthController({
+  api: createTorresAuthApi(), // injeção: qualquer implementação de TorresAuthPort
+  onBoundary: async ({ reason }) => {
+    /* limpar caches da sessão/empresa anterior */
+  },
+});
+await controller.start();
+```
+
+**Porta (`TorresAuthPort`)**
+- Usa só `getSession`, `switchTenant` e `logout`, com os campos reais do
+  backend.
+- O cliente real (`createTorresAuthApi()`) satisfaz a porta. Isso é verificado
+  em `tests/unit/core/auth/torres/torres-auth-isolation.test.ts`, que também
+  confirma que o núcleo não chega a React, Supabase nem `src/infra`.
+
+**Estados**
+
+| `status` | Significado |
+|---|---|
+| `initializing` | Antes da primeira resposta |
+| `unauthenticated` | Sem sessão (`lastError`: falha da última consulta, se houver) |
+| `authenticated` | `session` (visão de `getSession()`, só os campos do contrato), `permissions` (`createPermissionChecker(role)`, só para membro com empresa ativa) e `stale` (última revalidação falhou sem encerrar a sessão) |
+| `transitioning` | Troca de empresa confirmada; o principal anterior já foi descartado |
+| `error` | Sem sessão conhecida e sem resposta válida (recuperável com `revalidate()`); `cleanup_failed` se a limpeza de fronteira falhou |
+
+**Operações:** `start`, `revalidate`, `switchTenant`, `logout`, `subscribe`,
+`getState`, `getPendingOperation` e `dispose`.
+
+**Garantias**
+- **Falha de rede não é logout:** com sessão conhecida, ela vira `stale`; sem
+  sessão conhecida, o estado vai para `error`. `{ authenticated: false }` ou
+  401 levam a `unauthenticated`.
+- **Respostas antigas são descartadas** por um contador de geração.
+- **Revalidações** simultâneas compartilham uma requisição. Durante uma
+  troca ou um logout, a revalidação espera a escrita terminar, para não
+  enviar o token anterior.
+- **Uma escrita por vez:** troca ou logout. A segunda chamada recebe
+  `TorresAuthBusyError`.
+- **Troca de empresa:**
+  - o estado só muda depois da resposta;
+  - confirmada a troca, o principal anterior vira `transitioning`, o
+    `onBoundary("tenant_changed")` roda e o papel novo vem de `getSession()`;
+  - recusa do servidor (`not_found`, `forbidden`, `rate_limited` etc.)
+    deixa o estado intacto;
+  - resultado desconhecido (`network`, `aborted`, `invalid_response`)
+    descarta o principal, limpa e consulta o servidor, sem supor sucesso.
+- **Logout:** o estado só é limpo com o 204 do servidor.
+- **`onBoundary`:**
+  - roda antes de publicar um estado de outra sessão ou empresa: troca
+    confirmada ou incerta, logout, sessão encerrada, ou empresa diferente
+    detectada na revalidação (por exemplo, uma troca feita em outra aba);
+  - se falhar, o estado vira `error`/`cleanup_failed`, e a próxima
+    transição tenta limpar de novo antes de publicar.
+- **O controlador não chama `runSessionCleanup()` nem apaga rascunhos
+  offline:** essa decisão fica com o consumidor.
