@@ -87,6 +87,7 @@ await auth.logout(); // resolve só com 204 do backend
 | `POST /api/v1/vistoria/auth/logout` | `{}` | 204 (idempotente) |
 | `GET /api/v1/vistoria/session` | — | 200 `{ authenticated: false }` ou o estado da sessão |
 | `GET /api/v1/vistoria/session/tenants` (P1.4.3.2) | — | 200 `{ tenants: [...] }` |
+| `PUT /api/v1/vistoria/session/active-tenant` (P1.4.3.3) | `{ tenantId }` | 200 `{ session: { activeTenantId, idleExpiresAt, absoluteExpiresAt } }` e o novo cookie |
 
 Campos do estado da sessão:
 - `authenticated`;
@@ -138,8 +139,78 @@ Resposta do backend:
 - **Sem cache e sem persistência:** nada vai para `localStorage` ou
   `sessionStorage`. Quem guardar a lista (por exemplo, numa consulta do React
   Query) precisa descartá-la no logout e na troca de empresa.
-- **Troca de empresa** (`PUT /session/active-tenant`): ainda não existe no
-  cliente.
+- **Troca de empresa:** ver `switchTenant` abaixo.
+
+### Troca de empresa (`switchTenant`, P1.4.3.3)
+
+```ts
+const result = await auth.switchTenant(tenantId); // TorresActiveTenantSwitch
+// { activeTenantId, idleExpiresAt, absoluteExpiresAt }
+const session = await auth.getSession(); // papel e estado da empresa nova
+```
+
+**Requisição**
+- `PUT /api/v1/vistoria/session/active-tenant`, corpo exatamente
+  `{ tenantId }`. Nenhum outro campo é enviado; o backend recusaria.
+- Vai com `X-Torres-Request: 1`, `Content-Type: application/json` e o cookie
+  da sessão, como toda escrita do cliente. O `Origin` é do navegador.
+
+**De onde vem o `tenantId`**
+- Use sempre um `tenantId` devolvido por `listTenants()`.
+- Quem decide se a empresa é selecionável é o backend: vínculo ativo da conta
+  da sessão, empresa `trial`/`active` e, em produção, `SUPER_ADMIN` só com MFA
+  verificado.
+- `tenantId` que não seja UUID → `TypeError`, **sem** requisição.
+
+**O que a troca faz com a sessão**
+- **Gira a sessão:** o backend revoga a sessão anterior, cria a sucessora
+  (mesma família, mesmo estado de MFA, mesma expiração absoluta) e o navegador
+  recebe o novo cookie `HttpOnly` sozinho.
+- **O token anterior para de autenticar** na hora.
+- O cliente não guarda token nem sessão.
+
+**Retorno**
+- Só `activeTenantId`, `idleExpiresAt` e `absoluteExpiresAt`.
+- **Não traz o papel.** Campos extras da resposta são descartados.
+- Se o `activeTenantId` devolvido for diferente do pedido (a comparação
+  ignora maiúsculas e minúsculas), o resultado é `invalid_response`.
+
+**Obrigações do consumidor depois de uma troca bem-sucedida**
+1. Chamar `getSession()` para obter papel e estado da empresa nova.
+2. Limpar todo cache associado à empresa anterior (consultas, dados offline),
+   por exemplo com `queryClient.clear()` e as limpezas de sessão registradas.
+3. Fazer **uma troca por vez**. Duas trocas simultâneas disputam a mesma
+   sessão: uma vence e a outra recebe `not_found` (ou `unauthorized`, se já
+   usar o token antigo).
+4. Não tratar como logout definitivo um `unauthorized` de requisição que
+   estava em andamento durante a troca (ela levava o token antigo); consultar
+   `getSession()`.
+
+**Erros**
+
+| `kind` (status) | Quando |
+|---|---|
+| `not_found` (404, código `TENANT_NOT_SELECTABLE`) | Empresa inexistente, de outra conta, inativa, sem vínculo ativo, SUPER_ADMIN sem MFA em produção, ou troca concorrente perdida. A resposta é a mesma em todos os casos |
+| `unauthorized` (401) | Sem sessão válida |
+| `forbidden` (403) | CSRF ou origem recusados |
+| `validation` (400) | Corpo recusado |
+| `rate_limited` (429, `retryAfterSeconds`) | Limite geral, ou o da troca (por IP e por sessão) |
+| `server` (500) | Falha interna; a troca é desfeita e o cookie não muda |
+| `unavailable` (503) | Serviço indisponível |
+| `invalid_response` | Resposta fora do contrato |
+
+**Falha de rede (`network`)**
+- O resultado da troca é **desconhecido**: a resposta pode ter se perdido
+  **depois** que o servidor já girou a sessão.
+- Antes de qualquer nova tentativa, chame `getSession()`:
+  - autenticado → a sessão atual vale, e você vê qual empresa ficou ativa;
+  - `{ authenticated: false }` → leve ao login.
+- Uma resposta perdida depois da rotação deixa o navegador com o token antigo,
+  já revogado, e pode exigir novo login. Isso é consequência do desenho de
+  rotação; não há como repetir a troca de forma idempotente.
+
+**Estado atual:** nenhuma tela ou contexto chama `switchTenant` ainda
+(regra B1).
 
 A compatibilidade com o backend real é verificada em
 `tests/integration/torres-api-contract.test.ts`. Esse teste usa o cliente

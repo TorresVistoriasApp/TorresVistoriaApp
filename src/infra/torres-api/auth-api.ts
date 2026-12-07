@@ -12,6 +12,9 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  * - GET  /api/v1/vistoria/session      → 200 `{ authenticated: false }` ou o estado.
  * - GET  /api/v1/vistoria/session/tenants (P1.4.3.1/P1.4.3.2) → 200
  *   `{ tenants: [{ tenantId, role, displayName }] }`; 401 sem sessão válida.
+ * - PUT  /api/v1/vistoria/session/active-tenant (P1.4.3.3) corpo `{ tenantId }` →
+ *   200 `{ session: { activeTenantId, idleExpiresAt, absoluteExpiresAt } }` + novo
+ *   cookie; 404 `TENANT_NOT_SELECTABLE` para qualquer empresa não selecionável.
  *
  * Não há refresh no frontend: a renovação por inatividade é feita pelo backend
  * a cada requisição autenticada. Ainda não substitui o Supabase nas telas:
@@ -23,6 +26,8 @@ export const VISTORIA_LOGOUT_PATH = "/vistoria/auth/logout";
 export const VISTORIA_SESSION_PATH = "/vistoria/session";
 /** P1.4.3.2: empresas que a sessão pode selecionar (lista decidida só pelo backend, a partir da sessão). */
 export const VISTORIA_SESSION_TENANTS_PATH = "/vistoria/session/tenants";
+/** P1.4.3.3: troca da empresa ativa (gira o token da sessão; o backend emite o novo cookie). */
+export const VISTORIA_SESSION_ACTIVE_TENANT_PATH = "/vistoria/session/active-tenant";
 
 const TENANT_ROLES = ["SUPER_ADMIN", "INSPECTOR"] as const;
 
@@ -66,6 +71,27 @@ export const torresTenantListSchema = z
 export type TorresSelectableTenant = z.infer<typeof selectableTenantSchema>;
 export type TorresTenantList = z.infer<typeof torresTenantListSchema>;
 
+/**
+ * Resposta da troca de empresa (P1.4.3.3), mesmo formato do `switchResponseSchema`
+ * do backend: só a nova sessão, sem token, papel ou identificadores internos.
+ */
+const activeTenantSwitchResponseSchema = z.object({
+  session: z.object({
+    activeTenantId: z.guid(),
+    idleExpiresAt: z.iso.datetime({ offset: true }),
+    absoluteExpiresAt: z.iso.datetime({ offset: true }),
+  }),
+});
+
+/** Validação do `tenantId` antes da requisição: mesmo critério do format "uuid" do backend. */
+const tenantIdSchema = z.guid();
+
+export interface TorresActiveTenantSwitch {
+  activeTenantId: string;
+  idleExpiresAt: string;
+  absoluteExpiresAt: string;
+}
+
 export type TorresAuthenticatedSession = z.infer<typeof authenticatedSessionSchema>;
 export type TorresSession = z.infer<typeof torresSessionSchema>;
 export type TorresTenantRole = (typeof TENANT_ROLES)[number];
@@ -98,6 +124,21 @@ export interface TorresAuthApi {
    * deslogado. Sem cache nem persistência.
    */
   listTenants(options?: { signal?: AbortSignal }): Promise<TorresSelectableTenant[]>;
+  /**
+   * Troca a empresa ativa (P1.4.3.3). `tenantId` deve vir de `listTenants()`;
+   * o backend decide se a empresa é selecionável. A troca GIRA o token: o
+   * navegador recebe o novo cookie e o anterior deixa de valer.
+   *
+   * O retorno não traz o papel: depois de uma troca bem-sucedida, o consumidor
+   * chama `getSession()` e limpa os caches da empresa anterior. Uma troca por
+   * vez. Em `network`, consultar `getSession()` antes de tentar de novo (a
+   * resposta pode ter se perdido depois da rotação; se não estiver
+   * autenticado, levar ao login). `tenantId` fora do formato UUID → TypeError
+   * sem requisição. Erros: `not_found` (`TENANT_NOT_SELECTABLE`),
+   * `unauthorized`, `forbidden`, `validation`, `rate_limited`, `unavailable`,
+   * `server`, `network`, `invalid_response`.
+   */
+  switchTenant(tenantId: string, options?: { signal?: AbortSignal }): Promise<TorresActiveTenantSwitch>;
 }
 
 const parseSession = (body: unknown): TorresSession => torresSessionSchema.parse(body);
@@ -139,6 +180,31 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
         ...(options.signal ? { signal: options.signal } : {}),
       });
       return list.tenants;
+    },
+
+    async switchTenant(tenantId, options = {}) {
+      if (typeof tenantId !== "string" || !tenantIdSchema.safeParse(tenantId).success) {
+        throw new TypeError("switchTenant exige o tenantId (UUID) de uma empresa de listTenants().");
+      }
+      // Resposta conferida contra a empresa PEDIDA: divergência = resposta fora do contrato.
+      const parseSwitch = (body: unknown) => {
+        const { session } = activeTenantSwitchResponseSchema.parse(body);
+        if (session.activeTenantId.toLowerCase() !== tenantId.toLowerCase()) {
+          throw new Error("Empresa ativa diferente da pedida.");
+        }
+        return session;
+      };
+      // Corpo montado aqui, com EXATAMENTE o campo do contrato (o backend recusa qualquer outro).
+      const session = await client.request("PUT", VISTORIA_SESSION_ACTIVE_TENANT_PATH, {
+        body: { tenantId },
+        parse: parseSwitch,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return {
+        activeTenantId: session.activeTenantId,
+        idleExpiresAt: session.idleExpiresAt,
+        absoluteExpiresAt: session.absoluteExpiresAt,
+      };
     },
   };
 }

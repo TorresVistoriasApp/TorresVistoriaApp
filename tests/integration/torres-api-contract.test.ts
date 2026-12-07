@@ -1,9 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../server/src/app";
-import { loadConfig } from "../../server/src/config/env";
+import { loadConfig, type RuntimeEnv } from "../../server/src/config/env";
 import type { LoginInput, LoginResult, LoginService } from "../../server/src/modules/auth/login/login-service";
-import type { PrincipalLoader } from "../../server/src/modules/auth/principal/load-principal";
+import {
+  decidePrincipal,
+  principalPolicyFor,
+  type PrincipalFactsRow,
+  type PrincipalLoader,
+} from "../../server/src/modules/auth/principal/load-principal";
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service";
 import { createFakeSessionDb } from "../server/support/fake-session-db";
 import { createTorresApiClient, type FetchLike } from "@/infra/torres-api/http-client";
@@ -265,5 +270,131 @@ describe("contrato da listagem de empresas (P1.4.3.2)", () => {
     expect(await api.listTenants()).toEqual([{ tenantId: named, role: "INSPECTOR", displayName: "Vistorias São João & Cia." }]);
     fake.sessions.find((row) => row.id === issued.principal.sessionId)!.mfa_verified_at = new Date();
     expect((await api.listTenants()).map((t) => t.tenantId)).toEqual([named, unnamed]);
+  });
+});
+
+describe("contrato da troca de empresa (P1.4.3.3)", () => {
+  const PROFILES = {
+    test: { env: ENV, origin: FRONT_ORIGIN, cookie: COOKIE },
+    production: {
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
+        AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
+        AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
+        AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
+      },
+      origin: "https://vistoria.exemplo.test",
+      cookie: "__Host-torres_vistoria_sid",
+    },
+  } as const;
+
+  /**
+   * Aplicação real com o serviço de sessão REAL e a identidade decidida pelo
+   * `decidePrincipal` REAL (política do ambiente), sobre fatos relidos do banco
+   * falso a cada requisição: o papel vem do vínculo da empresa ativa.
+   */
+  async function realApp(environment: Extract<RuntimeEnv, "test" | "production"> = "test", origin?: string) {
+    const profile = PROFILES[environment];
+    const config = loadConfig(profile.env);
+    const fake = createFakeSessionDb(Date.now());
+    const sessions = createSessionService({ db: fake.db, config: config.session, environment });
+    const policy = principalPolicyFor(environment);
+    const principals: PrincipalLoader = {
+      loadPrincipal: async (session) => {
+        const row = fake.sessions.find((x) => x.id === session.sessionId && x.account_id === session.accountId);
+        const m = row?.active_tenant_id ? fake.memberships.find((x) => x.account_id === row.account_id && x.tenant_id === row.active_tenant_id) : undefined;
+        const facts: PrincipalFactsRow | undefined = row && {
+          principal_type: row.principal_type,
+          active_tenant_id: row.active_tenant_id,
+          mfa_verified_at: row.mfa_verified_at,
+          session_active: row.revoked_at === null,
+          account_status: fake.accounts.get(row.account_id)?.status ?? "disabled",
+          platform_admin_status: fake.platformAdmins.get(row.account_id) ?? null,
+          has_active_membership: fake.memberships.some((x) => x.account_id === row.account_id && x.status === "active"),
+          membership_id: m ? `m-${m.tenant_id}` : null,
+          membership_role: m?.role ?? null,
+          membership_status: m?.status ?? null,
+          tenant_id: m?.tenant_id ?? null,
+          tenant_status: m ? (fake.tenants.get(m.tenant_id) ?? null) : null,
+        };
+        return decidePrincipal(session, facts, policy);
+      },
+    };
+    const app = await buildApp({ config, database: null, sessions, principals, login: null });
+    apps.push(app);
+
+    /** Conta com A (INSPECTOR) e B (SUPER_ADMIN), sessão ainda sem empresa, cookie no pote do "navegador". */
+    const account = fake.addAccount();
+    const a = fake.addTenant("active", "Empresa A");
+    const b = fake.addTenant("active", "Empresa B");
+    fake.addMembership(account.id, a, "INSPECTOR");
+    fake.addMembership(account.id, b, "SUPER_ADMIN");
+    const issued = (await sessions.createSession({ product: "vistoria", accountId: account.id, principalType: "TENANT_MEMBER" }))!;
+    const browser = browserFetch(app, { origin: origin ?? profile.origin });
+    browser.jar.set(profile.cookie, issued.token.reveal());
+    const api = createTorresAuthApi(createTorresApiClient({ baseUrl: "", fetch: browser.fetch }));
+
+    /** Outro "navegador" com um cookie dado (para provar que o token antigo não vale). */
+    const withToken = (token: string) => {
+      const other = browserFetch(app, { origin: profile.origin });
+      other.jar.set(profile.cookie, token);
+      return createTorresAuthApi(createTorresApiClient({ baseUrl: "", fetch: other.fetch }));
+    };
+    return { fake, issued, jar: browser.jar, cookie: profile.cookie, api, withToken, a, b };
+  }
+
+  it("troca válida: cookie substituído no pote; getSession mostra empresa e papel novos; token antigo não autentica", async () => {
+    const s = await realApp();
+    expect(await s.api.getSession()).toMatchObject({ authenticated: true, tenantSelectionRequired: true, activeTenantId: null });
+    expect((await s.api.listTenants()).map((t) => t.tenantId)).toEqual([s.a, s.b]);
+
+    const oldToken = s.issued.token.reveal();
+    const switched = await s.api.switchTenant(s.b);
+    expect(switched.activeTenantId).toBe(s.b);
+    expect(Object.keys(switched).sort()).toEqual(["absoluteExpiresAt", "activeTenantId", "idleExpiresAt"]);
+    const newToken = s.jar.get(s.cookie);
+    expect(newToken).toBeDefined();
+    expect(newToken).not.toBe(oldToken);
+    expect(await s.api.getSession()).toMatchObject({ authenticated: true, activeTenantId: s.b, role: "SUPER_ADMIN", tenantSelectionRequired: false });
+
+    // O token antigo foi substituído: não autentica mais.
+    expect(await s.withToken(oldToken).getSession()).toEqual({ authenticated: false });
+
+    // Nova troca: o papel acompanha o vínculo da nova empresa.
+    await s.api.switchTenant(s.a);
+    expect(await s.api.getSession()).toMatchObject({ activeTenantId: s.a, role: "INSPECTOR" });
+  });
+
+  it("empresa de outra conta → not_found TENANT_NOT_SELECTABLE; cookie e sessão inalterados", async () => {
+    const s = await realApp();
+    const foreign = s.fake.addTenant("active", "Empresa Alheia");
+    s.fake.addMembership(s.fake.addAccount().id, foreign);
+    const before = s.jar.get(s.cookie);
+    expect(await rejection(s.api.switchTenant(foreign))).toMatchObject({ kind: "not_found", status: 404, code: "TENANT_NOT_SELECTABLE" });
+    expect(s.jar.get(s.cookie)).toBe(before);
+    expect(await s.api.getSession()).toMatchObject({ authenticated: true, tenantSelectionRequired: true });
+  });
+
+  it("sem sessão → unauthorized", async () => {
+    const s = await realApp();
+    s.jar.clear();
+    expect(await rejection(s.api.switchTenant(s.a))).toMatchObject({ kind: "unauthorized", status: 401 });
+  });
+
+  it("origem fora da allowlist → forbidden (CSRF real); nada muda", async () => {
+    const s = await realApp("test", "https://malicioso.exemplo.test");
+    const before = s.jar.get(s.cookie);
+    expect(await rejection(s.api.switchTenant(s.a))).toMatchObject({ kind: "forbidden", status: 403 });
+    expect(s.jar.get(s.cookie)).toBe(before);
+    expect(s.fake.authEvents.filter((e) => e.event === "tenant_switched")).toHaveLength(0);
+  });
+
+  it("production: SUPER_ADMIN sem MFA → not_found; INSPECTOR troca normalmente", async () => {
+    const s = await realApp("production");
+    expect(await rejection(s.api.switchTenant(s.b))).toMatchObject({ kind: "not_found", code: "TENANT_NOT_SELECTABLE" });
+    expect(s.fake.authEvents.filter((e) => e.event === "tenant_switched")).toHaveLength(0);
+    await s.api.switchTenant(s.a);
+    expect(await s.api.getSession()).toMatchObject({ authenticated: true, activeTenantId: s.a, role: "INSPECTOR" });
   });
 });

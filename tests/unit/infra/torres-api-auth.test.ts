@@ -258,3 +258,97 @@ describe("listTenants (P1.4.3.2)", () => {
     expect(await rejection(offline.api.listTenants())).toMatchObject({ kind: "network", status: null });
   });
 });
+
+describe("switchTenant (P1.4.3.3)", () => {
+  const TARGET = "11111111-2222-4333-8444-555555555555";
+  const SWITCHED = {
+    session: { activeTenantId: TARGET, idleExpiresAt: "2026-12-07T12:30:00.000Z", absoluteExpiresAt: "2026-12-08T00:00:00.000Z" },
+  };
+
+  it("PUT /api/v1/vistoria/session/active-tenant com corpo exatamente { tenantId }, CSRF, JSON e cookies", async () => {
+    const { api, calls } = setup(() => json(200, SWITCHED));
+    await api.switchTenant(TARGET);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/api/v1/vistoria/session/active-tenant");
+    expect(calls[0]!.init).toMatchObject({ method: "PUT", credentials: "include", cache: "no-store" });
+    expect(calls[0]!.init.headers).toMatchObject({ "Content-Type": "application/json", "X-Torres-Request": "1" });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ tenantId: TARGET });
+  });
+
+  it("devolve só os três campos da nova sessão", async () => {
+    const { api } = setup(() => json(200, SWITCHED));
+    expect(await api.switchTenant(TARGET)).toEqual(SWITCHED.session);
+  });
+
+  it("campos extras (na sessão ou no envelope) são descartados; nada de token ou papel no retorno", async () => {
+    const { api } = setup(() => json(200, { session: { ...SWITCHED.session, token: "x", role: "SUPER_ADMIN", familyId: "f" }, extra: true }));
+    const result = await api.switchTenant(TARGET);
+    expect(Object.keys(result).sort()).toEqual(["absoluteExpiresAt", "activeTenantId", "idleExpiresAt"]);
+  });
+
+  it("activeTenantId devolvido em maiúsculas é aceito (comparação sem distinguir caixa)", async () => {
+    const { api } = setup(() => json(200, { session: { ...SWITCHED.session, activeTenantId: TARGET.toUpperCase() } }));
+    expect((await api.switchTenant(TARGET)).activeTenantId).toBe(TARGET.toUpperCase());
+  });
+
+  it("repassa o AbortSignal ao fetch", async () => {
+    const controller = new AbortController();
+    const { api, calls } = setup(() => json(200, SWITCHED));
+    await api.switchTenant(TARGET, { signal: controller.signal });
+    expect(calls[0]!.init.signal).toBe(controller.signal);
+  });
+
+  it("campos passados por engano junto do id nunca vão no corpo", async () => {
+    const { api, calls } = setup(() => json(200, SWITCHED));
+    await (api.switchTenant as unknown as (id: string, options: object) => Promise<unknown>)(TARGET, { role: "SUPER_ADMIN", accountId: "a" });
+    expect(Object.keys(JSON.parse(String(calls[0]!.init.body)))).toEqual(["tenantId"]);
+  });
+
+  it.each([["não-é-uuid"], [""], ["11111111-2222-4333-8444-55555555555"], [123], [null], [undefined]])(
+    "tenantId inválido (%j) → TypeError sem requisição",
+    async (value) => {
+      const { api, fetch } = setup(() => json(200, SWITCHED));
+      await expect(api.switchTenant(value as string)).rejects.toThrow(TypeError);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  const { idleExpiresAt: _omit, ...withoutIdle } = SWITCHED.session;
+  it.each([
+    ["activeTenantId de outra empresa", { session: { ...SWITCHED.session, activeTenantId: "66666666-7777-4888-9999-aaaaaaaaaaaa" } }],
+    ["activeTenantId inválido", { session: { ...SWITCHED.session, activeTenantId: "empresa-1" } }],
+    ["data sem formato ISO", { session: { ...SWITCHED.session, idleExpiresAt: "amanhã" } }],
+    ["campo de data ausente", { session: withoutIdle }],
+    ["sem o objeto session", SWITCHED.session],
+    ["corpo vazio", {}],
+  ])("resposta fora do contrato (%s) → invalid_response", async (_label, body) => {
+    expect((await rejection(setup(() => json(200, body)).api.switchTenant(TARGET))).kind).toBe("invalid_response");
+  });
+
+  it("200 sem corpo → invalid_response", async () => {
+    expect((await rejection(setup(() => new Response(null, { status: 204 })).api.switchTenant(TARGET))).kind).toBe("invalid_response");
+  });
+
+  it.each([
+    [400, "VALIDATION_ERROR", "validation"],
+    [401, "UNAUTHORIZED", "unauthorized"],
+    [403, "FORBIDDEN", "forbidden"],
+    [404, "TENANT_NOT_SELECTABLE", "not_found"],
+    [500, "INTERNAL_ERROR", "server"],
+    [503, "SERVICE_UNAVAILABLE", "unavailable"],
+  ])("%i %s → kind %s, código preservado", async (status, code, kind) => {
+    expect(await rejection(setup(() => json(status, envelope(code, "Mensagem."))).api.switchTenant(TARGET))).toMatchObject({ kind, status, code });
+  });
+
+  it("429 → rate_limited com retryAfterSeconds", async () => {
+    const { api } = setup(() => json(429, envelope("RATE_LIMITED", "Muitas requisições.", { retryAfterSeconds: 45 }), { "retry-after": "45" }));
+    expect(await rejection(api.switchTenant(TARGET))).toMatchObject({ kind: "rate_limited", retryAfterSeconds: 45 });
+  });
+
+  it("falha de rede → network (o resultado da troca é desconhecido)", async () => {
+    const { api } = setup(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await rejection(api.switchTenant(TARGET))).toMatchObject({ kind: "network", status: null });
+  });
+});
