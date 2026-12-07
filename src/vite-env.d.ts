@@ -13,6 +13,11 @@ interface ImportMetaEnv {
    * Diferente de VITE_API_URL (Supabase).
    */
   readonly VITE_TORRES_API_BASE_URL?: string;
+  /**
+   * Provedor de autenticação (P1.4.3.4a): ausente ou qualquer valor ≠ "torres"
+   * = "supabase" (padrão). "torres" só fora de build de produção.
+   */
+  readonly VITE_AUTH_PROVIDER?: string;
   readonly VITE_APP_NAME?: string;
   readonly VITE_APP_URL?: string;
   readonly VITE_DEMO_MODE?: string;

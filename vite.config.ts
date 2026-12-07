@@ -1,8 +1,12 @@
+// Tipos de `import.meta.env` para o módulo compartilhado src/config/auth-mode.ts, que esta
+// configuração importa (P1.4.3.4a). Só tipos: nada do cliente é executado no Node.
+/// <reference types="vite/client" />
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { AUTH_PROVIDER_ENV, resolveAuthProvider } from "./src/config/auth-mode";
 
 /** Chunks pesados: só baixam sob demanda; não entram no precache do SW. */
 const HEAVY_CHUNK_IGNORE = [
@@ -15,7 +19,8 @@ const HEAVY_CHUNK_IGNORE = [
 
 const stagingDev = process.env.TORRES_STAGING_DEV === "1";
 
-export default defineConfig({
+/** Configuração comum a todos os comandos (dev, build, preview). */
+const sharedConfig = defineConfig({
   /** Com dev:staging, não carrega .env.local do disco — só variáveis injetadas pelo script. */
   envDir: stagingDev
     ? path.resolve(import.meta.dirname, "scripts/vite-staging-envdir")
@@ -166,4 +171,26 @@ export default defineConfig({
       },
     },
   },
+});
+
+/**
+ * P1.4.3.4a (regra B1): nenhum `vite build` pode sair com o modo de autenticação
+ * Torres enquanto o corte não for autorizado. Vale para `npm run build` e para
+ * `vite build` direto, em qualquer `--mode` (inclusive staging): todo build é
+ * tratado como produção. O modo Torres só existe no servidor de desenvolvimento.
+ *
+ * - Variáveis pelo mecanismo nativo do Vite (`loadEnv`), no MESMO `envDir` da
+ *   configuração (inclusive o de staging); as do processo têm precedência sobre
+ *   os arquivos, como no próprio Vite.
+ * - Só a chave `VITE_AUTH_PROVIDER` é carregada (prefixo exato), e nenhum valor é
+ *   impresso.
+ * - A regra é a de `resolveAuthProvider`: só o valor exato "torres" é recusado;
+ *   ausente ou qualquer outro valor segue `supabase`, sem mudar o build atual.
+ */
+export default defineConfig(({ command, mode }) => {
+  if (command === "build") {
+    const env = loadEnv(mode, sharedConfig.envDir || process.cwd(), AUTH_PROVIDER_ENV);
+    resolveAuthProvider(env[AUTH_PROVIDER_ENV], { prod: true });
+  }
+  return sharedConfig;
 });

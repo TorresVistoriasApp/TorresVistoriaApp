@@ -11,8 +11,47 @@ Código em `src/infra/torres-api/` e `src/config/torres-api.ts`.
 | Variável | Obrigatória | Uso |
 |---|---|---|
 | `VITE_TORRES_API_BASE_URL` | Não | Origem da API (`https://api.exemplo.com`). Ausente = mesma origem. Em produção, só `https`. |
+| `VITE_AUTH_PROVIDER` | Não | Provedor de autenticação (P1.4.3.4a). Ausente = `supabase` (padrão). `torres` = modo experimental e isolado, aceito só no servidor de desenvolvimento do Vite; todo build o recusa. |
 
 Não confundir com `VITE_API_URL`, que é o Supabase.
+
+### Modo de autenticação (`VITE_AUTH_PROVIDER`, P1.4.3.4a)
+
+`src/config/auth-mode.ts` resolve o provedor com uma função pura, sem acesso
+ao navegador: `resolveAuthProvider(raw, { prod })`. `getAuthProvider()` aplica
+a mesma função às variáveis do build.
+
+| Valor | Servidor de desenvolvimento (`vite`) | Qualquer build (`npm run build`, `vite build`, qualquer `--mode`) |
+|---|---|---|
+| ausente | `supabase` | `supabase`; o build funciona normalmente |
+| `supabase` | `supabase` | `supabase`; o build funciona normalmente |
+| exatamente `torres` | `torres` | **build recusado** (`AuthModeConfigError`) |
+| qualquer outro (`Torres`, ` torres`, `torres `, `1`, `""`…) | `supabase` | `supabase`; não ativa o Torres nem bloqueia o build |
+
+- **Supabase é o padrão** e continua sendo a autenticação do produto atual.
+- **Torres** é experimental e isolado (regra B1): não pode usar dados do
+  Supabase nem montar a árvore de autenticação do Supabase. As duas
+  autenticações nunca convivem; o modo escolhe uma só.
+- **Estado atual:** nada da aplicação usa o modo ainda. A escolha da árvore de
+  providers vem nas etapas seguintes da P1.4.3.4.
+- **Recusa no build:** está ativa em `vite.config.ts`. Em todo comando
+  `build` (`npm run build` ou `vite build` direto), a configuração do Vite:
+  1. carrega `VITE_AUTH_PROVIDER` pelo `loadEnv` nativo, no mesmo `envDir` da
+     configuração (inclusive o de staging); as variáveis do processo têm
+     precedência sobre os arquivos `.env`;
+  2. aplica `resolveAuthProvider(valor, { prod: true })`.
+
+  Com exatamente `torres`, o build falha com `AuthModeConfigError` **antes do
+  empacotamento**. Isso vale para qualquer `--mode`, inclusive `staging` e
+  `development`. A mensagem cita só o nome da variável e o valor recusado;
+  nenhum outro valor de ambiente é impresso.
+- **Onde o modo Torres funciona:** só no servidor de desenvolvimento do Vite
+  (`vite`/`npm run dev`), que não é bloqueado.
+- **Build padrão:** sem a variável, ou com qualquer valor diferente de
+  `torres`, o build continua exatamente como antes.
+- **Testes:** `tests/unit/config/auth-mode.test.ts` (função) e
+  `tests/unit/config/vite-auth-mode-build.test.ts` (configuração real do Vite
+  e `vite build` pela CLI).
 
 - **Mesma origem (recomendado, topologia A1).** O frontend chama
   `/api/v1/...`. Em desenvolvimento, o Vite repassa `/api` para
