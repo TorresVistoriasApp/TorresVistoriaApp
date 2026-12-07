@@ -182,3 +182,79 @@ describe("sessão atual", () => {
     expect((await rejection(setup(() => json(401, envelope("UNAUTHORIZED", "Autenticação necessária."))).api.getSession())).kind).toBe("unauthorized");
   });
 });
+
+describe("listTenants (P1.4.3.2)", () => {
+  const A = { tenantId: "11111111-2222-4333-8444-555555555555", role: "INSPECTOR", displayName: "Vistorias São João & Cia." };
+  const B = { tenantId: "66666666-7777-4888-9999-aaaaaaaaaaaa", role: "SUPER_ADMIN", displayName: null };
+
+  it("GET /api/v1/vistoria/session/tenants: cookies, no-store, sem corpo, sem query, sem X-Torres-Request", async () => {
+    const { api, calls } = setup(() => json(200, { tenants: [A] }));
+    await api.listTenants();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/api/v1/vistoria/session/tenants");
+    expect(calls[0]!.url).not.toContain("?");
+    expect(calls[0]!.init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store" });
+    expect(calls[0]!.init.body).toBeUndefined();
+    expect(Object.keys(calls[0]!.init.headers as Record<string, string>).map((h) => h.toLowerCase())).not.toContain("x-torres-request");
+  });
+
+  it("nome preenchido e nulo; ordem do backend preservada; devolve só a lista", async () => {
+    const { api } = setup(() => json(200, { tenants: [B, A] }));
+    expect(await api.listTenants()).toEqual([B, A]);
+  });
+
+  it("lista vazia é resposta válida", async () => {
+    expect(await setup(() => json(200, { tenants: [] })).api.listTenants()).toEqual([]);
+  });
+
+  it("campos extras (do item ou do envelope) são descartados", async () => {
+    const { api } = setup(() => json(200, { tenants: [{ ...A, membershipId: "m-1", accountId: "acc" }], total: 1 }));
+    const [tenant] = await api.listTenants();
+    expect(Object.keys(tenant!).sort()).toEqual(["displayName", "role", "tenantId"]);
+  });
+
+  it("repassa o AbortSignal ao fetch", async () => {
+    const controller = new AbortController();
+    const { api, calls } = setup(() => json(200, { tenants: [] }));
+    await api.listTenants({ signal: controller.signal });
+    expect(calls[0]!.init.signal).toBe(controller.signal);
+  });
+
+  const { displayName: _omit, ...withoutName } = A;
+  it.each([
+    ["displayName ausente", { tenants: [withoutName] }],
+    ["displayName vazio", { tenants: [{ ...A, displayName: "" }] }],
+    ["displayName acima de 200", { tenants: [{ ...A, displayName: "x".repeat(201) }] }],
+    ["displayName número", { tenants: [{ ...A, displayName: 42 }] }],
+    ["papel desconhecido", { tenants: [{ ...A, role: "MANAGER" }] }],
+    ["tenantId inválido", { tenants: [{ ...A, tenantId: "empresa-1" }] }],
+    ["tenantId repetido", { tenants: [A, { ...B, tenantId: A.tenantId }] }],
+    ["tenants não é array", { tenants: { 0: A } }],
+    ["tenants ausente", {}],
+  ])("%s → invalid_response", async (_label, body) => {
+    expect((await rejection(setup(() => json(200, body)).api.listTenants())).kind).toBe("invalid_response");
+  });
+
+  it("displayName com exatamente 200 caracteres é aceito", async () => {
+    const name = "y".repeat(200);
+    expect((await setup(() => json(200, { tenants: [{ ...A, displayName: name }] })).api.listTenants())[0]!.displayName).toBe(name);
+  });
+
+  it("401 sem sessão → unauthorized (não é lista vazia)", async () => {
+    expect(await rejection(setup(() => json(401, envelope("UNAUTHORIZED", "Autenticação necessária."))).api.listTenants())).toMatchObject({
+      kind: "unauthorized",
+      status: 401,
+      code: "UNAUTHORIZED",
+    });
+  });
+
+  it("429 → rate_limited com retryAfterSeconds; 503 → unavailable; rede → network (não significa deslogado)", async () => {
+    const limited = setup(() => json(429, envelope("RATE_LIMITED", "Muitas requisições.", { retryAfterSeconds: 30 }), { "retry-after": "30" }));
+    expect(await rejection(limited.api.listTenants())).toMatchObject({ kind: "rate_limited", retryAfterSeconds: 30 });
+    expect((await rejection(setup(() => json(503, envelope("SERVICE_UNAVAILABLE", "x"))).api.listTenants())).kind).toBe("unavailable");
+    const offline = setup(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await rejection(offline.api.listTenants())).toMatchObject({ kind: "network", status: null });
+  });
+});

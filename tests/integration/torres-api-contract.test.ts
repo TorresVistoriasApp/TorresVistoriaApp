@@ -7,7 +7,7 @@ import type { PrincipalLoader } from "../../server/src/modules/auth/principal/lo
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service";
 import { createFakeSessionDb } from "../server/support/fake-session-db";
 import { createTorresApiClient, type FetchLike } from "@/infra/torres-api/http-client";
-import { createTorresAuthApi } from "@/infra/torres-api/auth-api";
+import { createTorresAuthApi, torresTenantListSchema } from "@/infra/torres-api/auth-api";
 import { TorresApiError } from "@/infra/torres-api/errors";
 
 /**
@@ -196,5 +196,74 @@ describe("contrato do frontend com o backend real", () => {
     apps.push(app);
     const api = createTorresAuthApi(createTorresApiClient({ baseUrl: "", fetch: browserFetch(app).fetch }));
     expect(await rejection(api.login({ email: "a@b.c", password: "x" }))).toMatchObject({ kind: "unavailable", status: 503 });
+  });
+});
+
+describe("contrato da listagem de empresas (P1.4.3.2)", () => {
+  /** Conta com duas empresas (nome preenchido e nulo) e uma empresa de OUTRA conta, com nome. */
+  function seed(fake: ReturnType<typeof createFakeSessionDb>) {
+    const account = fake.addAccount();
+    const named = fake.addTenant("active", "Vistorias São João & Cia.");
+    const unnamed = fake.addTenant("trial");
+    fake.addMembership(account.id, named, "INSPECTOR");
+    fake.addMembership(account.id, unnamed, "SUPER_ADMIN");
+    fake.addMembership(fake.addAccount().id, fake.addTenant("active", "Empresa Alheia"));
+    return { account, named, unnamed };
+  }
+
+  it("login → listTenants → logout: resposta real aceita pelo schema do frontend; isolamento entre contas; 401 depois do logout", async () => {
+    const s = await setup();
+    const { account, named, unnamed } = seed(s.fake);
+    const sessions = createSessionService({ db: s.fake.db, config: loadConfig(ENV).session, environment: "test" });
+    const issued = (await sessions.createSession({ product: "vistoria", accountId: account.id, principalType: "TENANT_MEMBER" }))!;
+    s.setLogin(async () => ({
+      ok: true,
+      issued,
+      identity: { principalType: "TENANT_MEMBER", activeTenantId: null, role: null, tenantSelectionRequired: true },
+      previousRevoked: false,
+      rehash: "not_needed",
+    }));
+
+    await s.api.login({ email: "ana@exemplo.test", password: "senha-correta-123" });
+    const tenants = await s.api.listTenants();
+    // A resposta REAL do backend passou pelo schema do frontend (listTenants faz o parse) e bate com ele de novo.
+    expect(torresTenantListSchema.safeParse({ tenants }).success).toBe(true);
+    expect(tenants).toEqual([
+      { tenantId: named, role: "INSPECTOR", displayName: "Vistorias São João & Cia." },
+      { tenantId: unnamed, role: "SUPER_ADMIN", displayName: null },
+    ]);
+    expect(JSON.stringify(tenants)).not.toContain("Empresa Alheia");
+
+    await s.api.logout();
+    expect(await rejection(s.api.listTenants())).toMatchObject({ kind: "unauthorized", status: 401 });
+  });
+
+  it("sem sessão → unauthorized 401 (não é lista vazia)", async () => {
+    const s = await setup();
+    expect(await rejection(s.api.listTenants())).toMatchObject({ kind: "unauthorized", status: 401, code: "UNAUTHORIZED" });
+  });
+
+  it("production: empresa SUPER_ADMIN sem MFA fica fora da lista real; com MFA no banco, aparece", async () => {
+    const PROD_ORIGIN = "https://vistoria.exemplo.test";
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
+      AUTH_VISTORIA_ORIGINS: PROD_ORIGIN,
+      AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
+      AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
+    });
+    const fake = createFakeSessionDb(Date.now());
+    const sessions = createSessionService({ db: fake.db, config: config.session, environment: "production" });
+    const app = await buildApp({ config, database: null, sessions, principals: null, login: null });
+    apps.push(app);
+    const { account, named, unnamed } = seed(fake);
+    const issued = (await sessions.createSession({ product: "vistoria", accountId: account.id, principalType: "TENANT_MEMBER" }))!;
+    const browser = browserFetch(app, { origin: PROD_ORIGIN });
+    browser.jar.set("__Host-torres_vistoria_sid", issued.token.reveal());
+    const api = createTorresAuthApi(createTorresApiClient({ baseUrl: "", fetch: browser.fetch }));
+
+    expect(await api.listTenants()).toEqual([{ tenantId: named, role: "INSPECTOR", displayName: "Vistorias São João & Cia." }]);
+    fake.sessions.find((row) => row.id === issued.principal.sessionId)!.mfa_verified_at = new Date();
+    expect((await api.listTenants()).map((t) => t.tenantId)).toEqual([named, unnamed]);
   });
 });

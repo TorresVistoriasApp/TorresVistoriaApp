@@ -86,6 +86,7 @@ await auth.logout(); // resolve só com 204 do backend
 | `POST /api/v1/vistoria/auth/login` | `{ email, password }` | 200 com o estado da sessão e o cookie |
 | `POST /api/v1/vistoria/auth/logout` | `{}` | 204 (idempotente) |
 | `GET /api/v1/vistoria/session` | — | 200 `{ authenticated: false }` ou o estado da sessão |
+| `GET /api/v1/vistoria/session/tenants` (P1.4.3.2) | — | 200 `{ tenants: [...] }` |
 
 Campos do estado da sessão:
 - `authenticated`;
@@ -99,6 +100,46 @@ Campos do estado da sessão:
 
 Não há refresh no frontend: o backend renova a sessão por inatividade a cada
 requisição.
+
+### Empresas da sessão (`listTenants`, P1.4.3.2)
+
+```ts
+const tenants = await auth.listTenants(); // TorresSelectableTenant[]
+```
+
+Resposta do backend:
+
+```json
+{ "tenants": [{ "tenantId": "<uuid>", "role": "INSPECTOR | SUPER_ADMIN", "displayName": "<texto> | null" }] }
+```
+
+- **Requisição:** `GET /api/v1/vistoria/session/tenants`, sem corpo, sem
+  query e sem nenhum identificador de empresa. O cliente envia só o cookie da
+  sessão.
+- **Quem decide a lista:** **só a sessão autenticada**, no backend. Entram os
+  vínculos ativos da conta da sessão, em empresas `trial`/`active`. Em
+  produção, empresas `SUPER_ADMIN` sem MFA verificado ficam fora da lista.
+  Empresas de outras contas nunca aparecem.
+- **Ordem:** a do backend, preservada.
+- **`displayName`:**
+  - campo **obrigatório**, de `string` (1 a 200 caracteres) ou `null`;
+  - `null` significa que a empresa ainda não tem nome;
+  - o serviço não inventa texto alternativo, isso é decisão da interface;
+  - exibir sempre como texto, nunca como HTML.
+- **Lista vazia** (`[]`) é resposta válida. Acontece, por exemplo, com
+  `PLATFORM_ADMIN` ou com conta sem empresa utilizável.
+- **401 → `unauthorized`:** sem sessão válida, inclusive depois do logout.
+  Diferente de `getSession`, que responde `{ authenticated: false }`.
+  `network` não significa deslogado.
+- **Validação da resposta** (`torresTenantListSchema`): é `invalid_response`
+  se `displayName` faltar ou estiver fora do formato, se o papel for
+  desconhecido, se `tenantId` não for UUID ou aparecer repetido, ou se
+  `tenants` não for array. Campos extras são descartados.
+- **Sem cache e sem persistência:** nada vai para `localStorage` ou
+  `sessionStorage`. Quem guardar a lista (por exemplo, numa consulta do React
+  Query) precisa descartá-la no logout e na troca de empresa.
+- **Troca de empresa** (`PUT /session/active-tenant`): ainda não existe no
+  cliente.
 
 A compatibilidade com o backend real é verificada em
 `tests/integration/torres-api-contract.test.ts`. Esse teste usa o cliente

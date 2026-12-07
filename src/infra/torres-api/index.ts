@@ -17,12 +17,16 @@ export { isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/inf
 export {
   createTorresAuthApi,
   torresSessionSchema,
+  torresTenantListSchema,
   VISTORIA_LOGIN_PATH,
   VISTORIA_LOGOUT_PATH,
   VISTORIA_SESSION_PATH,
+  VISTORIA_SESSION_TENANTS_PATH,
   type TorresAuthApi,
   type TorresAuthenticatedSession,
   type TorresLoginInput,
+  type TorresSelectableTenant,
   type TorresSession,
+  type TorresTenantList,
   type TorresTenantRole,
 } from "@/infra/torres-api/auth-api";
