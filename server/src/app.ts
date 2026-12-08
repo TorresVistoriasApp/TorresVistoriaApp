@@ -27,6 +27,8 @@ import { activeTenantRoutes } from "./modules/auth/session/active-tenant.routes.
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
 import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
+import { createInspectionService } from "./modules/vistoria/inspections/inspection-service.ts";
+import { inspectionRoutes } from "./modules/vistoria/inspections/inspections.routes.ts";
 
 export interface BuildAppOptions {
   config: ApiConfig;
@@ -156,6 +158,9 @@ export async function buildApp({
 
   // Catálogo de tipos de vistoria (P1.4.4.2): primeira rota de negócio, sempre no escopo da empresa da sessão.
   void app.register(inspectionTypeRoutes, { service: app.db ? createInspectionTypeService({ db: app.db }) : null });
+
+  // Vistorias (P1.4.4.3): rascunho, consulta e listagem no escopo da sessão (empresa + responsável).
+  void app.register(inspectionRoutes, { service: app.db ? createInspectionService({ db: app.db }) : null });
 
   void app.register(healthRoutes, {
     serviceName: SERVICE_NAME,

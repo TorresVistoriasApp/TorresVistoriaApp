@@ -57,9 +57,17 @@ Regras para repositórios de empresa (verificadas por
 - toda função exportada recebe `tx: TenantTransaction` e chama
   `assertTenantTransaction(tx)`;
 - nada de `Database`, `db.query` ou `tenantId: string` como argumento;
-- **toda** consulta a tabela `vistoria.*` filtra `tenant_id = $1` com
-  `tx.scope.tenantId`. A RLS é a segunda barreira, não a única;
-- SQL fixo e parametrizado. Opções de ordenação escolhem entre textos prontos.
+- **todo** `SELECT`/`UPDATE`/`DELETE` em tabela `vistoria.*` filtra
+  `WHERE tenant_id = $1`. A RLS é a segunda barreira, não a única;
+- **todo** `INSERT` em tabela `vistoria.*` tem `tenant_id` como **primeira
+  coluna** e `$1` como primeiro valor; nada de `INSERT … SELECT`;
+  `ON CONFLICT` só pela empresa (P1.4.4.3);
+- em **toda** chamada `tx.query`, o SQL é uma constante (nunca inline) e o
+  primeiro parâmetro é a empresa do escopo (`tx.scope.tenantId`);
+- o filtro de empresa é escrito por extenso em cada instrução. Só listas de
+  colunas podem ser interpoladas;
+- SQL fixo e parametrizado. Opções de ordenação escolhem entre textos prontos,
+  e filtros opcionais usam `($n IS NULL OR …)`.
 
 Serviços falam com o banco só por `withTenantTransaction`. Rotas de negócio
 declaram `requirePrincipal` e obtêm a empresa só por `tenantScopeOf(request)`.
@@ -202,3 +210,124 @@ A implementação fica para a etapa de fotos e laudos.
   migração de dados.
 - A paginação é por `offset`, o que basta para catálogos pequenos. Listas
   grandes (vistorias) devem avaliar paginação por chave.
+
+## Vistorias: fundação (P1.4.4.3)
+
+Migration: `server/migrations/20261208200000000_create-vistoria-inspections.sql`.
+Código em `server/src/modules/vistoria/inspections/`: `inspection-input.ts`
+(Zod), `inspection-repository.ts`, `inspection-service.ts` e
+`inspections.routes.ts`.
+
+### Modelo
+
+| Tabela | Papel |
+|---|---|
+| `vistoria.inspection_counters` | último número por empresa (`tenant_id` PK) |
+| `vistoria.inspections` | vistorias; nascem `DRAFT` |
+| `vistoria.inspection_events` | trilha de auditoria (somente acréscimo) |
+
+- **`inspections`:**
+  - identificação: `id`, `tenant_id`, `number` (único por empresa), `status`
+    (`DRAFT`/`COMPLETED`/`ARCHIVED`);
+  - arquivamento: `status_before_archive`, `archived_at`;
+  - pessoas e tipo: `inspection_type_id`, `responsible_account_id`,
+    `created_by_account_id`;
+  - agenda: `inspection_date`, `inspection_time`, `location`;
+  - cliente: `client_name`, `client_document`, `client_phone`, `client_email`;
+  - veículo: `plate`, `chassis`, `renavam`, `brand`, `model`, `version`,
+    `color`, `fuel`, `manufacture_year`, `model_year`, `mileage`, `situation`;
+  - controle: `row_version`, `created_at`, `updated_at`, `deleted_at`,
+    `deleted_by_account_id`.
+- **FKs compostas** (amarram a empresa; verificações de FK não dependem da RLS):
+  - `(tenant_id, inspection_type_id) → vistoria.inspection_types (tenant_id, id)`.
+    A migration acrescenta `UNIQUE (tenant_id, id)` ao catálogo. Tipo nulo no
+    rascunho não é verificado (`MATCH SIMPLE`);
+  - responsável, criador e quem excluiu: `(<conta>, tenant_id) → iam.memberships (account_id, tenant_id)`;
+  - eventos: `(tenant_id, inspection_id) → vistoria.inspections (tenant_id, id)`;
+    ator `account_id → iam.accounts ON DELETE SET NULL`.
+- **CHECKs:**
+  - status;
+  - arquivamento coerente (arquivada ⇔ data ⇔ status anterior);
+  - exclusão lógica nunca de concluída;
+  - completude obrigatória **só** em `COMPLETED`;
+  - situação, data (1990 a 2100), anos (1900 a 2100), quilometragem
+    (0 a 9.999.999);
+  - placa `^[A-Z0-9]{1,10}$`, chassi `^[A-Z0-9]{1,17}$`, RENAVAM só dígitos
+    (1 a 11);
+  - e-mail e textos sem espaços nas pontas e sem controle
+    (`vistoria.is_clean_text`).
+- **Gatilhos:**
+  - na inserção, só `DRAFT`, sem arquivamento nem exclusão e com
+    `row_version = 1`;
+  - na atualização, `id`, `tenant_id`, `number`, criador e `created_at` são
+    imutáveis e **nenhuma transição para `COMPLETED`** (só a futura emissão do
+    laudo a habilitará); `row_version` e `updated_at` pelo banco.
+- **Numeração:**
+  - `INSERT … ON CONFLICT (tenant_id) DO UPDATE SET last_number = last_number + 1 RETURNING`,
+    na **mesma transação** da vistoria e do evento;
+  - a linha do contador fica bloqueada até o fim da transação: criações
+    simultâneas da mesma empresa são serializadas;
+  - em falha, o `ROLLBACK` devolve o número (sem buracos);
+  - sem `MAX + 1`.
+- **RLS `ENABLE` + `FORCE`** nas três tabelas, por `vistoria.current_tenant_id()`.
+  Os eventos têm só políticas de `SELECT` e `INSERT`: `UPDATE` e `DELETE` não
+  alteram nada.
+- **Eventos:** só o tipo `created` nesta etapa. `changed_fields` guarda **nomes**
+  de colunas (verificados contra uma lista fechada), nunca valores.
+- **Rascunho sem placeholders:** campo não informado (ou vazio) é `NULL`.
+
+### Escopo e identidade
+
+- **Empresa, responsável e criador vêm de `tx.scope`.** A criação usa
+  `responsible = created_by = tx.scope.accountId`.
+- **Escopo do responsável:** decidido no repositório (`responsibleScopeOf`),
+  com falha fechada. Só `SUPER_ADMIN` vê a empresa toda; `INSPECTOR` (ou
+  qualquer outro papel) vê apenas as vistorias em que é o responsável.
+- **Fora do escopo → 404:** outra empresa, outro responsável e vistoria
+  excluída têm a mesma resposta, que nada revela.
+- **Sem reatribuição nesta etapa.**
+
+### API
+
+Todas com `requirePrincipal` de `TENANT_MEMBER` (`SUPER_ADMIN`, `INSPECTOR`).
+`PLATFORM_ADMIN` → 403. Nomes fora da lista na entrada → 400 (`propertyNames`):
+`tenantId`, `responsibleAccountId`, `createdByAccountId`, `status` e `number`
+nunca são aceitos.
+
+| Rota | Entrada | Resposta |
+|---|---|---|
+| `POST /api/v1/vistoria/inspections` | campos do rascunho (camelCase, todos opcionais): `inspectionTypeId`, `inspectionDate` (AAAA-MM-DD), `inspectionTime` (HH:MM), `location`, `clientName`, `clientDocument`, `clientPhone`, `clientEmail`, `plate`, `chassis`, `renavam`, `brand`, `model`, `version`, `color`, `fuel`, `manufactureYear`, `modelYear`, `mileage`, `situation` | **201** com a vistoria; **422** `INSPECTION_TYPE_UNAVAILABLE` (tipo inexistente, inativo ou de outra empresa) |
+| `GET /api/v1/vistoria/inspections/:id` | `id` (uuid) | **200** com a vistoria; **404** `INSPECTION_NOT_FOUND` |
+| `GET /api/v1/vistoria/inspections` | `limit` (1 a 100, padrão 25), `offset` (0 a 10.000), `sort` (`createdAt`, `number`, `inspectionDate`, sempre decrescente), `status`, `plate` + `plateMatch` (`prefix` padrão ou `exact`), `clientName` (trecho, `ILIKE` com `%`, `_` e `\` escapados), `inspectionTypeId` | **200** `{ items, page: { limit, offset, total } }` (resumo) |
+
+**Normalização (Zod):**
+- textos aparados (vazio → `NULL`);
+- placa, chassi e RENAVAM sem espaço, ponto, hífen ou barra, e em maiúsculas
+  (sem exigir Mercosul nem VIN de 17);
+- e-mail em minúsculas;
+- datas reais.
+
+Mensagens de erro citam o campo e a regra, nunca o valor.
+
+### Testes
+
+| Arquivo | O que cobre |
+|---|---|
+| `tests/server/inspections.test.ts` | Zod (normalização, limites, nomes recusados, sem eco do valor), escape de `LIKE`, SQL aceito pela guarda, rotas com banco falso (ordem na transação, parâmetros do escopo, 400/401/403/404/422/500/503, contrato de saída, política das rotas) |
+| `tests/server/business-data-architecture.test.ts` | regras de SQL por tipo de instrução, `$1` = empresa do escopo em todo `tx.query`, e o texto da migration (FKs compostas, CHECKs, RLS, políticas dos eventos, Down) |
+| `tests/server/inspections.integration.test.ts` | PostgreSQL real em banco temporário `torres_insptest_*`: criação e eventos, `NULL` sem placeholder, numeração por empresa, concorrência (12 criações simultâneas), rollback com falha no evento, escopo `INSPECTOR`/`SUPER_ADMIN`, isolamento entre empresas, filtros reais, tipo de outra empresa ou inativo, FKs compostas, gatilhos, RLS e eventos somente acréscimo |
+
+### Limitações e pendências
+
+- A RLS cobre a empresa; o escopo do responsável fica na aplicação, coberto por
+  testes. Levá-lo para o banco exigiria um contexto adicional, que a guarda de
+  SQL não permite hoje.
+- A FK para `iam.memberships` não confere o `status` do vínculo: um
+  responsável revogado continua referenciado (ele mesmo perde o acesso). A
+  reatribuição, quando existir, deve exigir vínculo `active`.
+- Edição, arquivamento, desarquivamento e exclusão lógica: P1.4.4.4. Novos
+  tipos de evento ampliam o `CHECK` de `inspection_events` nessa etapa.
+- Conclusão (`COMPLETED`) só com a emissão oficial do laudo.
+- Busca por nome do cliente com `ILIKE '%…%'`: sem índice de trigramas
+  (`pg_trgm` exige criar uma extensão). Aceitável no volume atual.
+- A migration não foi aplicada no `torres_dev`: `npm run api:migrate`.
