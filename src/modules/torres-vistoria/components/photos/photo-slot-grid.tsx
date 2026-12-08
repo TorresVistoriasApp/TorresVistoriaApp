@@ -45,6 +45,21 @@ import { getVisibleSectionCategories } from "@/modules/torres-vistoria/domain/ph
 import type { PhotoCaptureMetadata, PhotoGuideCardStatus, PhotoSectionDefinition } from "@/modules/torres-vistoria/domain/photos/types";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
 import { isPhotoCategoryComplete } from "@/modules/torres-vistoria/domain/photos/photo-progress";
+import {
+  cancelLegacyPhotoRemoval,
+  confirmLegacyPhotoRemoval,
+  LEGACY_CAPTURE_SECTION_KEY,
+  LEGACY_CAPTURE_SECTION_TITLE,
+  openLegacyPhotoPreview,
+  requestLegacyPhotoRemoval,
+  selectLegacyCapturePhotos,
+  type LegacyPhotoPreviewState,
+} from "@/modules/torres-vistoria/domain/photos/legacy-capture-photos";
+import {
+  LEGACY_RECORDS_GUIDANCE,
+  PhotoLegacyGallery,
+  PhotoLegacyPreview,
+} from "@/modules/torres-vistoria/components/photos/photo-legacy-records";
 
 interface PhotoSlotGridProps {
   photos: InspectionPhoto[];
@@ -120,6 +135,10 @@ export function PhotoSlotGrid({
 }: PhotoSlotGridProps) {
   const [preview, setPreview] = useState<PhotoPreviewState | null>(null);
   const [photoAction, setPhotoAction] = useState<PhotoActionState | null>(null);
+  const [legacyPreview, setLegacyPreview] = useState<LegacyPhotoPreviewState<InspectionPhoto>>(null);
+  const [legacyOpen, setLegacyOpen] = useState(false);
+
+  const legacyPhotos = useMemo(() => selectLegacyCapturePhotos(photos), [photos]);
 
   const {
     captureContext,
@@ -397,6 +416,40 @@ export function PhotoSlotGrid({
           </PhotoSectionCard>
         );
       })}
+
+      {legacyPhotos.length > 0 && (
+        <PhotoSectionCard
+          id={getSectionContainerId(LEGACY_CAPTURE_SECTION_KEY)}
+          index={Math.max(0, ...visibleSections.map((section) => section.sortOrder)) + 1}
+          title={LEGACY_CAPTURE_SECTION_TITLE}
+          guidance={LEGACY_RECORDS_GUIDANCE}
+          photoCount={legacyPhotos.length}
+          open={legacyOpen}
+          onOpenChange={setLegacyOpen}
+        >
+          {legacyOpen ? (
+            <PhotoLegacyGallery
+              items={legacyPhotos}
+              onView={(item) => setLegacyPreview(openLegacyPhotoPreview(item))}
+            />
+          ) : null}
+        </PhotoSectionCard>
+      )}
+
+      {legacyPreview && (
+        <PhotoLegacyPreview
+          item={legacyPreview.item}
+          confirmingRemoval={legacyPreview.confirmingRemoval}
+          canRemove={Boolean(onDelete)}
+          onClose={() => setLegacyPreview(null)}
+          onRequestRemoval={() => setLegacyPreview(requestLegacyPhotoRemoval(legacyPreview))}
+          onCancelRemoval={() => setLegacyPreview(cancelLegacyPhotoRemoval(legacyPreview))}
+          onConfirmRemoval={() => {
+            if (!onDelete) return;
+            setLegacyPreview(confirmLegacyPhotoRemoval(legacyPreview, onDelete));
+          }}
+        />
+      )}
 
       <PhotoActionSheet
         open={Boolean(photoAction && !photoAction.isPaintTest && !photoAction.isDamage)}

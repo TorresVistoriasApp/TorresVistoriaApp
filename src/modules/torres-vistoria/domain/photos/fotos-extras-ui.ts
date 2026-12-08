@@ -16,24 +16,24 @@ export type FotosExtrasUiGroup = {
 export const FOTOS_EXTRAS_UI_GROUPS: FotosExtrasUiGroup[] = [
   {
     key: "ACESSORIOS",
-    title: "Acessórios",
+    title: "Rodas e estepe",
     categoryKeys: [
-      "EXTRA_CHAVE_PRINCIPAL",
-      "EXTRA_CHAVE_RESERVA",
+      "ROD_DIANT_ESQ",
+      "ROD_DIANT_DIR",
+      "ROD_TRASEIRA_ESQ",
+      "ROD_TRASEIRA_DIR",
       "EXTRA_ESTEPE",
-      "EXTRA_RODAS",
-      "EXTRA_PNEUS_ESTADO",
     ],
   },
   {
     key: "DOCUMENTACAO",
     title: "Documentação",
-    categoryKeys: ["EXTRA_MANUAL_PROPRIETARIO"],
+    categoryKeys: ["EXTRA_DOCUMENTACAO_CHAVES"],
   },
   {
     key: "EQUIPAMENTOS",
     title: "Equipamentos",
-    categoryKeys: ["EXTRA_CHAVE_RODA", "EXTRA_MACACO", "EXTRA_TRIANGULO", "COMPLEMENTAR"],
+    categoryKeys: ["EXTRA_EQUIPAMENTOS", "COMPLEMENTAR"],
   },
   {
     key: "BLINDAGEM",

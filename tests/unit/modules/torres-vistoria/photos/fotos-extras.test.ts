@@ -12,8 +12,8 @@ describe("fotos-extras", () => {
     (section) => section.key === "FOTOS_EXTRAS",
   )!;
 
-  it("expõe 9 itens nomeados + complementar", () => {
-    expect(FOTOS_EXTRAS_ITEM_KEYS).toHaveLength(9);
+  it("expõe 7 itens nomeados (4 rodas, estepe, documentação, equipamentos) + complementar", () => {
+    expect(FOTOS_EXTRAS_ITEM_KEYS).toHaveLength(7);
     expect(FOTOS_EXTRAS_COMPLEMENTAR_KEY).toBe("COMPLEMENTAR");
   });
 
