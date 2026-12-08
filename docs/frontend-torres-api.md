@@ -595,3 +595,29 @@ destino que a matriz da P1.4.3.4c.4 permite. A lógica fica em
 - **Limitação:** sem jsdom ou Testing Library, nenhum clique, digitação ou envio
   real de formulário é executado. `onSubmit`/`onClick` e o carregamento da
   lista no navegador ficam cobertos por leitura de código e typecheck.
+
+## Catálogo de tipos de vistoria (P1.4.4.2)
+
+Primeiro dado de negócio no modo Torres. Backend, isolamento por empresa e
+RLS estão em `docs/backend-business-data.md`.
+
+- **Cliente:** `createTorresVistoriaApi().listInspectionTypes({ limit, offset, sort, signal })`
+  (`src/infra/torres-api/vistoria-api.ts`).
+  - `GET /api/v1/vistoria/inspection-types`, com paginação na query;
+  - resposta validada por Zod (`price` em texto com 2 casas, ids únicos,
+    página não maior que o limite);
+  - opções fora dos limites → `RangeError`, sem requisição;
+  - nenhuma empresa é enviada: ela vem da sessão.
+- **Opção `query` do cliente HTTP:** nomes simples, valores texto ou número
+  finito, `undefined` omitido. Nome que identifique empresa (`tenantId`,
+  `tenant_id`...) → `TypeError`. O caminho continua sem `?`.
+- **Tela:** `TorresInspectionTypesCatalog`, na área da empresa.
+  - mostra carregamento, catálogo vazio, erro com "Tentar novamente" (sessão
+    inválida chama `revalidate()`) e paginação de 20 em 20;
+  - a lista fica no React Query do modo Torres
+    (`["torres", "vistoria", "inspection-types", { limit, offset }]`); as
+    fronteiras de sessão e empresa limpam esse cache, e a área remonta por
+    empresa.
+  - Não há cadastro nem edição nesta etapa.
+- **Testes:** `tests/unit/infra/torres-api-vistoria.test.ts` e
+  `tests/unit/app/torres/torres-inspection-types.test.ts`.

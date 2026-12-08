@@ -14,6 +14,7 @@ import {
   torresRoleLabel,
   type LoginFieldErrors,
 } from "@/app/torres/torres-forms";
+import { TorresInspectionTypesCatalog } from "@/app/torres/torres-inspection-types";
 import type { TorresAuthErrorKind, TorresSessionView } from "@/core/auth/torres";
 
 /**
@@ -250,6 +251,7 @@ export function TorresTenantHomeScreen({ session, stale }: { session: Readonly<T
       <p>
         Seu papel nesta empresa: <strong>{torresRoleLabel(session.role)}</strong>
       </p>
+      <TorresInspectionTypesCatalog />
       {switching ? (
         <>
           <h3 style={{ fontSize: 18 }}>Trocar de empresa</h3>

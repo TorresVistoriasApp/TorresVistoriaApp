@@ -25,6 +25,8 @@ import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/prin
 import { registerRouteAuthValidation } from "./modules/auth/route-auth-policy.ts";
 import { activeTenantRoutes } from "./modules/auth/session/active-tenant.routes.ts";
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
+import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
+import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
 
 export interface BuildAppOptions {
   config: ApiConfig;
@@ -151,6 +153,9 @@ export async function buildApp({
 
   // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
   void app.register(activeTenantRoutes, { sessions: sessionService, sessionConfig: config.session });
+
+  // Catálogo de tipos de vistoria (P1.4.4.2): primeira rota de negócio, sempre no escopo da empresa da sessão.
+  void app.register(inspectionTypeRoutes, { service: app.db ? createInspectionTypeService({ db: app.db }) : null });
 
   void app.register(healthRoutes, {
     serviceName: SERVICE_NAME,

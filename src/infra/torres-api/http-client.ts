@@ -39,6 +39,12 @@ export interface TorresApiRequestOptions<T> {
   /** Validação da resposta 2xx com corpo. Obrigatória quando a resposta tem corpo. */
   parse?: ResponseParser<T>;
   signal?: AbortSignal;
+  /**
+   * Parâmetros de consulta (P1.4.4.2), codificados por `URLSearchParams`.
+   * Nomes simples (`limit`, `sort`...); `undefined` é omitido. Nunca empresa:
+   * um nome que identifique tenant é recusado (a empresa vem só da sessão).
+   */
+  query?: Readonly<Record<string, string | number | undefined>>;
 }
 
 export interface TorresApiClient {
@@ -61,6 +67,22 @@ function assertApiPath(path: string): void {
   if (!/^\/[A-Za-z0-9._~\-/]*$/.test(path) || path.includes("//") || path.split("/").includes("..")) {
     throw new TypeError("Caminho da API inválido: use um caminho relativo a /api/v1, sem query.");
   }
+}
+
+/** Query string a partir de `query`; nomes simples, valores texto ou número finito, nada de tenant. */
+function queryString(query: TorresApiRequestOptions<unknown>["query"]): string {
+  if (!query) return "";
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name)) throw new TypeError("Parâmetro de consulta inválido.");
+    // Mesmo critério do backend (tenantId, tenant_id, activeTenantId...): a empresa nunca é entrada do cliente.
+    if (name.toLowerCase().replace(/[^a-z0-9]/g, "").endsWith("tenantid")) throw new TypeError("A empresa nunca é parâmetro de consulta.");
+    if (value === undefined) continue;
+    if (typeof value === "number" && !Number.isFinite(value)) throw new TypeError("Parâmetro de consulta inválido.");
+    params.append(name, String(value));
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
 }
 
 interface ErrorEnvelope {
@@ -114,7 +136,7 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
   };
 
   async function request<T>(method: TorresApiMethod, path: string, requestOptions: TorresApiRequestOptions<T> = {}): Promise<T> {
-    const target = url(path);
+    const target = `${url(path)}${queryString(requestOptions.query)}`;
     const isWrite = !SAFE_METHODS.has(method);
     if (!isWrite && requestOptions.body !== undefined) throw new TypeError("GET não tem corpo.");
 

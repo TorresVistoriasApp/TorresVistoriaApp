@@ -1,6 +1,7 @@
 /**
- * API própria Torres (P1.4.2): cliente HTTP central e serviço de autenticação.
- * Ainda não usado pelas telas (o login atual continua no Supabase até a P1.4.3).
+ * API própria Torres (P1.4.2): cliente HTTP central, autenticação e dados de
+ * negócio do Vistoria (P1.4.4.2). Usado só pelas telas do modo Torres (servidor
+ * de desenvolvimento); o fluxo Supabase não usa este cliente.
  */
 export {
   createTorresApiClient,
@@ -32,3 +33,16 @@ export {
   type TorresTenantList,
   type TorresTenantRole,
 } from "@/infra/torres-api/auth-api";
+export {
+  createTorresVistoriaApi,
+  INSPECTION_TYPE_MAX_LIMIT,
+  INSPECTION_TYPE_MAX_OFFSET,
+  INSPECTION_TYPE_SORTS,
+  torresInspectionTypePageSchema,
+  VISTORIA_INSPECTION_TYPES_PATH,
+  type ListInspectionTypesOptions,
+  type TorresInspectionType,
+  type TorresInspectionTypePage,
+  type TorresInspectionTypeSort,
+  type TorresVistoriaApi,
+} from "@/infra/torres-api/vistoria-api";

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig, type DatabaseConfig } from "../../server/src/config/env.ts";
-import { runMigrations } from "../../server/src/infra/database/migrations.ts";
+import { listMigrationFiles, runMigrations } from "../../server/src/infra/database/migrations.ts";
 import { loadPrincipal, principalPolicyFor } from "../../server/src/modules/auth/principal/load-principal.ts";
 import { listSelectableTenants } from "../../server/src/modules/auth/session/active-tenant-repository.ts";
 import type { SessionDb } from "../../server/src/modules/auth/session/session-repository.ts";
@@ -273,7 +273,18 @@ describe.skipIf(resolution.status === "absent")("tenancy.tenants.display_name no
   it("Up de novo (reaplicável) e compatível com o conjunto completo de migrations", async () => {
     await migrate(withNew, "up");
     expect(await column()).toHaveLength(1);
+    // P1.4.4.2: esta migration deixou de ser a última; a ordem relativa é o que importa.
+    // O diretório completo aplica EXATAMENTE as posteriores a ela, em ordem, e não a reaplica.
+    const files = await listMigrationFiles();
+    const own = files.findIndex((file) => file.endsWith(`_${NAME}`));
+    expect(own).toBeGreaterThanOrEqual(0);
+    const later = files.slice(own + 1);
     const all = await runMigrations({ config, direction: "up", logger });
-    expect(all.migrations).toEqual([]);
+    expect(all.migrations).toEqual(later);
+    expect(all.migrations.some((file) => file.endsWith(`_${NAME}`))).toBe(false);
+    const applied = await history();
+    expect(applied.filter((file) => file.endsWith(`_${NAME}`))).toHaveLength(1);
+    expect(applied).toEqual(files);
+    expect(await column()).toHaveLength(1);
   });
 });

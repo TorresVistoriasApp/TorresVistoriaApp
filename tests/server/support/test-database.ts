@@ -123,7 +123,7 @@ export function testDatabaseUrl(target: LocalTestTarget, database = target.datab
 // Bancos temporários (mesmos nomes e validações de antes: torres_<prefixo>test_<12 hex>)
 // ---------------------------------------------------------------------------
 
-export const TEMP_DATABASE_PREFIXES = ["mig", "pw", "sess", "fam", "ten", "tx", "prin", "act", "login", "tdn", "mfa", "stn"] as const;
+export const TEMP_DATABASE_PREFIXES = ["mig", "pw", "sess", "fam", "ten", "tx", "prin", "act", "login", "tdn", "mfa", "stn", "ityp"] as const;
 export type TempDatabasePrefix = (typeof TEMP_DATABASE_PREFIXES)[number];
 
 export function temporaryDatabaseName(prefix: TempDatabasePrefix): string {
