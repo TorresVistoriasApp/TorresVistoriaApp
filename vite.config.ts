@@ -4,7 +4,7 @@
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { AUTH_PROVIDER_ENV, resolveAuthProvider } from "./src/config/auth-mode";
 
@@ -18,6 +18,62 @@ const HEAVY_CHUNK_IGNORE = [
 ];
 
 const stagingDev = process.env.TORRES_STAGING_DEV === "1";
+
+/** Entrada padrão (Supabase), referenciada por index.html. */
+const SUPABASE_ENTRY = "/src/main.tsx";
+/** Entrada isolada do modo Torres (P1.4.3.4c.2). */
+const TORRES_ENTRY = "/src/main-torres.tsx";
+const SCRIPT_OPEN_TAG = /<script\b[^>]*>/gi;
+const ENTRY_SRC_ATTRIBUTE = /(\ssrc\s*=\s*)"\/src\/main\.tsx"/;
+const MODULE_TYPE_ATTRIBUTE = /\stype\s*=\s*"module"/;
+
+/**
+ * Troca SOMENTE a tag `<script type="module" src="/src/main.tsx">` pela entrada
+ * Torres. Qualquer outro script fica intacto. Se a tag não existir exatamente uma
+ * vez, falha: nunca cai silenciosamente na entrada Supabase no modo Torres.
+ */
+function replaceEntryWithTorres(html: string): string {
+  let found = 0;
+  const result = html.replace(SCRIPT_OPEN_TAG, (tag) => {
+    if (!MODULE_TYPE_ATTRIBUTE.test(tag) || !ENTRY_SRC_ATTRIBUTE.test(tag)) return tag;
+    found += 1;
+    return tag.replace(ENTRY_SRC_ATTRIBUTE, `$1"${TORRES_ENTRY}"`);
+  });
+  if (found !== 1) {
+    throw new Error(
+      `Modo Torres: esperado exatamente um <script type="module" src="${SUPABASE_ENTRY}"> no index.html; encontrados ${found}.`,
+    );
+  }
+  return result;
+}
+
+/**
+ * P1.4.3.4c.2 (regra B1): no servidor de desenvolvimento com
+ * `VITE_AUTH_PROVIDER=torres`, o HTML carrega `src/main-torres.tsx` em vez de
+ * `src/main.tsx`. A troca acontece no HTML, ANTES de o navegador pedir qualquer
+ * módulo: nenhum módulo da entrada Supabase é carregado no modo Torres.
+ *
+ * - Só em `serve` de desenvolvimento (`apply`): fora de `build` (qualquer mode) e
+ *   de `preview`. A proteção de build abaixo continua intacta.
+ * - Valor efetivo: `config.env` resolvido pelo Vite (arquivos do `envDir` + variáveis
+ *   do processo, que têm precedência), o mesmo que o cliente recebe em `import.meta.env`.
+ * - Regra de `resolveAuthProvider`: só o valor exato "torres" seleciona a entrada Torres.
+ * - `order: "pre"`: roda antes do processamento interno de HTML do Vite.
+ */
+function torresAuthEntryPlugin(): Plugin {
+  let torres = false;
+  return {
+    name: "torres:auth-entry",
+    apply: (_config, env) => env.command === "serve" && !env.isPreview,
+    configResolved(config) {
+      torres = resolveAuthProvider(config.env[AUTH_PROVIDER_ENV], { prod: false }) === "torres";
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler: (html) => (torres ? replaceEntryWithTorres(html) : html),
+    },
+  };
+}
 
 /** Configuração comum a todos os comandos (dev, build, preview). */
 const sharedConfig = defineConfig({
@@ -40,6 +96,7 @@ const sharedConfig = defineConfig({
     strictPort: true,
   },
   plugins: [
+    torresAuthEntryPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
