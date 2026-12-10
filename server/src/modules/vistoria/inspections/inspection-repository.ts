@@ -10,7 +10,7 @@ import {
 } from "./inspection-input.ts";
 
 /**
- * Repositório das vistorias (P1.4.4.3). Padrão de repositório de empresa:
+ * Repositório das vistorias (P1.4.4.3; edição e ciclo de vida na P1.4.4.4). Padrão de repositório de empresa:
  * - recebe `TenantTransaction` (contexto `app.tenant_id` já definido para a RLS);
  * - INSERT: `tenant_id` é a PRIMEIRA coluna, ligado a `$1` = `tx.scope.tenantId`;
  * - SELECT/UPDATE: filtro explícito `tenant_id = $1`;
@@ -60,13 +60,14 @@ export const GET_INSPECTION_SQL = `SELECT ${DETAIL_COLUMNS} FROM vistoria.inspec
 
 // Filtros escritos POR EXTENSO em cada instrução: o filtro de empresa nunca vem de um trecho interpolado
 // (só a lista de colunas é interpolada). $1 empresa · $2 responsável (NULL só para SUPER_ADMIN) ·
-// $3 status · $4 placa exata · $5 prefixo de placa (escapado) · $6 trecho do nome do cliente (escapado) ·
-// $7 tipo · $8 limite · $9 deslocamento.
+// $3 status (NULL = todas MENOS as arquivadas; ARCHIVED só com o filtro explícito) · $4 placa exata ·
+// $5 prefixo de placa (escapado) · $6 trecho do nome do cliente (escapado) · $7 tipo · $8 limite · $9 deslocamento.
+// A contagem (COUNT_INSPECTIONS_SQL) repete exatamente os mesmos filtros.
 const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
   createdAt: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
-    AND ($3::text IS NULL OR status = $3)
+    AND (($3::text IS NULL AND status <> 'ARCHIVED') OR status = $3)
     AND ($4::text IS NULL OR plate = $4)
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
@@ -75,7 +76,7 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
   number: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
-    AND ($3::text IS NULL OR status = $3)
+    AND (($3::text IS NULL AND status <> 'ARCHIVED') OR status = $3)
     AND ($4::text IS NULL OR plate = $4)
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
@@ -84,7 +85,7 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
   inspectionDate: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
-    AND ($3::text IS NULL OR status = $3)
+    AND (($3::text IS NULL AND status <> 'ARCHIVED') OR status = $3)
     AND ($4::text IS NULL OR plate = $4)
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
@@ -92,10 +93,53 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
   ORDER BY inspection_date DESC NULLS LAST, created_at DESC, id DESC LIMIT $8 OFFSET $9`,
 });
 
+// ---------------------------------------------------------------------------
+// Edição e ciclo de vida (P1.4.4.4, etapa 2). Toda escrita repete as condições já verificadas sob o
+// bloqueio (versão, estado, não excluída, responsável): defesa em profundidade além do gatilho do banco.
+// ---------------------------------------------------------------------------
+
+/** Leitura COM BLOQUEIO da linha (mesmo escopo do GET): concorrentes esperam o fim da transação. */
+export const LOCK_INSPECTION_SQL = `SELECT ${DETAIL_COLUMNS}, status_before_archive FROM vistoria.inspections
+  WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND ($3::uuid IS NULL OR responsible_account_id = $3)
+  FOR UPDATE`;
+
+/** Conteúdo (os 20 campos, valores já mesclados) só em DRAFT e na versão esperada. $1 empresa · $2 id · $3 versão · $4 responsável. */
+export const UPDATE_INSPECTION_CONTENT_SQL = `UPDATE vistoria.inspections SET
+  inspection_type_id = $5, inspection_date = $6::date, inspection_time = $7::time, location = $8,
+  client_name = $9, client_document = $10, client_phone = $11, client_email = $12,
+  plate = $13, chassis = $14, renavam = $15, brand = $16, model = $17, version = $18, color = $19, fuel = $20,
+  manufacture_year = $21, model_year = $22, mileage = $23, situation = $24
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'DRAFT' AND deleted_at IS NULL
+    AND ($4::uuid IS NULL OR responsible_account_id = $4)
+  RETURNING ${DETAIL_COLUMNS}`;
+
+/** Arquivar só DRAFT: o status anterior é o REAL (`status` antigo), a data é do banco. */
+export const ARCHIVE_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = 'ARCHIVED', status_before_archive = status, archived_at = now()
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'DRAFT' AND deleted_at IS NULL
+    AND ($4::uuid IS NULL OR responsible_account_id = $4)
+  RETURNING ${DETAIL_COLUMNS}`;
+
+/** Desarquivar: volta EXATAMENTE ao status guardado (nunca a um destino do cliente) e limpa os metadados. */
+export const UNARCHIVE_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = status_before_archive, status_before_archive = NULL, archived_at = NULL
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'ARCHIVED' AND deleted_at IS NULL
+    AND ($4::uuid IS NULL OR responsible_account_id = $4)
+  RETURNING ${DETAIL_COLUMNS}`;
+
+/** Exclusão LÓGICA (nunca DELETE): DRAFT ou ARCHIVED vinda de DRAFT. $4 quem exclui · $5 responsável. */
+export const SOFT_DELETE_INSPECTION_SQL = `UPDATE vistoria.inspections SET deleted_at = now(), deleted_by_account_id = $4
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND deleted_at IS NULL
+    AND (status = 'DRAFT' OR (status = 'ARCHIVED' AND status_before_archive = 'DRAFT'))
+    AND ($5::uuid IS NULL OR responsible_account_id = $5)
+  RETURNING status, row_version`;
+
+/** Evento de ciclo de vida (o formato e a coerência com a vistoria são conferidos pelo banco). */
+export const INSERT_INSPECTION_EVENT_SQL = `INSERT INTO vistoria.inspection_events (tenant_id, inspection_id, account_id, event, from_status, to_status, changed_fields, row_version)
+  VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8)`;
+
 export const COUNT_INSPECTIONS_SQL = `SELECT count(*)::int AS total FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
-    AND ($3::text IS NULL OR status = $3)
+    AND (($3::text IS NULL AND status <> 'ARCHIVED') OR status = $3)
     AND ($4::text IS NULL OR plate = $4)
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
@@ -110,6 +154,12 @@ export const INSPECTION_REPOSITORY_SQL: readonly string[] = Object.freeze([
   GET_INSPECTION_SQL,
   ...Object.values(LIST_SQL),
   COUNT_INSPECTIONS_SQL,
+  LOCK_INSPECTION_SQL,
+  UPDATE_INSPECTION_CONTENT_SQL,
+  ARCHIVE_INSPECTION_SQL,
+  UNARCHIVE_INSPECTION_SQL,
+  SOFT_DELETE_INSPECTION_SQL,
+  INSERT_INSPECTION_EVENT_SQL,
 ]);
 
 interface InspectionRow {
@@ -310,4 +360,126 @@ export async function listInspections(
   const rows = await tx.query<InspectionRow>(LIST_SQL[filters.sort], [tx.scope.tenantId, ...filterParams, filters.limit, filters.offset]);
   const count = await tx.query<{ total: number }>(COUNT_INSPECTIONS_SQL, [tx.scope.tenantId, ...filterParams]);
   return { items: rows.rows.map(toSummary), total: count.rows[0]?.total ?? 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Edição e ciclo de vida (P1.4.4.4, etapa 2)
+// ---------------------------------------------------------------------------
+
+interface LockedInspectionRow extends InspectionRow {
+  status_before_archive: string | null;
+}
+
+/** Vistoria bloqueada para escrita: a visão pública e o status guardado no arquivamento (interno). */
+export interface LockedInspection {
+  view: InspectionView;
+  statusBeforeArchive: string | null;
+}
+
+/** Evento de ciclo de vida: só NOMES de colunas em `changedFields`, nunca valores. */
+export interface InspectionEventInput {
+  inspectionId: string;
+  event: "updated" | "archived" | "unarchived" | "deleted";
+  fromStatus: string;
+  toStatus: string;
+  changedFields: string[];
+  rowVersion: number;
+}
+
+/**
+ * Bloqueia (`FOR UPDATE`) a vistoria no escopo da sessão (empresa + responsável, conforme o papel), não
+ * excluída. `null`: inexistente, de outra empresa, de outro responsável ou excluída (mesma resposta).
+ */
+export async function lockInspection(tx: TenantTransaction, id: string): Promise<LockedInspection | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<LockedInspectionRow>(LOCK_INSPECTION_SQL, [tx.scope.tenantId, id, responsibleScopeOf(tx)]);
+  const row = result.rows[0];
+  return row ? { view: toView(row), statusBeforeArchive: row.status_before_archive } : null;
+}
+
+/** Grava os 20 campos (já mesclados) na versão esperada. `null` se nenhuma linha atendeu às condições. */
+export async function updateDraftContent(
+  tx: TenantTransaction,
+  id: string,
+  expectedVersion: number,
+  values: CreateInspectionInput,
+): Promise<InspectionView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionRow>(UPDATE_INSPECTION_CONTENT_SQL, [
+    tx.scope.tenantId,
+    id,
+    expectedVersion,
+    responsibleScopeOf(tx),
+    values.inspectionTypeId,
+    values.inspectionDate,
+    values.inspectionTime,
+    values.location,
+    values.clientName,
+    values.clientDocument,
+    values.clientPhone,
+    values.clientEmail,
+    values.plate,
+    values.chassis,
+    values.renavam,
+    values.brand,
+    values.model,
+    values.version,
+    values.color,
+    values.fuel,
+    values.manufactureYear,
+    values.modelYear,
+    values.mileage,
+    values.situation,
+  ]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+/** Arquiva um DRAFT na versão esperada. `null` se nenhuma linha atendeu às condições. */
+export async function archiveDraft(tx: TenantTransaction, id: string, expectedVersion: number): Promise<InspectionView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionRow>(ARCHIVE_INSPECTION_SQL, [tx.scope.tenantId, id, expectedVersion, responsibleScopeOf(tx)]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+/** Desarquiva para o status guardado, na versão esperada. `null` se nenhuma linha atendeu às condições. */
+export async function unarchiveInspection(tx: TenantTransaction, id: string, expectedVersion: number): Promise<InspectionView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionRow>(UNARCHIVE_INSPECTION_SQL, [tx.scope.tenantId, id, expectedVersion, responsibleScopeOf(tx)]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+/** Exclusão lógica pela conta da sessão, na versão esperada. `null` se nenhuma linha atendeu às condições. */
+export async function softDeleteInspection(
+  tx: TenantTransaction,
+  id: string,
+  expectedVersion: number,
+): Promise<{ status: string; rowVersion: number } | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<{ status: string; row_version: number }>(SOFT_DELETE_INSPECTION_SQL, [
+    tx.scope.tenantId,
+    id,
+    expectedVersion,
+    tx.scope.accountId,
+    responsibleScopeOf(tx),
+  ]);
+  const row = result.rows[0];
+  return row ? { status: row.status, rowVersion: row.row_version } : null;
+}
+
+/** Evento da operação, na MESMA transação; o ator é sempre a conta da sessão. */
+export async function insertInspectionEvent(tx: TenantTransaction, event: InspectionEventInput): Promise<void> {
+  assertTenantTransaction(tx);
+  await tx.query(INSERT_INSPECTION_EVENT_SQL, [
+    tx.scope.tenantId,
+    event.inspectionId,
+    tx.scope.accountId,
+    event.event,
+    event.fromStatus,
+    event.toStatus,
+    [...event.changedFields],
+    event.rowVersion,
+  ]);
 }

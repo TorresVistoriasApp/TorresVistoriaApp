@@ -298,7 +298,7 @@ nunca são aceitos.
 |---|---|---|
 | `POST /api/v1/vistoria/inspections` | campos do rascunho (camelCase, todos opcionais): `inspectionTypeId`, `inspectionDate` (AAAA-MM-DD), `inspectionTime` (HH:MM), `location`, `clientName`, `clientDocument`, `clientPhone`, `clientEmail`, `plate`, `chassis`, `renavam`, `brand`, `model`, `version`, `color`, `fuel`, `manufactureYear`, `modelYear`, `mileage`, `situation` | **201** com a vistoria; **422** `INSPECTION_TYPE_UNAVAILABLE` (tipo inexistente, inativo ou de outra empresa) |
 | `GET /api/v1/vistoria/inspections/:id` | `id` (uuid) | **200** com a vistoria; **404** `INSPECTION_NOT_FOUND` |
-| `GET /api/v1/vistoria/inspections` | `limit` (1 a 100, padrão 25), `offset` (0 a 10.000), `sort` (`createdAt`, `number`, `inspectionDate`, sempre decrescente), `status`, `plate` + `plateMatch` (`prefix` padrão ou `exact`), `clientName` (trecho, `ILIKE` com `%`, `_` e `\` escapados), `inspectionTypeId` | **200** `{ items, page: { limit, offset, total } }` (resumo) |
+| `GET /api/v1/vistoria/inspections` | `limit` (1 a 100, padrão 25), `offset` (0 a 10.000), `sort` (`createdAt`, `number`, `inspectionDate`, sempre decrescente), `status`, `plate` + `plateMatch` (`prefix` padrão ou `exact`), `clientName` (trecho, `ILIKE` com `%`, `_` e `\` escapados), `inspectionTypeId` | **200** `{ items, page: { limit, offset, total } }` (resumo). Sem `status`, itens e total **excluem `ARCHIVED`**; `status=ARCHIVED` lista só as arquivadas (contrato da P1.4.4.4, etapa 2). Excluídas nunca aparecem |
 
 **Normalização (Zod):**
 - textos aparados (vazio → `NULL`);
@@ -325,9 +325,182 @@ Mensagens de erro citam o campo e a regra, nunca o valor.
 - A FK para `iam.memberships` não confere o `status` do vínculo: um
   responsável revogado continua referenciado (ele mesmo perde o acesso). A
   reatribuição, quando existir, deve exigir vínculo `active`.
-- Edição, arquivamento, desarquivamento e exclusão lógica: P1.4.4.4. Novos
-  tipos de evento ampliam o `CHECK` de `inspection_events` nessa etapa.
+- Edição, arquivamento, desarquivamento e exclusão lógica: P1.4.4.4. A etapa 1
+  (modelo de dados) está na seção seguinte; as rotas estão implementadas na
+  seção "Vistorias: edição e ciclo de vida pela API (P1.4.4.4, etapa 2)".
 - Conclusão (`COMPLETED`) só com a emissão oficial do laudo.
 - Busca por nome do cliente com `ILIKE '%…%'`: sem índice de trigramas
   (`pg_trgm` exige criar uma extensão). Aceitável no volume atual.
 - A migration não foi aplicada no `torres_dev`: `npm run api:migrate`.
+
+## Vistorias: ciclo de vida no banco (P1.4.4.4, etapa 1)
+
+Migration: `server/migrations/20261208230000000_add-vistoria-inspection-lifecycle.sql`.
+Só o modelo de dados: na etapa 1, **nenhuma rota de escrita** (PATCH, arquivar,
+desarquivar, excluir) existia ainda; elas chegaram na etapa 2 (seção
+seguinte). O banco recusa sozinho qualquer transição
+fora da lista, sem depender da validação da API.
+
+### Atualização (`vistoria.inspections_before_update`, substituída)
+
+Classificada pelo estado **anterior**; uma instrução faz **uma** operação:
+
+| Estado anterior | Permitido |
+|---|---|
+| `DRAFT` | editar conteúdo (continua `DRAFT`) · arquivar · excluir |
+| `ARCHIVED` | desarquivar · excluir (só se arquivada a partir de `DRAFT`) |
+| `COMPLETED` | arquivar |
+| excluída | nada (terminal) |
+
+- **Imutáveis:** `id`, `tenant_id`, `number`, `created_by_account_id`,
+  `created_at` e **`responsible_account_id`** (não há reatribuição nesta fase).
+- **Editar:** só os 20 campos de conteúdo, só em `DRAFT`, sem mexer em status,
+  arquivamento ou exclusão.
+- **Arquivar** (`DRAFT`/`COMPLETED` → `ARCHIVED`): `status_before_archive`
+  precisa ser **igual ao status anterior** (não se forja `COMPLETED`);
+  `archived_at` obrigatório, gravado com o relógio do banco (`now()`).
+- **Desarquivar** (`ARCHIVED` → anterior): volta **exatamente** a
+  `status_before_archive`, com os dois metadados limpos. É o único caminho
+  para `COMPLETED` nesta fase, e só para quem já era `COMPLETED` antes de
+  arquivar. A conclusão continua exclusiva da futura emissão do laudo; o CHECK
+  de completude continua valendo.
+- **Excluir (lógica):** só `deleted_at` + `deleted_by_account_id` (data pelo
+  relógio do banco), sem mudar status. Estados: `DRAFT` ou `ARCHIVED` vinda de
+  `DRAFT`. Nunca `COMPLETED` (nem arquivada a partir dela). Depois, a linha é
+  terminal: restaurar exigirá uma nova migration.
+- **Sem alteração → recusado:** cada `UPDATE` gera uma versão (`row_version`
+  +1 e `updated_at` pelo banco; valores enviados para elas são ignorados).
+- Erros: `check_violation` (23514).
+
+### Exclusão física, TRUNCATE e RLS
+
+- `BEFORE DELETE` em `inspections` sempre recusa (`restrict_violation`, 23001).
+- `BEFORE TRUNCATE` (por instrução) nas três tabelas: o `TRUNCATE` ignora a RLS.
+- Políticas por comando em `inspections` e `inspection_counters`: `SELECT`,
+  `INSERT` e `UPDATE` pela empresa do contexto. **Nenhuma `FOR ALL` e nenhuma
+  de `DELETE`** (um `DELETE` afeta 0 linhas). Eventos seguem só com `SELECT` e
+  `INSERT`. `ENABLE` + `FORCE` inalterados.
+
+### Eventos
+
+| Evento | `from_status` | `to_status` | `changed_fields` | `row_version` |
+|---|---|---|---|---|
+| `created` | `NULL` | `DRAFT` | nomes preenchidos | `= 1` |
+| `updated` | `DRAFT` | `DRAFT` | **não vazio** | `> 1` |
+| `archived` | `DRAFT` ou `COMPLETED` | `ARCHIVED` | vazio | `> 1` |
+| `unarchived` | `ARCHIVED` | `DRAFT` ou `COMPLETED` | vazio | `> 1` |
+| `deleted` | `DRAFT` ou `ARCHIVED` | igual ao anterior | vazio | `> 1` |
+
+- CHECK de formato com `ELSE false` **e** `COALESCE(…, false)`: tipo
+  desconhecido ou comparação com `NULL` nunca passam (antes, um `CASE` sem
+  `ELSE` resultava em `NULL`, que o CHECK aceita).
+- **Coerência com a vistoria** (gatilho `BEFORE INSERT`): o evento descreve o
+  estado **atual** dela, ou seja, a mesma `row_version`, `to_status` igual ao status
+  e `deleted` somente se a vistoria estiver excluída. `UNIQUE (tenant_id, inspection_id, row_version)`:
+  no máximo um evento por versão. A leitura passa pela RLS (sem `SECURITY DEFINER`).
+- Continuam: só nomes de campos (lista fechada), nunca valores; sem `UPDATE`,
+  `DELETE` ou `TRUNCATE`.
+- O banco **não obriga** que toda versão tenha evento: gravar o evento na
+  mesma transação é dever do serviço, que já o faz desde a etapa 2 (evento
+  gravado na mesma transação da operação; falha no evento desfaz tudo).
+
+### Down
+
+Recusa (sem alterar nada) se houver eventos de tipos novos, vistorias
+arquivadas ou excluídas, que o modelo anterior não representa. Nenhum dado é
+apagado. `NO FORCE` só para a verificação, `FORCE` restaurado na mesma
+transação; depois restaura função, políticas `FOR ALL` e CHECKs originais.
+Sem `CASCADE`.
+
+### Testes
+
+| Arquivo | O que cobre |
+|---|---|
+| `tests/server/inspection-lifecycle-migration.test.ts` | texto da migration: regras da função, `DELETE`/`TRUNCATE`, políticas sem `FOR ALL`, CHECK com `ELSE false`, Down (guarda antes de qualquer mudança, `FORCE` restaurado, corpo original idêntico) |
+| `tests/server/inspection-lifecycle.integration.test.ts` | PostgreSQL real em `torres_insltest_*`: responsável imutável, status anterior forjado, edição fora de `DRAFT`, exclusão terminal, `DELETE` físico, `TRUNCATE` nas três tabelas, eventos inválidos, arquivar/desarquivar, `ARCHIVED → COMPLETED` legítimo (fixture `COMPLETED` com gatilho desligado só dentro de transação desfeita), Down recusado e ida e volta Down/Up |
+
+## Vistorias: edição e ciclo de vida pela API (P1.4.4.4, etapa 2)
+
+Código em `server/src/modules/vistoria/inspections/` (entrada, repositório,
+serviço e rotas). Nenhuma migration nova: a API respeita as regras do banco da
+etapa 1, e o banco continua recusando sozinho qualquer transição fora delas.
+
+### Rotas
+
+| Rota | Papéis | Entrada | Sucesso |
+|---|---|---|---|
+| `PATCH /api/v1/vistoria/inspections/:id` | `SUPER_ADMIN`, `INSPECTOR` (só as suas) | `{ rowVersion, ...campos }`: os mesmos 20 campos da criação, todos opcionais, ao menos um | **200** com a vistoria |
+| `POST /api/v1/vistoria/inspections/:id/archive` | `SUPER_ADMIN`, `INSPECTOR` (só as suas) | `{ rowVersion }` | **200** |
+| `POST /api/v1/vistoria/inspections/:id/unarchive` | `SUPER_ADMIN`, `INSPECTOR` (só as suas) | `{ rowVersion }` | **200** |
+| `DELETE /api/v1/vistoria/inspections/:id?rowVersion=n` | **só** `SUPER_ADMIN` (`INSPECTOR` → 403) | `rowVersion` na querystring; corpo **exatamente** `{}` com `Content-Type: application/json` (exigido pelo CSRF em todo método mutável; qualquer campo no corpo → 400 `rule: "maxProperties"`) | **204** |
+
+Erros comuns: **400** `VALIDATION_ERROR` (nome fora da lista, `rowVersion`
+ausente ou fora da faixa, PATCH sem nenhum campo, tipo JSON incompatível —
+`rule: "type"`), **404** `INSPECTION_NOT_FOUND`
+(inexistente, de outra empresa, de outro responsável ou excluída — mesma
+resposta), **409** `INSPECTION_VERSION_CONFLICT` (versão desatualizada),
+**409** `INSPECTION_INVALID_STATE` (estado incompatível), **409**
+`INSPECTION_REPORT_REQUIRED` (arquivar `COMPLETED`), **422**
+`INSPECTION_TYPE_UNAVAILABLE` (troca para tipo inexistente, inativo ou de outra
+empresa).
+
+### Regras
+
+- **PATCH:** só `DRAFT`. Campo **ausente** fica como está; `null` (ou texto
+  vazio) **limpa**. Empresa, número, criador, responsável, status e metadados
+  de arquivamento/exclusão nunca são aceitos (`propertyNames` → 400). Sem
+  mudança efetiva (inclusive `HH:MM` igual a `HH:MM:SS` e uuid em maiúsculas):
+  **200** com o estado atual, sem evento e sem nova versão. Manter um tipo que
+  ficou inativo é permitido; trocar exige tipo ativo da empresa.
+- **Arquivar:** só `DRAFT`. `COMPLETED` exige o laudo oficial, que ainda não
+  existe no backend: **409 `INSPECTION_REPORT_REQUIRED`** até lá.
+- **Desarquivar:** volta **exatamente** ao status guardado pelo banco
+  (`status_before_archive`); o destino nunca vem do cliente.
+- **Excluir (lógica):** `DRAFT` ou `ARCHIVED` vinda de `DRAFT`; nunca
+  `COMPLETED` (nem arquivada a partir dela). Grava `deleted_at` e
+  `deleted_by_account_id` (conta da sessão). Depois, a vistoria é terminal:
+  toda rota responde 404. Nenhum `DELETE` físico.
+- **DELETE e CSRF:** o CSRF exige `Content-Type: application/json` em todo
+  método mutável, inclusive `DELETE` (sem ele → 403 no `onRequest`, antes da
+  sessão e da política), e o Fastify recusa JSON vazio (400). Por isso o
+  contrato é corpo `{}` — como no logout. O schema `{ type: "object",
+  maxProperties: 0 }` **não** usa `additionalProperties: false`, então o
+  `removeAdditional` padrão do Fastify não descarta nada em silêncio: qualquer
+  campo é recusado com 400.
+- **Concorrência:** cada operação é **uma** `withTenantTransaction`:
+  1. `SELECT ... FOR UPDATE` no escopo da sessão (empresa + responsável quando
+     não é `SUPER_ADMIN`; não excluída) → 404 se nada;
+  2. versão diferente → 409; 3. estado incompatível → 409;
+  4. `UPDATE` que repete versão, estado, exclusão e escopo no `WHERE`;
+  5. evento (`updated`/`archived`/`unarchived`/`deleted`, só nomes de campos)
+     na mesma transação; falha no evento desfaz tudo (500 genérico).
+  A segunda de duas operações concorrentes espera o bloqueio, relê a versão
+  nova e recebe 409.
+- **Identidade:** empresa, conta e papel vêm só de `tenantScopeOf(request)`;
+  a exclusão repete a verificação de `SUPER_ADMIN` no serviço.
+- **Tipos JSON estritos no corpo:** o ajv do Fastify roda com
+  `coerceTypes: 'array'` e converteria, por exemplo, `true`, `"2"` ou `[2]` em
+  número e `123` em texto. PATCH, archive e unarchive têm um `preValidation`
+  que, **antes** dessa conversão, confere o tipo JSON original de cada campo
+  presente contra o `type` declarado no schema da rota (`rowVersion`: número;
+  textos, datas, uuid e `situation`: texto ou `null`; anos e quilometragem:
+  número ou `null`) → **400**. Formato, limites, enumerações e nomes
+  desconhecidos continuam com o schema e o Zod. A querystring do `DELETE` e o
+  `POST` de criação não mudam.
+- **Listagem:** sem filtro de `status`, a listagem e a contagem excluem
+  `ARCHIVED` (mesma condição nas duas: `($3 IS NULL AND status <> 'ARCHIVED')
+  OR status = $3`); `status=ARCHIVED` mostra só as arquivadas. Exclusão
+  lógica, empresa e responsável continuam filtrados como antes.
+
+### Testes
+
+| Arquivo | O que cobre |
+|---|---|
+| `tests/server/inspection-lifecycle-routes.test.ts` | banco falso: ordem na transação, parâmetros do escopo, ausente × `null`, campos recusados, tipos JSON originais (`preValidation`), sem mudança (uuid com letras em maiúsculas), 404/409/422/400/403/500, CSRF (`DELETE` sem `Content-Type` → 403 `CSRF_REJECTED`), `INSPECTOR` no `DELETE` com CSRF válido → 403 `ROLE_NOT_ALLOWED`, corpo do `DELETE` diferente de `{}` → 400, nenhum `DELETE` físico |
+| `tests/server/inspection-lifecycle-routes.integration.test.ts` | PostgreSQL real em `torres_insptest_*`: PATCH parcial e eventos, sem mudança, versão desatualizada, concorrência (edição × edição, edição × arquivamento), arquivar/desarquivar, `COMPLETED` (fixture), exclusão terminal, papel/responsabilidade, isolamento entre empresas, tipos JSON recusados, listagem sem arquivadas por padrão (itens e total) e com `status=ARCHIVED`, excluídas ausentes, rollback com falha no evento |
+
+### Pendências
+
+- O detalhe não expõe `archivedAt` nem `statusBeforeArchive` (contrato existente
+  preservado).
+- Arquivar `COMPLETED` depende do futuro modelo de laudo.

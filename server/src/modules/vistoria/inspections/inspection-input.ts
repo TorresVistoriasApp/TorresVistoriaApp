@@ -121,31 +121,31 @@ const time = z
 
 const year = z.number().int().min(1900).max(2100).nullable();
 
-export const createInspectionSchema = z
-  .object({
-    inspectionTypeId: z.guid().nullable(),
-    inspectionDate: date,
-    inspectionTime: time,
-    location: text(300),
-    clientName: text(200),
-    clientDocument: text(18),
-    clientPhone: text(20),
-    clientEmail: email,
-    plate,
-    chassis,
-    renavam,
-    brand: text(100),
-    model: text(100),
-    version: text(100),
-    color: text(50),
-    fuel: text(50),
-    manufactureYear: year,
-    modelYear: year,
-    mileage: z.number().int().min(0).max(9_999_999).nullable(),
-    situation: z.enum(INSPECTION_SITUATIONS).nullable(),
-  })
-  .partial()
-  .strict();
+/** Os 20 campos de conteúdo (mesmas regras na criação e na edição). */
+const inspectionFieldsSchema = z.object({
+  inspectionTypeId: z.guid().nullable(),
+  inspectionDate: date,
+  inspectionTime: time,
+  location: text(300),
+  clientName: text(200),
+  clientDocument: text(18),
+  clientPhone: text(20),
+  clientEmail: email,
+  plate,
+  chassis,
+  renavam,
+  brand: text(100),
+  model: text(100),
+  version: text(100),
+  color: text(50),
+  fuel: text(50),
+  manufactureYear: year,
+  modelYear: year,
+  mileage: z.number().int().min(0).max(9_999_999).nullable(),
+  situation: z.enum(INSPECTION_SITUATIONS).nullable(),
+});
+
+export const createInspectionSchema = inspectionFieldsSchema.partial().strict();
 
 /** Rascunho normalizado: todo campo presente (ausente ou vazio → NULL). */
 export type CreateInspectionInput = { [K in CreateField]: NonNullable<z.output<typeof createInspectionSchema>[K]> | null };
@@ -177,6 +177,59 @@ export function filledColumns(input: CreateInspectionInput): string[] {
   return CREATE_FIELDS.filter((field) => input[field] !== null)
     .map((field) => CREATE_FIELD_COLUMNS[field])
     .sort();
+}
+
+// ---------------------------------------------------------------------------
+// Edição e ciclo de vida (P1.4.4.4, etapa 2)
+// ---------------------------------------------------------------------------
+
+/** Faixa de `row_version` (integer do PostgreSQL, sempre >= 1). */
+export const ROW_VERSION_LIMITS = Object.freeze({ min: 1, max: 2_147_483_647 });
+const rowVersion = z.number().int().min(ROW_VERSION_LIMITS.min).max(ROW_VERSION_LIMITS.max);
+
+/**
+ * PATCH: `rowVersion` obrigatório + campos de conteúdo opcionais. Campo AUSENTE fica como está; `null`
+ * (ou texto vazio, normalizado para `null`) LIMPA o campo. Mesmas regras de normalização da criação.
+ */
+export const updateInspectionSchema = inspectionFieldsSchema.partial().extend({ rowVersion }).strict();
+
+export interface UpdateInspectionInput {
+  rowVersion: number;
+  /** Só os campos PRESENTES no corpo (ausente ≠ `null`), já normalizados. */
+  changes: Partial<CreateInspectionInput>;
+}
+
+export function parseUpdateInspection(body: unknown): UpdateInspectionInput {
+  const parsed = updateInspectionSchema.safeParse(body ?? {});
+  if (!parsed.success) throw validationError(parsed.error.issues, "body");
+  const data = parsed.data as Record<string, unknown>;
+  const changes: Record<string, unknown> = {};
+  for (const field of CREATE_FIELDS) {
+    if (Object.hasOwn(data, field)) changes[field] = data[field] ?? null;
+  }
+  if (Object.keys(changes).length === 0) {
+    throw new HttpError(400, "VALIDATION_ERROR", "Requisição inválida.", [
+      { location: "body", path: "/", rule: "at_least_one_field", message: "informe ao menos um campo para alterar" },
+    ]);
+  }
+  return { rowVersion: parsed.data.rowVersion, changes: changes as Partial<CreateInspectionInput> };
+}
+
+/** Arquivar/desarquivar: o corpo carrega SÓ a versão esperada (o destino nunca vem do cliente). */
+export const rowVersionBodySchema = z.object({ rowVersion }).strict();
+/** Exclusão: versão esperada na querystring (`?rowVersion=n`). */
+export const rowVersionQuerySchema = z.object({ rowVersion }).strict();
+
+export function parseRowVersionBody(body: unknown): number {
+  const parsed = rowVersionBodySchema.safeParse(body ?? {});
+  if (!parsed.success) throw validationError(parsed.error.issues, "body");
+  return parsed.data.rowVersion;
+}
+
+export function parseRowVersionQuery(query: unknown): number {
+  const parsed = rowVersionQuerySchema.safeParse(query ?? {});
+  if (!parsed.success) throw validationError(parsed.error.issues, "querystring");
+  return parsed.data.rowVersion;
 }
 
 // ---------------------------------------------------------------------------

@@ -442,6 +442,26 @@ describe("GET /api/v1/vistoria/inspections", () => {
     expect(byDate.transactions[0]![1]!.text).toMatch(/ORDER BY inspection_date DESC NULLS LAST, created_at DESC, id DESC LIMIT/);
   });
 
+  it("sem status: listagem e contagem excluem ARCHIVED com o MESMO filtro; status=ARCHIVED passa como parâmetro (P1.4.4.4)", async () => {
+    const statusFilter = "AND (($3::text IS NULL AND status <> 'ARCHIVED') OR status = $3)";
+    const byDefault = await list("");
+    const [, select, count] = byDefault.transactions[0]!;
+    expect(select!.values!.slice(0, 3)).toEqual([TENANT_A, byDefault.accountId, null]);
+    expect(count!.values!.slice(0, 3)).toEqual([TENANT_A, byDefault.accountId, null]);
+    for (const sql of [select!.text, count!.text]) {
+      expect(sql).toContain(statusFilter);
+      expect(sql).toMatch(/WHERE tenant_id = \$1 AND deleted_at IS NULL\s+AND \(\$2::uuid IS NULL OR responsible_account_id = \$2\)/);
+    }
+    for (const sort of ["number", "inspectionDate"]) {
+      const sorted = await list(`?sort=${sort}`);
+      expect(sorted.transactions[0]![1]!.text).toContain(statusFilter);
+    }
+    const archived = await list("?status=ARCHIVED");
+    expect(archived.response.statusCode).toBe(200);
+    expect(archived.transactions[0]![1]!.values!.slice(0, 3)).toEqual([TENANT_A, archived.accountId, "ARCHIVED"]);
+    expect(archived.transactions[0]![2]!.values!.slice(0, 3)).toEqual([TENANT_A, archived.accountId, "ARCHIVED"]);
+  });
+
   it.each(["?limit=0", "?limit=101", "?offset=-1", "?sort=plate", "?status=CANCELED", `?tenantId=${TENANT_A}`, `?tenant_id=${TENANT_A}`, "?responsibleAccountId=x", "?inspectionTypeId=1"])(
     "%s → 400 sem abrir transação",
     async (query) => {
@@ -451,14 +471,27 @@ describe("GET /api/v1/vistoria/inspections", () => {
     },
   );
 
-  it("política registrada nas três rotas: requirePrincipal, TENANT_MEMBER, SUPER_ADMIN e INSPECTOR", async () => {
+  it("política registrada em todas as rotas: requirePrincipal, TENANT_MEMBER; exclusão só SUPER_ADMIN (P1.4.4.4)", async () => {
     const { app } = await setup();
     await app.ready();
     const routes = app.routeAuthInventory.filter((route) => route.url.startsWith(INSPECTIONS_URL));
     // O Fastify expõe HEAD para cada GET: a mesma política vale para eles.
     expect(routes.map((route) => `${route.method} ${route.url}`).sort()).toEqual(
-      [`GET ${INSPECTIONS_URL}`, `HEAD ${INSPECTIONS_URL}`, `GET ${INSPECTIONS_URL}/:id`, `HEAD ${INSPECTIONS_URL}/:id`, `POST ${INSPECTIONS_URL}`].sort(),
+      [
+        `GET ${INSPECTIONS_URL}`,
+        `HEAD ${INSPECTIONS_URL}`,
+        `GET ${INSPECTIONS_URL}/:id`,
+        `HEAD ${INSPECTIONS_URL}/:id`,
+        `POST ${INSPECTIONS_URL}`,
+        `PATCH ${INSPECTIONS_URL}/:id`,
+        `POST ${INSPECTIONS_URL}/:id/archive`,
+        `POST ${INSPECTIONS_URL}/:id/unarchive`,
+        `DELETE ${INSPECTIONS_URL}/:id`,
+      ].sort(),
     );
-    for (const route of routes) expect(route).toMatchObject({ access: "principal", allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN", "INSPECTOR"] });
+    for (const route of routes) {
+      const roles = route.method === "DELETE" ? ["SUPER_ADMIN"] : ["SUPER_ADMIN", "INSPECTOR"];
+      expect(route, `${route.method} ${route.url}`).toMatchObject({ access: "principal", allow: ["TENANT_MEMBER"], roles });
+    }
   });
 });
