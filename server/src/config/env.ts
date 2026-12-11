@@ -82,7 +82,38 @@ export interface ApiConfig {
   passwordHashing: PasswordHashingConfig;
   session: SessionConfig;
   login: LoginConfig;
+  mfa: MfaConfig;
 }
+
+/**
+ * Conjunto VERSIONADO de chaves de 32 bytes (P1.5.2.1, decisão D4). `activeVersion` cifra/assina o que é
+ * novo; as demais versões continuam aceitas só para LER o que já existe (rotação sem perda). As chaves
+ * ficam fora do banco, em `Secret` (nunca serializadas em log).
+ */
+export interface MfaKeyRing {
+  readonly activeVersion: number;
+  readonly keys: ReadonlyMap<number, Secret<Buffer>>;
+}
+
+/**
+ * MFA TOTP (P1.5.2.1). As duas chaves são SEPARADAS: girar a de criptografia não afeta os hashes dos
+ * códigos de recuperação, e vice-versa. `null` = MFA indisponível (falha fechada nas etapas seguintes).
+ * Nesta etapa: validadas com rigor quando informadas, tudo-ou-nada. A obrigatoriedade em production
+ * entra junto com o desafio de login (P1.5.2.4), por decisão registrada na P1.5.2.1.
+ */
+export interface MfaConfig {
+  /** AES-256-GCM dos segredos TOTP (`MFA_ENCRYPTION_KEYS` + `MFA_ENCRYPTION_KEY_VERSION`). */
+  encryptionKeys: MfaKeyRing | null;
+  /** HMAC-SHA-256 dos códigos de recuperação (`MFA_RECOVERY_HMAC_KEYS` + `MFA_RECOVERY_HMAC_KEY_VERSION`). */
+  recoveryHmacKeys: MfaKeyRing | null;
+}
+
+/** Tamanho EXATO de cada chave de MFA, em bytes decodificados (AES-256 e HMAC-SHA-256). */
+export const MFA_KEY_BYTES = 32;
+/** Versões de chave: inteiro positivo que cabe em `smallint` (coluna `key_version` das próximas etapas). */
+export const MFA_KEY_VERSION_MAX = 32_767;
+/** Limite de versões simultâneas por conjunto (rotação não deve acumular chaves sem fim). */
+export const MFA_KEY_RING_MAX = 8;
 
 /**
  * Login (P1.4.1): limites de tentativas por janela em `iam.auth_attempts`,
@@ -292,6 +323,10 @@ const rawSchema = z.object({
   AUTH_CONSULTA_ORIGINS: z.string().optional(),
   // Login (P1.4.1). A chave é validada à parte (mensagem nunca repete o valor).
   AUTH_RATE_LIMIT_HMAC_KEY: z.string().optional(),
+  MFA_ENCRYPTION_KEYS: z.string().optional(),
+  MFA_ENCRYPTION_KEY_VERSION: z.string().optional(),
+  MFA_RECOVERY_HMAC_KEYS: z.string().optional(),
+  MFA_RECOVERY_HMAC_KEY_VERSION: z.string().optional(),
   AUTH_LOGIN_EMAIL_MAX: positiveInt("AUTH_LOGIN_EMAIL_MAX", 1, 1_000, 10),
   AUTH_LOGIN_IP_MAX: positiveInt("AUTH_LOGIN_IP_MAX", 1, 100_000, 50),
   AUTH_LOGIN_WINDOW_MS: milliseconds("AUTH_LOGIN_WINDOW_MS", 60_000, 86_400_000, 900_000),
@@ -322,6 +357,98 @@ function parseRateLimitHmacKey(raw: string | undefined, isProduction: boolean, i
     return null;
   }
   return new Secret(bytes);
+}
+
+/**
+ * Um conjunto de chaves de MFA: `"<versão>:<chave base64url>,<versão>:<chave>"` + a versão ativa.
+ * Regras: versões inteiras 1..32767, sem repetição; cada chave com EXATAMENTE 32 bytes, sem todos os bytes
+ * iguais, sem repetir material dentro do conjunto; no máximo 8 versões; a ativa precisa existir na lista.
+ * Mensagens citam só a variável e a regra, nunca valores.
+ */
+function parseMfaKeyRing(name: string, versionVar: string, rawKeys: string, rawVersion: string, issues: string[]): MfaKeyRing | null {
+  const before = issues.length;
+  const entries = rawKeys.split(",").map((entry) => entry.trim());
+  if (entries.length === 0 || entries.length > MFA_KEY_RING_MAX || entries.some((entry) => entry === "")) {
+    issues.push(`${name} deve listar de 1 a ${MFA_KEY_RING_MAX} chaves no formato <versão>:<chave base64url>, separadas por vírgula.`);
+    return null;
+  }
+  const keys = new Map<number, Secret<Buffer>>();
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const separator = entry.indexOf(":");
+    const versionText = separator === -1 ? "" : entry.slice(0, separator).trim();
+    const keyText = separator === -1 ? "" : entry.slice(separator + 1).trim();
+    const version = /^[1-9][0-9]{0,4}$/.test(versionText) ? Number(versionText) : NaN;
+    if (!Number.isInteger(version) || version > MFA_KEY_VERSION_MAX) {
+      issues.push(`${name}: cada versão deve ser um inteiro de 1 a ${MFA_KEY_VERSION_MAX}.`);
+      continue;
+    }
+    if (keys.has(version)) {
+      issues.push(`${name}: versão repetida.`);
+      continue;
+    }
+    const bytes = BASE64_KEY_PATTERN.test(keyText)
+      ? Buffer.from(keyText, keyText.includes("-") || keyText.includes("_") ? "base64url" : "base64")
+      : null;
+    if (!bytes || bytes.length !== MFA_KEY_BYTES) {
+      issues.push(`${name}: cada chave deve ser base64 ou base64url com exatamente ${MFA_KEY_BYTES} bytes aleatórios.`);
+      continue;
+    }
+    if (bytes.every((byte) => byte === bytes[0])) {
+      issues.push(`${name}: uma chave não pode ter todos os bytes iguais.`);
+      continue;
+    }
+    const fingerprint = bytes.toString("hex");
+    if (seen.has(fingerprint)) {
+      issues.push(`${name}: a mesma chave aparece em mais de uma versão.`);
+      continue;
+    }
+    seen.add(fingerprint);
+    keys.set(version, new Secret(bytes));
+  }
+  const active = /^[1-9][0-9]{0,4}$/.test(rawVersion.trim()) ? Number(rawVersion.trim()) : NaN;
+  if (!Number.isInteger(active) || active > MFA_KEY_VERSION_MAX) {
+    issues.push(`${versionVar} deve ser um inteiro de 1 a ${MFA_KEY_VERSION_MAX}.`);
+  } else if (issues.length === before && !keys.has(active)) {
+    issues.push(`${versionVar} precisa ser uma das versões listadas em ${name}.`);
+  }
+  if (issues.length > before) return null;
+  return Object.freeze({ activeVersion: active, keys: keys as ReadonlyMap<number, Secret<Buffer>> });
+}
+
+/**
+ * MFA (P1.5.2.1): as quatro variáveis são tudo-ou-nada (configuração parcial é erro, não "MFA desligado").
+ * As duas famílias de chaves precisam ser distintas entre si e da chave de tentativas de login: cada
+ * chave tem uma única finalidade.
+ */
+function parseMfaConfig(
+  raw: { MFA_ENCRYPTION_KEYS?: string; MFA_ENCRYPTION_KEY_VERSION?: string; MFA_RECOVERY_HMAC_KEYS?: string; MFA_RECOVERY_HMAC_KEY_VERSION?: string },
+  rateLimitHmacKey: Secret<Buffer> | null,
+  issues: string[],
+): MfaConfig {
+  const values = [raw.MFA_ENCRYPTION_KEYS, raw.MFA_ENCRYPTION_KEY_VERSION, raw.MFA_RECOVERY_HMAC_KEYS, raw.MFA_RECOVERY_HMAC_KEY_VERSION];
+  const present = values.filter((value) => value !== undefined).length;
+  if (present === 0) return { encryptionKeys: null, recoveryHmacKeys: null };
+  if (present !== values.length) {
+    issues.push(
+      "MFA_ENCRYPTION_KEYS, MFA_ENCRYPTION_KEY_VERSION, MFA_RECOVERY_HMAC_KEYS e MFA_RECOVERY_HMAC_KEY_VERSION devem ser informadas juntas.",
+    );
+    return { encryptionKeys: null, recoveryHmacKeys: null };
+  }
+  const encryptionKeys = parseMfaKeyRing("MFA_ENCRYPTION_KEYS", "MFA_ENCRYPTION_KEY_VERSION", raw.MFA_ENCRYPTION_KEYS!, raw.MFA_ENCRYPTION_KEY_VERSION!, issues);
+  const recoveryHmacKeys = parseMfaKeyRing("MFA_RECOVERY_HMAC_KEYS", "MFA_RECOVERY_HMAC_KEY_VERSION", raw.MFA_RECOVERY_HMAC_KEYS!, raw.MFA_RECOVERY_HMAC_KEY_VERSION!, issues);
+  if (!encryptionKeys || !recoveryHmacKeys) return { encryptionKeys: null, recoveryHmacKeys: null };
+
+  const fingerprints = (ring: MfaKeyRing) => new Set([...ring.keys.values()].map((key) => key.reveal().toString("hex")));
+  const encryption = fingerprints(encryptionKeys);
+  if ([...fingerprints(recoveryHmacKeys)].some((fingerprint) => encryption.has(fingerprint))) {
+    issues.push("MFA_ENCRYPTION_KEYS e MFA_RECOVERY_HMAC_KEYS não podem compartilhar chaves.");
+  }
+  const rateLimit = rateLimitHmacKey?.reveal().toString("hex");
+  if (rateLimit !== undefined && (encryption.has(rateLimit) || fingerprints(recoveryHmacKeys).has(rateLimit))) {
+    issues.push("As chaves de MFA não podem repetir AUTH_RATE_LIMIT_HMAC_KEY.");
+  }
+  return { encryptionKeys, recoveryHmacKeys };
 }
 
 /** Teto de memória simultânea do Argon2id (memória × concorrência): 1 GiB. */
@@ -634,6 +761,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
 
   const session = parseSessionConfig(raw, isProduction, issues);
   const rateLimitHmacKey = parseRateLimitHmacKey(raw.AUTH_RATE_LIMIT_HMAC_KEY, isProduction, issues);
+  const mfa = parseMfaConfig(raw, rateLimitHmacKey, issues);
 
   if (issues.length > 0) throw new ConfigError(issues);
 
@@ -683,6 +811,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
       ipMax: raw.AUTH_LOGIN_IP_MAX,
       windowMs: raw.AUTH_LOGIN_WINDOW_MS,
     },
+    mfa,
   };
 }
 
@@ -794,6 +923,15 @@ export function describeConfig(config: ApiConfig) {
       emailMax: config.login.emailMax,
       ipMax: config.login.ipMax,
       windowMs: config.login.windowMs,
+    },
+    // Só presença, versão ativa e quantidade de versões; nunca chaves nem tamanhos.
+    mfa: {
+      encryptionKeys: config.mfa.encryptionKeys
+        ? { activeVersion: config.mfa.encryptionKeys.activeVersion, versions: config.mfa.encryptionKeys.keys.size }
+        : "absent",
+      recoveryHmacKeys: config.mfa.recoveryHmacKeys
+        ? { activeVersion: config.mfa.recoveryHmacKeys.activeVersion, versions: config.mfa.recoveryHmacKeys.keys.size }
+        : "absent",
     },
   };
 }

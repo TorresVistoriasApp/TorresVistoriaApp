@@ -35,6 +35,8 @@ const SENSITIVE_KEY_EXACT = new Set([
   "internalquery",
   "headers",
   "pass",
+  // MFA (P1.5.2.1): código digitado. Exato, para não atingir chaves comuns como `code` (código de erro).
+  "otp",
 ]);
 
 /** Chaves sensíveis quando contêm um destes termos (ex.: `accessToken`, `user_email`). */
@@ -58,6 +60,15 @@ const SENSITIVE_KEY_FRAGMENTS = [
   "celular",
   "connectionstring",
   "databaseurl",
+  // MFA (P1.5.2.1): segredo, URI, códigos e material cifrado. Termos específicos de propósito: `otp`
+  // sozinho atingiria chaves comuns (`notPermitted`, `footprint`), por isso está na lista exata.
+  "totp",
+  "otpauth",
+  "recoverycode",
+  "mfacode",
+  "mfasecret",
+  "onetimepassword",
+  "ciphertext",
 ];
 
 export function isSensitiveKey(key: string): boolean {
@@ -67,6 +78,11 @@ export function isSensitiveKey(key: string): boolean {
 }
 
 const STRING_MASKS: ReadonlyArray<[RegExp, string]> = [
+  // URI de cadastro do autenticador (contém o segredo TOTP): descartada inteira (P1.5.2.1).
+  [/\botpauth:\/\/\S+/gi, REDACTED],
+  // Código de recuperação do MFA no formato de exibição (XXXX-XXXX-XXXX, base32 de Crockford, maiúsculas).
+  // Sem hífen colado antes ou depois: trechos internos de UUID (8-4-4-4-12) não são atingidos.
+  [/(?<![0-9A-Za-z-])[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}(?![0-9A-Za-z-])/g, REDACTED],
   // Credenciais embutidas em URL (postgres://usuario:senha@host).
   [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, `$1${REDACTED}@`],
   // JWT.
