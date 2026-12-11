@@ -94,16 +94,19 @@ superusuário ou com `BYPASSRLS`. Esses papéis a ignoram, mesmo com `FORCE`.
 
 - A imagem Docker do PostgreSQL cria o usuário de `POSTGRES_USER` como
   superusuário.
-- **Se a `DATABASE_URL` da API usar esse papel**, como no exemplo de
-  `server/.env.example` (`torres_local`), a RLS não protege a API no
-  `torres_dev`, e só a primeira barreira (filtro explícito da aplicação) vale.
+- **P1.5.1:** a API usa um papel de execução restrito (`DATABASE_URL`,
+  membro de `torres_runtime`) e **recusa subir** se o papel da conexão for
+  superusuário, `BYPASSRLS`, dono de objetos, tiver privilégio administrativo
+  ou trocar de papel na sessão. O usuário do container fica só com as
+  migrations (`MIGRATION_DATABASE_URL`). Papéis, privilégios e
+  provisionamento: `docs/backend-database-roles.md`.
 - Para conferir sem expor segredos, consulte, conectado como o papel da API:
   `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`.
 
-A proteção do banco exige um papel de aplicação sem esses atributos,
-pendência já registrada como "papel de banco da API" (trilha P1.3.7.x). O
-teste de integração verifica essa pré-condição para o papel de teste e falha
-com mensagem clara se ela não valer.
+Os testes de integração de negócio continuam usando o papel de teste (dono dos
+bancos temporários, sem `SUPERUSER`/`BYPASSRLS`, com a RLS forçada também para
+o dono) e verificam essa pré-condição. A prova com o papel de execução está em
+`tests/server/runtime-role.integration.test.ts`.
 
 ## API
 
@@ -202,8 +205,11 @@ A implementação fica para a etapa de fotos e laudos.
 
 ## Limitações conhecidas
 
-- A RLS não protege conexões de superusuário/`BYPASSRLS` (o `torres_dev`
-  local hoje). Pendência: papel de banco da API (P1.3.7.x).
+- A RLS não protege conexões de superusuário/`BYPASSRLS`. Desde a P1.5.1 a
+  API recusa subir com esse tipo de papel (`docs/backend-database-roles.md`).
+  No PostgreSQL **local** (`torres_dev`) o papel restrito já foi provisionado
+  manualmente (`torres_runtime` + `torres_app`) e a API sobe com ele. Staging e
+  produção ainda **não** estão provisionados.
 - Não há escrita no catálogo (cadastro e edição ficam para uma etapa própria,
   só para `SUPER_ADMIN`).
 - O frontend Supabase continua usando `public.inspection_types`. Não há

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ConfigError, loadConfig } from "../../server/src/config/env.ts";
+import { ConfigError, loadConfig, loadMigrationConfig } from "../../server/src/config/env.ts";
 import type { MigrationStatus } from "../../server/src/infra/database/migrations.ts";
 import { createPasswordHasher, MAX_PASSWORD_BYTES } from "../../server/src/modules/auth/password/password-hasher.ts";
 import {
@@ -42,8 +42,9 @@ const url = (host = "127.0.0.1", port = DEV_SEED_PORT, database = DEV_SEED_DATAB
   `postgresql://${FAKE_USER}:${FAKE_DB_PASSWORD}@${host}:${port}/${database}${query}`;
 const devEnv = (overrides: Record<string, string | undefined> = {}) => ({
   NODE_ENV: "development",
-  DATABASE_URL: url(),
-  DATABASE_TLS: "disable",
+  // P1.5.1: o seed grava em iam/tenancy pela conexão ADMINISTRATIVA, nunca pela DATABASE_URL da API.
+  MIGRATION_DATABASE_URL: url(),
+  MIGRATION_DATABASE_TLS: "disable",
   ...overrides,
 });
 const APPLIED: MigrationStatus = {
@@ -186,7 +187,7 @@ describe("ambiente e destino", () => {
     const description = describeDevSeedTarget(target);
     expect(description).toBe("PostgreSQL local (loopback), porta 55432, banco torres_dev");
     expect(description).not.toMatch(/postgres(ql)?:|usuario_ficticio|senha_ficticia/);
-    expect(assertDevSeedTarget(devEnv({ DATABASE_URL: url("localhost") })).target.database).toBe(DEV_SEED_DATABASE);
+    expect(assertDevSeedTarget(devEnv({ MIGRATION_DATABASE_URL: url("localhost") })).target.database).toBe(DEV_SEED_DATABASE);
   });
 
   it.each([[undefined], ["test"], ["production"], ["Development"]])("NODE_ENV=%j → recusado antes de ler a configuração", (nodeEnv) => {
@@ -194,8 +195,19 @@ describe("ambiente e destino", () => {
   });
 
   it("configuração inválida → ConfigError de loadConfig (sem valores)", () => {
-    expect(() => assertDevSeedTarget(devEnv({ DATABASE_URL: "nao-e-url" }))).toThrow(ConfigError);
-    refused(() => assertDevSeedTarget(devEnv({ DATABASE_URL: undefined, DATABASE_TLS: undefined })), /DATABASE_URL não está configurada/);
+    expect(() => assertDevSeedTarget(devEnv({ MIGRATION_DATABASE_URL: "nao-e-url" }))).toThrow(ConfigError);
+    refused(
+      () => assertDevSeedTarget(devEnv({ MIGRATION_DATABASE_URL: undefined, MIGRATION_DATABASE_TLS: undefined })),
+      /MIGRATION_DATABASE_URL não está configurada/,
+    );
+    // Sem fallback: só a DATABASE_URL da API (papel restrito) não basta para o seed.
+    refused(
+      () =>
+        assertDevSeedTarget(
+          devEnv({ MIGRATION_DATABASE_URL: undefined, MIGRATION_DATABASE_TLS: undefined, DATABASE_URL: url(), DATABASE_TLS: "disable" }),
+        ),
+      /MIGRATION_DATABASE_URL não está configurada/,
+    );
   });
 
   it.each([
@@ -208,7 +220,7 @@ describe("ambiente e destino", () => {
     ["nome parecido", url("127.0.0.1", DEV_SEED_PORT, "torres_dev2"), /exatamente torres_dev/],
     ["porta incorreta", url("127.0.0.1", 5432), /porta precisa ser 55432/],
   ])("%s → recusado, mensagem sem URL nem credenciais", (_label, databaseUrl, message) => {
-    const run = () => assertDevSeedTarget(devEnv({ DATABASE_URL: databaseUrl }));
+    const run = () => assertDevSeedTarget(devEnv({ MIGRATION_DATABASE_URL: databaseUrl }));
     refused(run, message);
     try {
       run();
@@ -218,8 +230,7 @@ describe("ambiente e destino", () => {
   });
 
   it("cliente do seed: TLS da configuração, sem credencial fixa", () => {
-    const config = loadConfig(devEnv());
-    expect(buildSeedClientConfig(config.database!)).toMatchObject({ ssl: false, application_name: "torres-dev-seed" });
+    expect(buildSeedClientConfig(loadMigrationConfig(devEnv()))).toMatchObject({ ssl: false, application_name: "torres-dev-seed" });
   });
 });
 
@@ -411,8 +422,8 @@ describe("fluxo completo (runDevSeed, com dublês)", () => {
     const cases: Partial<DevSeedDependencies>[] = [
       { input: noTty.input, output: noTty.output },
       { env: devEnv({ NODE_ENV: "production" }) },
-      { env: devEnv({ DATABASE_URL: url("127.0.0.1", DEV_SEED_PORT, "torres_test") }) },
-      { env: devEnv({ DATABASE_URL: url("db.exemplo.com") }) },
+      { env: devEnv({ MIGRATION_DATABASE_URL: url("127.0.0.1", DEV_SEED_PORT, "torres_test") }) },
+      { env: devEnv({ MIGRATION_DATABASE_URL: url("db.exemplo.com") }) },
       { argv: ["--email", "dev@exemplo.test", "--tenant", "A:INSPECTOR", "--password=x"] },
     ];
     for (const overrides of cases) {

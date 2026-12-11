@@ -16,8 +16,11 @@ pelos testes.
 1. PostgreSQL local de pé: `npm run api:db:status`, ou `npm run api:db:up`.
 2. `server/.env` com:
    - `NODE_ENV=development`;
-   - `DATABASE_URL` apontando para `127.0.0.1:55432/torres_dev`;
-   - `DATABASE_TLS=disable`.
+   - `MIGRATION_DATABASE_URL` apontando para `127.0.0.1:55432/torres_dev` com o papel
+     administrativo (dono da estrutura). **P1.5.1:** o seed grava em `iam` e `tenancy`, o que o papel
+     de execução da API não pode; por isso usa a conexão de migrations e **nunca** a `DATABASE_URL`
+     (sem `MIGRATION_DATABASE_URL`, o seed é recusado). Ver `docs/backend-database-roles.md`;
+   - `MIGRATION_DATABASE_TLS=disable`.
 3. Todas as migrations aplicadas: `npm run api:migrate:status`.
 4. Um terminal interativo (PowerShell ou Windows Terminal). Pipe, arquivo e
    redirecionamento são recusados.

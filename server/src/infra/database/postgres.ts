@@ -232,7 +232,7 @@ export function toDatabaseError(error: unknown): DatabaseUnavailableError | Data
 }
 
 /** Opções de TLS derivadas de DATABASE_TLS (compartilhadas pelo pool e pelo runner de migrations). */
-export function tlsOptions(config: DatabaseConfig): pg.PoolConfig["ssl"] {
+export function tlsOptions(config: Pick<DatabaseConfig, "tls" | "tlsCaFile">): pg.PoolConfig["ssl"] {
   if (config.tls === "disable") return false;
   if (config.tls === "verify") {
     // Verifica cadeia e nome do host. Nunca rejectUnauthorized: false.

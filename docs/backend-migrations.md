@@ -36,10 +36,16 @@ DROP ...;
 | `npm run api:migrate:down -- --count 2` | Reverte as N mais recentes |
 | `npm run api:migrate:create -- <nome>` | Cria um arquivo vazio com os marcadores (não acessa banco) |
 
-A conexão usa a mesma configuração validada da API (`DATABASE_URL`, `DATABASE_TLS`,
-`DATABASE_CONNECT_TIMEOUT_MS`), lida de `server/.env` (ignorado pelo Git) ou do
-ambiente. `NODE_ENV` é obrigatória, como na API. O comando sempre informa o destino
-verificado (`host:porta`), nunca a URL nem credenciais.
+**P1.5.1:** as migrations usam uma conexão **própria**, com o papel dono da estrutura:
+`MIGRATION_DATABASE_URL` (com `MIGRATION_DATABASE_TLS`, `MIGRATION_DATABASE_TLS_CA_FILE` e
+`MIGRATION_DATABASE_CONNECT_TIMEOUT_MS`), lida de `server/.env` (ignorado pelo Git) ou do ambiente
+por `loadMigrationConfig`. A `DATABASE_URL` é da API (papel de execução restrito) e **nunca** é
+usada aqui, nem como alternativa: sem `MIGRATION_DATABASE_URL` o comando falha. As duas não podem
+apontar para a mesma conta. O comando sempre informa o destino verificado (`host:porta`), nunca a
+URL nem credenciais. Papéis, privilégios e provisionamento: `docs/backend-database-roles.md`.
+
+A migration `grant-runtime-role-privileges` exige que o papel de grupo `torres_runtime` já exista
+(provisionamento manual). Sem ele, ela falha sem alterar nada.
 
 ### Pré-requisito: PostgreSQL local
 
@@ -52,7 +58,11 @@ Em `server/.env`:
 
 ```
 NODE_ENV=development
-DATABASE_URL=postgresql://torres_local:SUA_SENHA_LOCAL@127.0.0.1:55432/torres_dev
+# Migrations e seed: papel dono da estrutura (usuário do container local).
+MIGRATION_DATABASE_URL=postgresql://torres_local:SUA_SENHA_LOCAL@127.0.0.1:55432/torres_dev
+MIGRATION_DATABASE_TLS=disable
+# API: papel de execução restrito (ver docs/backend-database-roles.md).
+DATABASE_URL=postgresql://torres_app:SENHA_DO_PAPEL_DA_API@127.0.0.1:55432/torres_dev
 DATABASE_TLS=disable
 ```
 
@@ -75,7 +85,7 @@ variável de ambiente ou argumento.
 Nesta fase, **o único destino aceito é um PostgreSQL local**. Antes de abrir qualquer
 conexão, `assertLocalDatabaseTarget`:
 
-1. exige `DATABASE_URL` válida, com esquema `postgres://` ou `postgresql://` e nome de banco;
+1. exige `MIGRATION_DATABASE_URL` válida, com esquema `postgres://` ou `postgresql://` e nome de banco;
 2. aceita **somente** os hosts `localhost`, `127.0.0.1` e `::1` — qualquer outro (Supabase,
    pooler, IP privado, outro endereço de loopback, subdomínio parecido) é recusado;
 3. recusa os parâmetros `host`, `hostaddr` e `service` na URL, que o driver `pg` usaria para
@@ -123,31 +133,32 @@ local inteiro.
 
 | Arquivo | O que cobre | Banco |
 |---|---|---|
-| `tests/server/migrations.test.ts` | Proteção de destino, opções do runner, CLI, formato dos arquivos | Nenhum |
+| `tests/server/migrations.test.ts` | Proteção de destino, opções do runner, CLI (inclusive: só `MIGRATION_DATABASE_URL`, sem fallback para `DATABASE_URL`, e recusa da mesma conta nas duas), formato dos arquivos | Nenhum |
+| `tests/server/runtime-grants-architecture.test.ts` | Privilégios de `torres_runtime` pelo texto das migrations: toda tabela nova precisa de decisão de GRANT; nada de `GRANT ALL`, `DELETE`, `TRUNCATE`, `OWNER TO`, `PUBLIC` ou criação de papel | Nenhum |
+| `tests/server/database-roles.test.ts` | Separação das conexões (API × migrations), verificação do papel de execução na inicialização (falha fechada) | Nenhum |
 | `tests/server/migrations.integration.test.ts` | Aplicar, estrutura, restrições, concorrência, lock, ordem, rollback e reaplicação | PostgreSQL local real |
+| `tests/server/runtime-role.integration.test.ts` | Papel de execução restrito no banco real: privilégios mínimos, RLS, troca de papel e a API inteira só com os privilégios concedidos | PostgreSQL local real |
 
-O teste de integração só roda com `TORRES_TEST_DATABASE_URL` apontando para localhost e
-**não altera o `torres_dev`**: cria um banco temporário `torres_migtest_<aleatório>` no mesmo
-servidor e o remove ao final. Sem a variável, é ignorado (como no CI).
+Os testes de integração só rodam com `TORRES_TEST_DATABASE_URL` apontando para o PostgreSQL local,
+com o papel de **teste** `torres_test` (sem `SUPERUSER`, `BYPASSRLS` e `CREATEROLE`; com `CREATEDB`
+para criar os bancos temporários). Eles **não alteram o `torres_dev`**: cada suíte cria um banco
+temporário `torres_<prefixo>test_<aleatório>` no mesmo servidor e o remove ao final. Sem a variável,
+são ignorados (como no CI).
 
-Para disponibilizar a variável sem expor a senha (Git Bash, na raiz):
+**Não** monte essa variável com o usuário administrativo do container (`POSTGRES_USER` de
+`infra/postgres/.env`): ele é superusuário, e as pré-condições dos testes o recusam. O fluxo oficial
+é o wrapper de validação, que:
 
-```bash
-node -e '
-const { parseEnv } = require("node:util");
-const { readFileSync } = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const env = parseEnv(readFileSync("infra/postgres/.env", "utf8"));
-const url = "postgresql://" + encodeURIComponent(env.POSTGRES_USER) + ":" + encodeURIComponent(env.POSTGRES_PASSWORD)
-  + "@127.0.0.1:" + (env.POSTGRES_PORT || "55432") + "/" + encodeURIComponent(env.POSTGRES_DB);
-const run = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run",
-  "tests/server/migrations.integration.test.ts", "tests/server/database.integration.test.ts"],
-  { stdio: "inherit", env: { ...process.env, TORRES_TEST_DATABASE_URL: url } });
-process.exit(run.status ?? 1);
-'
-```
+- pede a senha de `torres_test` só por prompt oculto (`Read-Host -AsSecureString`), sem gravá-la;
+- fixa o destino (`127.0.0.1:55432`, banco administrativo `postgres`, usuário `torres_test`) e
+  recusa qualquer outro;
+- executa as suítes por um runner com trava (advisory lock), conferência dos papéis antes dos testes,
+  comparação dos bancos antes/depois (o `torres_dev` precisa manter OID e contadores de escrita) e log
+  mascarado;
+- remove a variável e as cópias da senha ao final, com sucesso, falha ou interrupção.
 
-O resultado esperado é "passed"; "skipped" significa que a variável não chegou ao teste.
+Os papéis de teste e de execução precisam estar provisionados antes (`docs/backend-database-roles.md`,
+seção "Testes de integração"). Nenhuma senha é documentada aqui.
 
 ## Esquema `iam` (primeira migration)
 

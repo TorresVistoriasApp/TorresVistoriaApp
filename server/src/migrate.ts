@@ -1,4 +1,4 @@
-import { ConfigError, loadConfig } from "./config/env.ts";
+import { ConfigError, loadMigrationConfig } from "./config/env.ts";
 import {
   createMigrationFile,
   getMigrationStatus,
@@ -17,6 +17,10 @@ import { serializeError } from "./infra/logging/sanitize.ts";
  *   create <nome>      cria um arquivo SQL vazio (não acessa banco)
  *
  * Único ponto, além de main.ts, que lê `process.env`.
+ *
+ * P1.5.1: conecta SÓ pela `MIGRATION_DATABASE_URL` (papel dono da estrutura). A `DATABASE_URL`
+ * da API (papel restrito de execução) nunca é usada aqui, nem como alternativa: sem a variável
+ * de migrations, o comando falha.
  */
 
 const USAGE = "Uso: migrate <up | down [--count N] | status | create <nome>>";
@@ -50,10 +54,10 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
-  const config = loadConfig(process.env);
+  const database = loadMigrationConfig(process.env);
 
   if (command === "status") {
-    const status = await getMigrationStatus({ config: config.database });
+    const status = await getMigrationStatus({ config: database });
     console.log(`Destino local verificado: ${status.target.host}:${status.target.port}`);
     for (const entry of status.entries) {
       console.log(`${entry.appliedAt ? "[aplicada]" : "[pendente]"} ${entry.name}${entry.appliedAt ? ` (${entry.appliedAt})` : ""}`);
@@ -65,7 +69,7 @@ async function main(argv: string[]): Promise<void> {
 
   const count = parseCount(rest);
   const result = await runMigrations({
-    config: config.database,
+    config: database,
     direction: command,
     ...(count !== undefined ? { count } : {}),
     logger,

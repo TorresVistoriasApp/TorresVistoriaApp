@@ -1,7 +1,9 @@
-import { buildApp } from "./app.ts";
+import type { FastifyInstance } from "fastify";
 import { ConfigError, describeConfig, loadConfig, type ApiConfig } from "./config/env.ts";
+import { RuntimeRoleRejectedError } from "./infra/database/runtime-role-guard.ts";
 import { serializeError } from "./infra/logging/sanitize.ts";
 import { createShutdownController, installProcessHandlers } from "./infra/process/lifecycle.ts";
+import { prepareApi } from "./startup.ts";
 
 /** Ponto de entrada do processo: único lugar que lê `process.env`. */
 async function main(): Promise<void> {
@@ -17,7 +19,18 @@ async function main(): Promise<void> {
     throw error;
   }
 
-  const app = await buildApp({ config });
+  // P1.5.1: monta, prepara e verifica o papel de banco da API ANTES de escutar (falha fechada).
+  let app: FastifyInstance;
+  try {
+    app = await prepareApi(config);
+  } catch (error) {
+    if (error instanceof RuntimeRoleRejectedError) {
+      // Mensagem só com as categorias; o log estruturado já foi emitido por prepareApi.
+      console.error(error.message);
+      process.exit(1);
+    }
+    throw error;
+  }
   const controller = createShutdownController({
     app,
     exit: (code) => process.exit(code),

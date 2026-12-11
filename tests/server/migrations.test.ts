@@ -67,7 +67,7 @@ describe("assertLocalDatabaseTarget", () => {
     },
   );
 
-  it("recusa sem DATABASE_URL e sem nome de banco", () => {
+  it("recusa sem conexão de migrations e sem nome de banco", () => {
     expect(() => assertLocalDatabaseTarget(null)).toThrow(/não está configurada/);
     expect(() => assertLocalDatabaseTarget(dbConfig(`postgresql://u:${PASSWORD}@localhost:55432/`))).toThrow(
       /não indica um banco/,
@@ -229,7 +229,7 @@ describe("CLI api:migrate", () => {
   it("recusa host remoto com código de saída 1 e sem expor credenciais", () => {
     const result = run(["up"], {
       NODE_ENV: "development",
-      DATABASE_URL: `postgresql://u:${PASSWORD}@db.exemplo.supabase.co:5432/postgres`,
+      MIGRATION_DATABASE_URL: `postgresql://u:${PASSWORD}@db.exemplo.supabase.co:5432/postgres`,
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("não é local");
@@ -239,10 +239,29 @@ describe("CLI api:migrate", () => {
   it("não existe opção para desligar a proteção", () => {
     const result = run(["up", "--allow-remote", "--force", "--unsafe"], {
       NODE_ENV: "development",
-      DATABASE_URL: `postgresql://u:${PASSWORD}@10.0.0.5:5432/torres`,
+      MIGRATION_DATABASE_URL: `postgresql://u:${PASSWORD}@10.0.0.5:5432/torres`,
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("não é local");
+  });
+
+  // P1.5.1: a conexão da API (papel restrito) nunca serve de alternativa para migrations.
+  it.each(["up", "status", "down"])("%s só com DATABASE_URL → recusado, sem fallback e sem expor credenciais", (command) => {
+    const result = run([command], {
+      NODE_ENV: "development",
+      DATABASE_URL: `postgresql://u:${PASSWORD}@127.0.0.1:55432/torres_dev`,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("MIGRATION_DATABASE_URL é obrigatória");
+    expect(result.stdout + result.stderr).not.toContain(PASSWORD);
+  });
+
+  it("MIGRATION_DATABASE_URL igual à DATABASE_URL → recusado antes de conectar", () => {
+    const url = `postgresql://u:${PASSWORD}@127.0.0.1:55432/torres_dev`;
+    const result = run(["status"], { NODE_ENV: "development", DATABASE_URL: url, MIGRATION_DATABASE_URL: url });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("não podem ser iguais");
+    expect(result.stdout + result.stderr).not.toContain(PASSWORD);
   });
 
   it("comando desconhecido mostra o uso e falha", () => {

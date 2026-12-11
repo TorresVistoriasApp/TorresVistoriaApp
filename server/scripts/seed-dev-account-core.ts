@@ -1,7 +1,7 @@
 import type pg from "pg";
 // Imports pelo caminho a partir da raiz (`../../server/src`): a regra de lint do
 // backend recusa `../src/...` (reservado para barrar código do frontend).
-import { loadConfig, type ApiConfig, type DatabaseConfig } from "../../server/src/config/env.ts";
+import { loadConfig, loadMigrationConfig, type ApiConfig, type MigrationDatabaseConfig } from "../../server/src/config/env.ts";
 import {
   assertLocalDatabaseTarget,
   MigrationTargetError,
@@ -144,12 +144,14 @@ export function parseSeedArgs(argv: readonly string[]): DevSeedRequest {
 
 export interface DevSeedTarget {
   readonly config: ApiConfig;
-  readonly database: DatabaseConfig;
+  /** Conexão ADMINISTRATIVA (MIGRATION_DATABASE_URL): o seed grava em iam/tenancy, o que o papel da API não pode. */
+  readonly database: MigrationDatabaseConfig;
   readonly target: LocalDatabaseTarget;
 }
 
 /**
- * NODE_ENV=development, configuração validada por `loadConfig`, destino local
+ * NODE_ENV=development, configuração validada por `loadConfig` (parâmetros de hash da senha) e conexão
+ * administrativa por `loadMigrationConfig` (P1.5.1: nunca a DATABASE_URL da API), destino local
  * (`assertLocalDatabaseTarget`), porta local esperada e banco exatamente
  * `torres_dev`. Nada conecta antes disso.
  */
@@ -159,11 +161,16 @@ export function assertDevSeedTarget(env: Record<string, string | undefined>): De
   }
   const config = loadConfig(env);
   if (config.env !== "development") throw new SeedRefusedError("Seed recusado: exige NODE_ENV=development.");
-  if (!config.database) throw new SeedRefusedError("Seed recusado: DATABASE_URL não está configurada.");
+  if (env.MIGRATION_DATABASE_URL === undefined || env.MIGRATION_DATABASE_URL.trim() === "") {
+    throw new SeedRefusedError(
+      "Seed recusado: MIGRATION_DATABASE_URL não está configurada (o seed usa a conexão administrativa, nunca a DATABASE_URL da API).",
+    );
+  }
+  const database = loadMigrationConfig(env);
 
   let target: LocalDatabaseTarget;
   try {
-    target = assertLocalDatabaseTarget(config.database);
+    target = assertLocalDatabaseTarget(database);
   } catch (error) {
     if (error instanceof MigrationTargetError) {
       throw new SeedRefusedError(`Seed recusado: ${error.message.replace(/^Migrations recusadas:\s*/, "")}`);
@@ -179,7 +186,7 @@ export function assertDevSeedTarget(env: Record<string, string | undefined>): De
   if (target.port !== DEV_SEED_PORT) {
     throw new SeedRefusedError(`Seed recusado: a porta precisa ser ${DEV_SEED_PORT} (PostgreSQL local de infra/postgres).`);
   }
-  return { config, database: config.database, target };
+  return { config, database, target };
 }
 
 /** Só a classificação do destino (nunca URL, usuário ou senha). */
@@ -195,14 +202,17 @@ export function assertMigrationsApplied(status: MigrationStatus): void {
   if (status.orphans.length > 0) throw new SeedRefusedError("Seed recusado: o banco tem migrations sem arquivo correspondente.");
 }
 
-/** Cliente do seed: mesma configuração de TLS da API, sem nenhum valor fixo de credencial. */
-export function buildSeedClientConfig(database: DatabaseConfig): pg.ClientConfig {
+/** Prazo por comando do seed (o mesmo padrão da API; a conexão administrativa não tem statement_timeout próprio). */
+const SEED_STATEMENT_TIMEOUT_MS = 15_000;
+
+/** Cliente do seed: TLS da conexão administrativa, sem nenhum valor fixo de credencial. */
+export function buildSeedClientConfig(database: MigrationDatabaseConfig): pg.ClientConfig {
   return {
     connectionString: database.url.reveal(),
     ssl: tlsOptions(database),
     application_name: "torres-dev-seed",
     connectionTimeoutMillis: database.connectTimeoutMs,
-    statement_timeout: database.statementTimeoutMs,
+    statement_timeout: SEED_STATEMENT_TIMEOUT_MS,
   };
 }
 
@@ -389,7 +399,7 @@ export interface DevSeedDependencies {
   readonly env: Record<string, string | undefined>;
   readonly input: SeedInput;
   readonly output: SeedOutput;
-  getMigrationStatus(options: { config: DatabaseConfig }): Promise<MigrationStatus>;
+  getMigrationStatus(options: { config: MigrationDatabaseConfig }): Promise<MigrationStatus>;
   createClient(clientConfig: pg.ClientConfig): SeedConnection;
   createHasher(config: ApiConfig): PasswordHasher;
   newId(): string;

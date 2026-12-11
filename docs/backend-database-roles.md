@@ -1,0 +1,228 @@
+# Papéis do PostgreSQL: execução da API × migrations (P1.5.1)
+
+A RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`) é a segunda barreira de isolamento entre empresas.
+Ela **não vale** para superusuário nem para papel com `BYPASSRLS`, e o **dono** de uma tabela pode
+desligá-la (`ALTER TABLE ... NO FORCE ROW LEVEL SECURITY`). Por isso a API usa um papel de execução
+restrito, separado do papel que cria e altera a estrutura.
+
+> Este documento não contém senhas nem URLs reais. Os comandos abaixo são para execução **manual**
+> por quem administra o banco; nada aqui é executado pela API, pelas migrations ou pelos testes.
+
+## Papéis
+
+| Papel | Tipo | Finalidade | Atributos |
+|---|---|---|---|
+| `torres_runtime` | grupo (`NOLOGIN`) | Recebe **só** os privilégios de dados que a API usa (migration `grant-runtime-role-privileges`) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel |
+| `torres_app` (nome sugerido) | login da API | Conexão da `DATABASE_URL` | `LOGIN`, membro de `torres_runtime`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION` |
+| papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: um papel dono dedicado (ver abaixo) |
+| papel de teste | login de testes | `TORRES_TEST_DATABASE_URL`: cria bancos temporários e é dono deles | `CREATEDB` (só no cluster local: é como cria os bancos temporários); sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`; membro de `torres_runtime` só com `SET` (`INHERIT FALSE`), para os testes de integração da P1.5.1 |
+
+Os papéis valem para o **servidor inteiro** (não para um banco), por isso são provisionados fora das
+migrations. As migrations só concedem e revogam privilégios em objetos do banco.
+
+## Privilégios do papel de execução
+
+Levantados das consultas atuais em `server/src` (nenhum além do necessário):
+
+| Objeto | Privilégio | Uso |
+|---|---|---|
+| esquemas `iam`, `tenancy`, `vistoria` | `USAGE` | acesso aos objetos |
+| `iam.accounts` | `SELECT`; `UPDATE (password_hash, password_algo)` | login; regravação do hash |
+| `iam.sessions` | `SELECT`, `INSERT`; `UPDATE (last_seen_at, idle_expires_at, revoked_at, revoked_reason)` | sessão, rotação, logout, troca de empresa |
+| `iam.memberships`, `iam.platform_admins`, `tenancy.tenants` | `SELECT` | identidade e escopo |
+| `iam.auth_events` | `INSERT`; `SELECT (id)` | trilha só de acréscimo. O `SELECT` vale só para a coluna `id`, exigida pelo `RETURNING id` do login, do logout e da troca de empresa: a API recupera o identificador gerado e não lê conta, evento, IP nem sessão |
+| `iam.auth_attempts` | `SELECT`, `INSERT`; `UPDATE (attempt_count, last_attempt_at)` | limite de tentativas (`ON CONFLICT DO UPDATE`) |
+| `vistoria.inspection_types` | `SELECT` | catálogo |
+| `vistoria.inspection_counters` | `SELECT`, `INSERT`; `UPDATE (last_number, updated_at)` | numeração |
+| `vistoria.inspections` | `SELECT`, `INSERT`, `UPDATE` | rascunho, edição, arquivamento, exclusão **lógica** |
+| `vistoria.inspection_events` | `INSERT` | trilha só de acréscimo |
+
+Fica de fora, de propósito:
+- `DELETE` e `TRUNCATE` em qualquer tabela;
+- `REFERENCES`, `TRIGGER`, `CREATE` em esquemas e no banco;
+- propriedade de objetos e `GRANT OPTION`;
+- `iam.one_time_tokens`, que nenhum código usa;
+- `public.pgmigrations`;
+- `ALTER DEFAULT PRIVILEGES`.
+
+O `UPDATE` de `vistoria.inspections` é por tabela porque o gatilho `inspections_before_update` já
+recusa mudar identidade, empresa, número, criador e responsável, e controla status, versão e exclusão.
+As funções da aplicação mantêm o `EXECUTE` padrão (`PUBLIC`). Nenhuma é `SECURITY DEFINER`.
+
+**Regra para migrations futuras:** toda tabela nova em `iam`, `tenancy` ou `vistoria` precisa de uma
+decisão explícita na própria migration. Ou ela recebe `GRANT ... TO torres_runtime` só com o que a API
+usar, ou entra na lista de exceções justificadas de `tests/server/runtime-grants-architecture.test.ts`.
+O teste falha enquanto não houver decisão. Também recusa `GRANT ALL`, `DELETE`, `TRUNCATE`,
+`REFERENCES`, `TRIGGER`, `GRANT OPTION`, `ALTER DEFAULT PRIVILEGES`, `OWNER TO`, `SECURITY DEFINER`,
+`GRANT` para `PUBLIC` e criação ou alteração de papéis em migrations.
+
+## Verificação na inicialização da API
+
+`server/src/startup.ts` (`prepareApi`), chamado por `main.ts` **antes** de `listen`, executa **uma vez**
+a consulta de `server/src/infra/database/runtime-role-guard.ts`. A consulta lê só o catálogo. A API
+**recusa subir** (código de saída 1, log `DATABASE_ROLE_REJECTED` só com as categorias) se:
+
+| Categoria | Condição |
+|---|---|
+| `role_switched` | `session_user` ≠ `current_user` (troca de papel por `SET ROLE`, `options=-c role=...` ou `PGOPTIONS`). Com troca, a sessão continua sendo do papel de login, que volta a si mesmo com `SET ROLE NONE` (ou `SET ROLE <papel de login>`) e recupera tudo o que tem. `RESET ROLE` não serve de prova: volta ao **padrão da sessão**, que, com `options=-c role=...`, é o próprio papel restrito |
+| `superuser` / `bypass_rls` | atributos do papel efetivo |
+| `admin_attributes` | `CREATEROLE`, `CREATEDB` ou `REPLICATION` |
+| `admin_membership` | membro (direto ou indireto, inclusive por `SET ROLE`) de papel com esses atributos ou de papel predefinido `pg_*` (`pg_read_all_data`, `pg_database_owner`...) |
+| `object_owner` | dono (ou membro do dono) do banco, dos esquemas da aplicação e `public`, das tabelas ou das funções |
+| `admin_privileges` | `CREATE` no banco ou nesses esquemas; `TRUNCATE`, `TRIGGER` ou `REFERENCES` nas tabelas |
+| `schema_not_ready` | esquemas da aplicação ausentes ou nenhuma tabela protegida (migrations não aplicadas) |
+| `rls_not_enforced` | alguma tabela de `vistoria` sem `ENABLE` + `FORCE ROW LEVEL SECURITY` |
+| `verification_failed` | não foi possível concluir (banco fora do ar, erro, resultado inesperado) |
+
+**Mudança de comportamento:** antes, a API subia com o banco fora do ar e só `/health/ready`
+acusava o problema. Agora, com `DATABASE_URL` configurada, banco indisponível na subida impede a
+subida, porque a segurança não pôde ser comprovada; o orquestrador reinicia o processo. Sem
+`DATABASE_URL` (só em development/test) não há conexão a proteger, e a API sobe sem banco, como antes.
+
+Não existe variável nem opção para desligar a verificação.
+
+## Variáveis de conexão
+
+| Variável | Quem usa | Papel |
+|---|---|---|
+| `DATABASE_URL` (+ `DATABASE_TLS`, `DATABASE_TLS_CA_FILE`, `DATABASE_POOL_MAX`...) | **somente a API** | execução (`torres_app`) |
+| `MIGRATION_DATABASE_URL` (+ `MIGRATION_DATABASE_TLS`, `MIGRATION_DATABASE_TLS_CA_FILE`, `MIGRATION_DATABASE_CONNECT_TIMEOUT_MS`) | **somente** `npm run api:migrate*` e o seed de desenvolvimento | migrations (dono) |
+
+Regras validadas em `server/src/config/env.ts`:
+- **sem fallback:** migrations e seed sem `MIGRATION_DATABASE_URL` falham, mesmo com `DATABASE_URL`
+  definida. A API nunca usa `MIGRATION_DATABASE_URL`;
+- as duas não podem apontar para a mesma conta. A comparação é por usuário, host, porta e banco, então
+  mudar só a senha, a caixa do host ou a porta implícita não engana;
+- em **production**, `MIGRATION_DATABASE_URL` no ambiente da API é recusada: a credencial de migrations
+  fica só no processo que executa as migrations.
+
+Valores reais ficam em `server/.env` (ignorado pelo Git) ou no gerenciador de segredos. Nunca em
+código, documentação ou migrations.
+
+## Provisionamento local (`infra/postgres`)
+
+Uma única vez, conectado como o usuário administrativo do container. A senha é digitada no prompt
+oculto do `psql` (`\password`) e nunca vai para o comando, o histórico ou um arquivo:
+
+```bash
+# na raiz do repositório (abre o psql dentro do container; o usuário é o POSTGRES_USER de infra/postgres/.env)
+docker compose -f infra/postgres/compose.yaml exec postgres psql -U "<POSTGRES_USER>" -d torres_dev
+```
+
+```sql
+-- 1) Grupo com os privilégios de execução (sem login, sem atributos).
+CREATE ROLE torres_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- 2) Login da API, membro do grupo (herda os privilégios; sem SET ROLE para o grupo).
+CREATE ROLE torres_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+\password torres_app
+GRANT torres_runtime TO torres_app WITH INHERIT TRUE, SET FALSE;
+
+-- 3) Conexão ao banco de desenvolvimento: só quem recebe CONNECT explícito entra no torres_dev.
+--    Sem o REVOKE, PUBLIC (todos os papéis, inclusive o de teste) poderia conectar.
+REVOKE CONNECT ON DATABASE torres_dev FROM PUBLIC;
+GRANT CONNECT ON DATABASE torres_dev TO torres_app;
+```
+
+`torres_app` e `torres_runtime` **não** podem ter `CREATEDB` (nem `SUPERUSER`, `BYPASSRLS`,
+`CREATEROLE` ou `REPLICATION`): a API recusa subir com qualquer um desses atributos (`admin_attributes`).
+
+Depois, em `server/.env`:
+- `MIGRATION_DATABASE_URL` com o usuário administrativo do container (o mesmo que antes ficava em
+  `DATABASE_URL`);
+- `DATABASE_URL` com `torres_app`.
+
+Em seguida:
+
+```bash
+npm run api:migrate          # aplica grant-runtime-role-privileges (e qualquer pendente)
+npm run api:migrate:status   # nenhuma pendente
+npm run api:dev              # a API verifica o papel antes de escutar
+```
+
+**Atenção:** sem esses passos, `npm run api:dev` com a `DATABASE_URL` antiga (usuário do container,
+superusuário) passa a **recusar subir** (`superuser`, `bypass_rls`, `object_owner`...). É o
+comportamento esperado da P1.5.1.
+
+Conferência manual, só leitura, conectado como `torres_app`:
+
+```sql
+SELECT current_user, session_user, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole
+  FROM pg_roles WHERE rolname = current_user;
+```
+
+## Testes de integração (runner e credencial de sempre)
+
+Os testes continuam usando só `TORRES_TEST_DATABASE_URL` (papel de teste), com o runner e os bancos
+temporários já existentes. Duas preparações manuais, uma única vez no servidor local:
+
+```sql
+-- 1) O grupo precisa existir: a migration grant-runtime-role-privileges falha sem ele, e TODA suíte
+--    que aplica todas as migrations num banco temporário depende disso.
+CREATE ROLE torres_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- 2) Só para tests/server/runtime-role.integration.test.ts: o papel de teste entra com
+--    options=-c role=torres_runtime (current_user = torres_runtime) para exercitar a API com
+--    EXATAMENTE os privilégios concedidos, sem uma segunda credencial.
+GRANT torres_runtime TO torres_test WITH INHERIT FALSE, SET TRUE;
+```
+
+- **`SET TRUE`, `INHERIT FALSE`:** a suíte precisa que `torres_test` possa **assumir** `torres_runtime`
+  (`SET`). Ele **não** deve herdar automaticamente os privilégios do grupo: no PostgreSQL 16+, sem
+  `INHERIT FALSE` a herança segue o atributo `INHERIT` do membro (ligado por padrão), e o papel de teste
+  passaria a ter os privilégios de dados da API em qualquer banco onde eles existam. Com `INHERIT FALSE`,
+  ele só os usa depois de `SET ROLE` explícito, como a suíte faz.
+- **`CREATEDB` no papel de teste:** necessário no cluster **local**, porque é `torres_test` que cria
+  (e remove) os bancos temporários `torres_<prefixo>test_*`. Ele continua sem `SUPERUSER`, `BYPASSRLS` e
+  `CREATEROLE`. `torres_app` e `torres_runtime` nunca recebem `CREATEDB`.
+- **`torres_dev` fechado:** com `REVOKE CONNECT ON DATABASE torres_dev FROM PUBLIC` (seção anterior), o
+  papel de teste não conecta ao `torres_dev`, e por isso não consegue usar `torres_runtime` sobre os dados
+  de desenvolvimento. Ele só precisa do banco administrativo `postgres` e dos temporários.
+
+O papel de teste **não** ganha privilégio de dados com isso: ele já é dono dos bancos temporários. Só
+passa a poder assumir o papel restrito. A suíte **falha**, sem pular, se as preparações faltarem. O
+runner confere antes dos testes, somente leitura, os atributos de `torres_test` e `torres_runtime` e a
+permissão de `SET`; `INHERIT FALSE` e o `CONNECT` do `torres_dev` são conferidos manualmente:
+
+```sql
+SELECT m.rolname AS membro, am.inherit_option, am.set_option, am.admin_option
+  FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles m ON m.oid = am.member
+ WHERE r.rolname = 'torres_runtime';                       -- torres_test: f, t, f
+SELECT datacl FROM pg_database WHERE datname = 'torres_dev'; -- entrada de PUBLIC ("=...") sem a letra c
+```
+
+A suíte `runtime-role.integration.test.ts` prova, em banco temporário `torres_rroletest_*`:
+- o papel dono é recusado (`object_owner`);
+- com `torres_runtime` efetivo, a única recusa é a troca de papel. Os privilégios concedidos passam em
+  todas as outras regras;
+- o papel de execução **não** consegue: `DELETE`/`TRUNCATE`, desligar RLS ou gatilho, criar objetos,
+  ler tokens de uso único (`iam.one_time_tokens`, nenhum acesso), ler a trilha de vistorias, ler o
+  **conteúdo** da trilha de autenticação, alterar e-mail, status ou papel, criar empresa, conceder
+  privilégios;
+- em `iam.auth_events` o papel de execução só **insere** eventos e lê **somente a coluna `id`**
+  (exigida pelo `RETURNING id` do login, do logout e da troca de empresa); qualquer outra coluna
+  (`event`, `account_id`, `ip_hash`, `session_id`, `tenant_id`, `created_at`...) é negada;
+- a RLS continua isolando as empresas, e o gatilho continua protegendo a identidade;
+- a API inteira (login, sessão, criar, listar, editar, arquivar, desarquivar, excluir, logout) funciona
+  só com os privilégios concedidos, com 404 entre empresas.
+
+Se o runner verificar prefixos de bancos temporários, ele precisa conhecer o novo prefixo `rrole`.
+
+## Produção (futuro; nada disso está provisionado)
+
+- **Três papéis:**
+  - `torres_owner`: dono do banco e dos esquemas; usado só pelas migrations;
+  - `torres_runtime` (grupo);
+  - `torres_app` (login da API).
+
+  Num PostgreSQL gerenciado (DigitalOcean), o usuário administrativo do provedor cria os papéis e o
+  banco (`CREATE DATABASE ... OWNER torres_owner`) e **não** é usado nem pela API nem pelas migrations.
+- `REVOKE CONNECT ON DATABASE <banco> FROM PUBLIC;` depois `GRANT CONNECT` só para `torres_owner` e
+  `torres_app`.
+- `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`. Já é o padrão a partir do PostgreSQL 15; a verificação
+  da API acusa `admin_privileges` se não estiver assim.
+- TLS `verify` nas duas conexões (`DATABASE_TLS`, `MIGRATION_DATABASE_TLS`).
+- Segredos separados por processo: a API recebe só `DATABASE_URL`. O job de migrations recebe só
+  `MIGRATION_DATABASE_URL`.
+- O runner de migrations ainda aceita **apenas destinos locais** (`assertLocalDatabaseTarget`).
+  Liberar migrations em staging ou produção é uma decisão própria, com mecanismo revisado.

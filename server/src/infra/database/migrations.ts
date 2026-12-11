@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Migration, runner, type RunnerOption } from "node-pg-migrate";
 import pg from "pg";
-import type { DatabaseConfig } from "../../config/env.ts";
+import type { MigrationDatabaseConfig } from "../../config/env.ts";
 import { tlsOptions } from "./postgres.ts";
 
 /**
@@ -13,7 +13,10 @@ import { tlsOptions } from "./postgres.ts";
  * - Execução SEMPRE explícita (`npm run api:migrate`); nunca no startup da API.
  * - Nesta fase, o único destino aceito é um PostgreSQL LOCAL. Não existe opção
  *   para desligar essa proteção.
- * - A conexão usa a mesma DatabaseConfig validada da API (sem segunda config).
+ * - P1.5.1: conexão PRÓPRIA (`MIGRATION_DATABASE_URL`, papel dono da estrutura), validada por
+ *   `loadMigrationConfig`. A API nunca a usa, e ela nunca recorre à `DATABASE_URL` da API.
+ *   (Uma `DatabaseConfig` também é aceita aqui por ter os mesmos campos: é o que os testes de
+ *   integração usam ao migrar um banco temporário com o papel de teste.)
  * - Bloqueio consultivo (advisory lock) contra execução simultânea, checagem de
  *   ordem e uma transação por migration.
  */
@@ -47,23 +50,23 @@ export interface LocalDatabaseTarget {
 }
 
 /**
- * Garante que a DATABASE_URL aponta para um PostgreSQL local. Na dúvida, recusa.
+ * Garante que a conexão de migrations aponta para um PostgreSQL local. Na dúvida, recusa.
  * As mensagens nunca incluem a URL, usuário ou senha.
  */
-export function assertLocalDatabaseTarget(config: DatabaseConfig | null): LocalDatabaseTarget {
+export function assertLocalDatabaseTarget(config: MigrationDatabaseConfig | null): LocalDatabaseTarget {
   if (!config) {
-    throw new MigrationTargetError("DATABASE_URL não está configurada.");
+    throw new MigrationTargetError("a conexão de migrations (MIGRATION_DATABASE_URL) não está configurada.");
   }
 
   let url: URL;
   try {
     url = new URL(config.url.reveal());
   } catch {
-    throw new MigrationTargetError("DATABASE_URL inválida.");
+    throw new MigrationTargetError("a URL de conexão de migrations é inválida.");
   }
 
   if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
-    throw new MigrationTargetError("DATABASE_URL não é uma URL PostgreSQL.");
+    throw new MigrationTargetError("a URL de conexão de migrations não é uma URL PostgreSQL.");
   }
 
   // WHATWG devolve IPv6 entre colchetes: [::1] → ::1.
@@ -77,20 +80,20 @@ export function assertLocalDatabaseTarget(config: DatabaseConfig | null): LocalD
   const overrides = HOST_OVERRIDE_PARAMS.filter((name) => url.searchParams.has(name));
   if (overrides.length > 0) {
     throw new MigrationTargetError(
-      `a DATABASE_URL contém parâmetros que podem redirecionar o destino (${overrides.join(", ")}).`,
+      `a URL de conexão de migrations contém parâmetros que podem redirecionar o destino (${overrides.join(", ")}).`,
     );
   }
 
   const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
   if (!database || database.includes("/")) {
-    throw new MigrationTargetError("a DATABASE_URL não indica um banco de dados.");
+    throw new MigrationTargetError("a URL de conexão de migrations não indica um banco de dados.");
   }
 
   return { host, port: url.port ? Number(url.port) : 5432, database };
 }
 
-/** Config do cliente de migrations, derivada da mesma DatabaseConfig da API. */
-export function buildMigrationClientConfig(config: DatabaseConfig): pg.ClientConfig {
+/** Config do cliente de migrations (conexão própria, nunca a da API). */
+export function buildMigrationClientConfig(config: MigrationDatabaseConfig): pg.ClientConfig {
   return {
     connectionString: config.url.reveal(),
     ssl: tlsOptions(config),
@@ -154,7 +157,7 @@ export function scrubRunnerMessage(message: unknown): string {
 }
 
 export interface RunMigrationsOptions {
-  config: DatabaseConfig | null;
+  config: MigrationDatabaseConfig | null;
   direction: MigrationDirection;
   /** Quantidade de migrations. Em `down`, o padrão é 1 (nunca "todas"). */
   count?: number;
@@ -220,7 +223,7 @@ export async function listMigrationFiles(dir = MIGRATIONS_DIR): Promise<string[]
 
 /** Somente leitura: arquivos × histórico (`public.pgmigrations`). Não usa o lock. */
 export async function getMigrationStatus(options: {
-  config: DatabaseConfig | null;
+  config: MigrationDatabaseConfig | null;
   dir?: string;
   createClient?: (clientConfig: pg.ClientConfig) => pg.Client;
 }): Promise<MigrationStatus> {

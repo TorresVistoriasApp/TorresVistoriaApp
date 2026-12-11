@@ -234,6 +234,9 @@ const rawSchema = z.object({
     .regex(/^[A-Za-z0-9._+-]+$/, "API_VERSION aceita apenas letras, números e . _ + -.")
     .optional(),
   DATABASE_URL: z.string().optional(),
+  // Lida só para recusar configurações perigosas (igual à DATABASE_URL; presente em production).
+  // A API nunca conecta com ela: ver loadMigrationConfig.
+  MIGRATION_DATABASE_URL: z.string().optional(),
   DATABASE_TLS: z
     .enum(["disable", "verify"], { error: "DATABASE_TLS deve ser disable ou verify." })
     .optional(),
@@ -379,6 +382,24 @@ function isPostgresUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Mesma credencial e mesmo destino? Compara usuário, host, porta e banco (sem caixa no host), não o texto
+ * bruto: `localhost` × `LOCALHOST` ou porta implícita × explícita não escapam da regra. Sem senha na comparação
+ * (a mesma conta com senhas diferentes continua sendo a mesma conta). URL inválida → comparação textual.
+ */
+function sameConnectionUrl(a: string, b: string): boolean {
+  const identity = (value: string) => {
+    try {
+      const url = new URL(value);
+      const host = url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+      return `${decodeURIComponent(url.username)}@${host}:${url.port || "5432"}/${decodeURIComponent(url.pathname.replace(/^\//, ""))}`;
+    } catch {
+      return value.trim();
+    }
+  };
+  return identity(a) === identity(b);
 }
 
 function parseOrigin(value: string): URL | null {
@@ -548,6 +569,14 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   if (raw.DATABASE_TLS_CA_FILE !== undefined && raw.DATABASE_TLS !== "verify") {
     issues.push("DATABASE_TLS_CA_FILE exige DATABASE_TLS=verify.");
   }
+  // P1.5.1: a API conecta com o papel de EXECUÇÃO (restrito); migrations, com o papel administrativo.
+  // Nunca a mesma credencial, e em production a credencial de migrations nem entra no processo da API.
+  if (raw.DATABASE_URL !== undefined && raw.MIGRATION_DATABASE_URL !== undefined && sameConnectionUrl(raw.DATABASE_URL, raw.MIGRATION_DATABASE_URL)) {
+    issues.push("DATABASE_URL e MIGRATION_DATABASE_URL não podem ser iguais: a API usa um papel restrito, separado do papel de migrations.");
+  }
+  if (isProduction && raw.MIGRATION_DATABASE_URL !== undefined) {
+    issues.push("MIGRATION_DATABASE_URL não pode estar no ambiente da API em production: ela pertence só ao processo de migrations.");
+  }
   if (raw.DATABASE_URL !== undefined && raw.DATABASE_STATEMENT_TIMEOUT_MS >= raw.API_HANDLER_TIMEOUT_MS) {
     issues.push("DATABASE_STATEMENT_TIMEOUT_MS deve ser menor que API_HANDLER_TIMEOUT_MS.");
   }
@@ -654,6 +683,70 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
       ipMax: raw.AUTH_LOGIN_IP_MAX,
       windowMs: raw.AUTH_LOGIN_WINDOW_MS,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Conexão de MIGRATIONS (P1.5.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Conexão do processo de migrations e das ferramentas administrativas de desenvolvimento (seed): o papel
+ * dono da estrutura. Nunca é usada pela API, e a API nunca a usa como alternativa: são variáveis
+ * próprias, sem fallback para DATABASE_URL (nem o contrário).
+ */
+export interface MigrationDatabaseConfig {
+  url: Secret<string>;
+  tls: DatabaseTlsMode;
+  tlsCaFile: string | null;
+  connectTimeoutMs: number;
+}
+
+const migrationRawSchema = z.object({
+  MIGRATION_DATABASE_URL: z.string().optional(),
+  MIGRATION_DATABASE_TLS: z
+    .enum(["disable", "verify"], { error: "MIGRATION_DATABASE_TLS deve ser disable ou verify." })
+    .optional(),
+  MIGRATION_DATABASE_TLS_CA_FILE: z.string().optional(),
+  MIGRATION_DATABASE_CONNECT_TIMEOUT_MS: milliseconds("MIGRATION_DATABASE_CONNECT_TIMEOUT_MS", 500, 60_000, 5_000),
+  // Lida só para recusar a mesma credencial nas duas conexões.
+  DATABASE_URL: z.string().optional(),
+});
+
+/** Valida a conexão de migrations. Mensagens nunca repetem valores. */
+export function loadMigrationConfig(source: Record<string, string | undefined>): MigrationDatabaseConfig {
+  const parsed = migrationRawSchema.safeParse(withoutEmptyValues(source));
+  if (!parsed.success) {
+    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+  }
+  const raw = parsed.data;
+  const issues: string[] = [];
+
+  if (raw.MIGRATION_DATABASE_URL === undefined) {
+    issues.push(
+      "MIGRATION_DATABASE_URL é obrigatória para migrations e ferramentas administrativas (a DATABASE_URL da API nunca é usada como alternativa).",
+    );
+  } else if (!isPostgresUrl(raw.MIGRATION_DATABASE_URL)) {
+    issues.push("MIGRATION_DATABASE_URL deve ser uma URL postgres:// ou postgresql:// válida.");
+  } else {
+    const params = new URL(raw.MIGRATION_DATABASE_URL).searchParams;
+    if (URL_TLS_PARAMS.some((name) => params.has(name))) {
+      issues.push("MIGRATION_DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use MIGRATION_DATABASE_TLS.");
+    }
+    if (raw.DATABASE_URL !== undefined && sameConnectionUrl(raw.DATABASE_URL, raw.MIGRATION_DATABASE_URL)) {
+      issues.push("DATABASE_URL e MIGRATION_DATABASE_URL não podem ser iguais: a API usa um papel restrito, separado do papel de migrations.");
+    }
+  }
+  if (raw.MIGRATION_DATABASE_TLS_CA_FILE !== undefined && raw.MIGRATION_DATABASE_TLS !== "verify") {
+    issues.push("MIGRATION_DATABASE_TLS_CA_FILE exige MIGRATION_DATABASE_TLS=verify.");
+  }
+  if (issues.length > 0) throw new ConfigError(issues);
+
+  return {
+    url: new Secret(raw.MIGRATION_DATABASE_URL!),
+    tls: raw.MIGRATION_DATABASE_TLS ?? "unspecified",
+    tlsCaFile: raw.MIGRATION_DATABASE_TLS_CA_FILE ?? null,
+    connectTimeoutMs: raw.MIGRATION_DATABASE_CONNECT_TIMEOUT_MS,
   };
 }
 
