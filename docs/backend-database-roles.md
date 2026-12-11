@@ -32,6 +32,10 @@ Levantados das consultas atuais em `server/src` (nenhum além do necessário):
 | `iam.memberships`, `iam.platform_admins`, `tenancy.tenants` | `SELECT` | identidade e escopo |
 | `iam.auth_events` | `INSERT`; `SELECT (id)` | trilha só de acréscimo. O `SELECT` vale só para a coluna `id`, exigida pelo `RETURNING id` do login, do logout e da troca de empresa: a API recupera o identificador gerado e não lê conta, evento, IP nem sessão |
 | `iam.auth_attempts` | `SELECT`, `INSERT`; `UPDATE (attempt_count, last_attempt_at)` | limite de tentativas (`ON CONFLICT DO UPDATE`) |
+| `iam.mfa_totp_factors` | `SELECT`; `INSERT (account_id, secret_ciphertext, secret_nonce, key_version)`; `UPDATE (status, confirmed_at, last_used_step, last_used_at, disabled_at)` | cadastro, confirmação, uso e desativação do TOTP. Recifragem (troca de `key_version`) é só administrativa |
+| `iam.mfa_recovery_codes` | `SELECT`; `INSERT (account_id, factor_id, code_hash, key_version)`; `UPDATE (used_at, revoked_at)` | lote de códigos, uso único, revogação |
+| `iam.mfa_challenges` | `SELECT` (sem `ip_hash`, `user_agent_hash`); `INSERT (account_id, purpose, token_hash, bootstrap_id, expires_at, ip_hash, user_agent_hash)`; `UPDATE (attempt_count, consumed_at, closed_at)` | desafio de login e de cadastro, separado da sessão; `closed_at` encerra desafio expirado |
+| `iam.mfa_bootstrap_authorizations` | `SELECT` (sem `issued_by_account_id`); `UPDATE (consumed_at)` | consumo da autorização no primeiro cadastro de administrador. **Sem `INSERT`**: a emissão é administrativa |
 | `vistoria.inspection_types` | `SELECT` | catálogo |
 | `vistoria.inspection_counters` | `SELECT`, `INSERT`; `UPDATE (last_number, updated_at)` | numeração |
 | `vistoria.inspections` | `SELECT`, `INSERT`, `UPDATE` | rascunho, edição, arquivamento, exclusão **lógica** |
@@ -48,6 +52,10 @@ Fica de fora, de propósito:
 O `UPDATE` de `vistoria.inspections` é por tabela porque o gatilho `inspections_before_update` já
 recusa mudar identidade, empresa, número, criador e responsável, e controla status, versão e exclusão.
 As funções da aplicação mantêm o `EXECUTE` padrão (`PUBLIC`). Nenhuma é `SECURITY DEFINER`.
+
+Os gatilhos do MFA rodam com o papel de quem executa. O que eles leem, travam (`FOR SHARE` exige
+`UPDATE` em alguma coluna da tabela travada) e gravam (o encerramento de desafio expirado, `closed_at`)
+está coberto pelos privilégios acima. `torres_app` recebe tudo isso só por herança de `torres_runtime`.
 
 **Regra para migrations futuras:** toda tabela nova em `iam`, `tenancy` ou `vistoria` precisa de uma
 decisão explícita na própria migration. Ou ela recebe `GRANT ... TO torres_runtime` só com o que a API

@@ -67,7 +67,10 @@ describe("migration add-tenant-switch-audit", () => {
     const iam = files.find((name) => name.endsWith("_create-iam-schema"))!;
     const sql = executable(await readFile(path.join(MIGRATIONS_DIR, `${iam}.sql`), "utf8"));
     expect(eventValues(sql.slice(0, sql.search(/DROP SCHEMA|$/)))).toEqual(ORIGINAL_EVENTS);
-    for (const name of files.filter((file) => !file.endsWith(`_${NAME}`))) {
+    // Só as anteriores: migrations posteriores que estendem o CHECK repetem a lista inteira (superconjunto).
+    const own = files.findIndex((file) => file.endsWith(`_${NAME}`));
+    expect(own).toBeGreaterThan(0);
+    for (const name of files.slice(0, own)) {
       const content = await readFile(path.join(MIGRATIONS_DIR, `${name}.sql`), "utf8");
       expect(content, name).not.toContain("tenant_switched");
     }
