@@ -32,8 +32,8 @@ Levantados das consultas atuais em `server/src` (nenhum além do necessário):
 | `iam.memberships`, `iam.platform_admins`, `tenancy.tenants` | `SELECT` | identidade e escopo |
 | `iam.auth_events` | `INSERT`; `SELECT (id)` | trilha só de acréscimo. O `SELECT` vale só para a coluna `id`, exigida pelo `RETURNING id` do login, do logout e da troca de empresa: a API recupera o identificador gerado e não lê conta, evento, IP nem sessão |
 | `iam.auth_attempts` | `SELECT`, `INSERT`; `UPDATE (attempt_count, last_attempt_at)` | limite de tentativas (`ON CONFLICT DO UPDATE`) |
-| `iam.mfa_totp_factors` | `SELECT`; `INSERT (account_id, secret_ciphertext, secret_nonce, key_version)`; `UPDATE (status, confirmed_at, last_used_step, last_used_at, disabled_at)` | cadastro, confirmação, uso e desativação do TOTP. Recifragem (troca de `key_version`) é só administrativa |
-| `iam.mfa_recovery_codes` | `SELECT`; `INSERT (account_id, factor_id, code_hash, key_version)`; `UPDATE (used_at, revoked_at)` | lote de códigos, uso único, revogação |
+| `iam.mfa_totp_factors` | `SELECT`; `INSERT (id, account_id, secret_ciphertext, secret_nonce, key_version)`; `UPDATE (status, last_used_step)` | cadastro, confirmação e uso do TOTP. O `id` (migration `grant-runtime-mfa-factor-id`, P1.5.2.3) é gerado pela API porque o AAD do segredo cifrado inclui o fator. `confirmed_at`, `last_used_at` e `disabled_at` são carimbados pelo gatilho; o UPDATE delas foi revogado (`revoke-runtime-mfa-stamped-columns`). Recifragem e desativação de fator ativo são administrativas |
+| `iam.mfa_recovery_codes` | `SELECT`; `INSERT (account_id, factor_id, code_hash, key_version)`; `UPDATE (used_at)` | lote de códigos e uso único. O UPDATE de `revoked_at` foi revogado (`revoke-runtime-mfa-stamped-columns`): a API não revoga códigos |
 | `iam.mfa_challenges` | `SELECT` (sem `ip_hash`, `user_agent_hash`); `INSERT (account_id, purpose, token_hash, bootstrap_id, expires_at, ip_hash, user_agent_hash)`; `UPDATE (attempt_count, consumed_at, closed_at)` | desafio de login e de cadastro, separado da sessão; `closed_at` encerra desafio expirado |
 | `iam.mfa_bootstrap_authorizations` | `SELECT` (sem `issued_by_account_id`); `UPDATE (consumed_at)` | consumo da autorização no primeiro cadastro de administrador. **Sem `INSERT`**: a emissão é administrativa |
 | `vistoria.inspection_types` | `SELECT` | catálogo |
@@ -42,7 +42,9 @@ Levantados das consultas atuais em `server/src` (nenhum além do necessário):
 | `vistoria.inspection_events` | `INSERT` | trilha só de acréscimo |
 
 Fica de fora, de propósito:
-- `DELETE` e `TRUNCATE` em qualquer tabela;
+- `DELETE` e `TRUNCATE` em qualquer tabela. A limpeza dos cadastros TOTP abandonados (P1.5.2.3, M7) é
+  administrativa, com o papel de migrations, e um gatilho só aceita excluir cadastro abandonado (ver
+  `docs/backend-mfa.md`, "Retenção");
 - `REFERENCES`, `TRIGGER`, `CREATE` em esquemas e no banco;
 - propriedade de objetos e `GRANT OPTION`;
 - `iam.one_time_tokens`, que nenhum código usa;

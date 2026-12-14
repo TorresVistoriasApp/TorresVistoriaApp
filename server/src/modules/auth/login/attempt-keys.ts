@@ -17,7 +17,7 @@ import { Secret } from "../../../config/secret.ts";
  * a chave do contador por IP.
  */
 
-export const ATTEMPT_KEY_PURPOSES = ["login_email", "login_ip", "audit_ip"] as const;
+export const ATTEMPT_KEY_PURPOSES = ["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip"] as const;
 export type AttemptKeyPurpose = (typeof ATTEMPT_KEY_PURPOSES)[number];
 
 const HKDF_INFO_PREFIX = "torres-api/auth-rate-limit/v1/";
@@ -29,6 +29,10 @@ export interface AttemptKeys {
   loginIp(ip: string | undefined): Buffer;
   /** `ip_hash` de `iam.auth_events`. */
   auditIp(ip: string | undefined): Buffer;
+  /** `key_hash` do escopo `mfa_account` (P1.5.2.3): id da conta (UUID, em minúsculas). */
+  mfaAccount(accountId: string): Buffer;
+  /** `key_hash` do escopo `mfa_ip` (P1.5.2.3): mesmo critério de IP do login, subchave própria. */
+  mfaIp(ip: string | undefined): Buffer;
 }
 
 function deriveSubkey(master: Buffer, purpose: AttemptKeyPurpose): Buffer {
@@ -48,6 +52,8 @@ export function createAttemptKeys(masterKey: Secret<Buffer>): AttemptKeys {
     loginEmail: (normalizedEmail) => mac("login_email", normalizedEmail),
     loginIp: (ip) => mac("login_ip", normalizeClientIp(ip)),
     auditIp: (ip) => mac("audit_ip", normalizeClientIp(ip)),
+    mfaAccount: (accountId) => mac("mfa_account", String(accountId).toLowerCase()),
+    mfaIp: (ip) => mac("mfa_ip", normalizeClientIp(ip)),
   };
 }
 

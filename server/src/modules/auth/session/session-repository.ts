@@ -36,7 +36,9 @@ export type SessionRevokedReason =
    * automática desde a P1.3.3B.2. Reservado a uma revogação manual/administrativa
    * de família (`revokeSessionFamily`) decidida fora do fluxo de requisição.
    */
-  | "token_reuse";
+  | "token_reuse"
+  /** MFA da conta alterado (ativado ou desativado): revoga as OUTRAS sessões (D13, P1.5.2.3; CHECK de create-iam-mfa). */
+  | "mfa_changed";
 
 export interface SessionRecord {
   id: string;

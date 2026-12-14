@@ -77,9 +77,22 @@ describe("HMAC com separação de finalidade", () => {
     expect(keys.loginIp("2001:db8:1:3::1")).not.toEqual(keys.loginIp("2001:db8:1:2::1"));
   });
 
-  it("chave mestra curta é recusada; as três finalidades são fixas", () => {
+  it("chave mestra curta é recusada; as finalidades são fixas (P1.5.2.3: + mfa_account e mfa_ip)", () => {
     expect(() => createAttemptKeys(new Secret(Buffer.alloc(16, 1)))).toThrow(RangeError);
-    expect(ATTEMPT_KEY_PURPOSES).toEqual(["login_email", "login_ip", "audit_ip"]);
+    expect(ATTEMPT_KEY_PURPOSES).toEqual(["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip"]);
+  });
+
+  it("MFA (P1.5.2.3): subchaves próprias, que não coincidem com as do login nem da auditoria", () => {
+    const ip = "192.0.2.10";
+    const account = "0b6c6f2e-8f6a-4f3e-9c1d-2a7b5e4d3c21";
+    const all = [keys.loginIp(ip), keys.auditIp(ip), keys.mfaIp(ip), keys.loginEmail(account), keys.mfaAccount(account)].map((key) =>
+      key.toString("hex"),
+    );
+    expect(new Set(all).size).toBe(all.length);
+    // Conta normalizada em minúsculas; IP com o mesmo critério do login.
+    expect(keys.mfaAccount(account.toUpperCase())).toEqual(keys.mfaAccount(account));
+    expect(keys.mfaIp("::ffff:192.0.2.10")).toEqual(keys.mfaIp(ip));
+    expect(keys.mfaAccount(account)).toHaveLength(32);
   });
 
   it("chave efêmera: 32 bytes aleatórios e mascarada em logs", () => {

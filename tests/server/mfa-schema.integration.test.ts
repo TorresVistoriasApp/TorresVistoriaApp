@@ -20,6 +20,11 @@ import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, typ
  *
  * Pré-condições (P1.5.1, docs/backend-database-roles.md): grupo torres_runtime existente e o papel de
  * teste com SET para ele. Sem elas a suíte FALHA.
+ *
+ * Escopo (P1.5.2.3): as migrations são aplicadas ATÉ create-iam-mfa, para exercitar os gatilhos e os
+ * GRANTs DESTA migration como foram desenhados (inclusive UPDATEs de colunas carimbadas pelo banco, que
+ * a migration revoke-runtime-mfa-stamped-columns retirou depois do papel de execução). Os privilégios
+ * FINAIS, com todas as migrations, são verificados em mfa-service.integration.test.ts.
  */
 
 const resolution = resolveTestDatabaseUrl(process.env.TORRES_TEST_DATABASE_URL);
@@ -43,6 +48,7 @@ async function sqlState(client: pg.Client, text: string, values: unknown[] = [])
 }
 
 describe.skipIf(resolution.status === "absent")("estrutura do MFA no PostgreSQL (integração, banco temporário)", () => {
+  let subset: MigrationSubset;
   let temp: TemporaryDatabase;
   let owner: pg.Client;
   let runtime: pg.Client;
@@ -204,7 +210,9 @@ describe.skipIf(resolution.status === "absent")("estrutura do MFA no PostgreSQL 
     if (!group.rows[0]!.can_set) throw new Error("Pré-condição: o papel de teste precisa de SET para torres_runtime.");
 
     config = loadConfig({ NODE_ENV: "test", DATABASE_URL: temp.url, DATABASE_TLS: "disable" }).database!;
-    await runMigrations({ config, direction: "up", logger });
+    // Até create-iam-mfa (ver o cabeçalho): gatilhos e GRANTs desta migration, como desenhados.
+    subset = await migrationsUpTo(NAME);
+    await runMigrations({ config, direction: "up", logger, dir: subset.dir });
     runtime = new pg.Client({ ...temp.clientConfig, options: `-c role=${RUNTIME_GROUP}` });
     await runtime.connect();
   });
@@ -214,6 +222,7 @@ describe.skipIf(resolution.status === "absent")("estrutura do MFA no PostgreSQL 
       for (const client of extraClients) await client.end().catch(() => undefined);
       await runtime?.end();
       await owner?.end();
+      await subset?.remove();
     } finally {
       await temp?.drop();
     }
