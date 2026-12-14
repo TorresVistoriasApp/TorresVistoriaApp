@@ -577,6 +577,143 @@ Em ordem, logo depois de `20261214120000000_revoke-runtime-mfa-stamped-columns`,
 - `mfa-service.integration.test.ts`: os limites por falhas da sessão no PostgreSQL, inclusive 6
   tentativas erradas simultâneas.
 
+## Elevação MFA e sessões (P1.5.2.5)
+
+### MFA no login × elevação recente
+
+- `iam.sessions.mfa_verified_at` registra que a sessão passou pelo segundo fator **no login**. É nível de
+  identidade: em production, administrador da plataforma e SUPER_ADMIN só valem com ele (D2/B2). Vale pela
+  sessão inteira (até 12 h) e é copiado na troca de empresa. **Não** prova que o MFA é recente.
+- A **elevação** (`iam.session_mfa_elevations`, migration `create-session-mfa-elevations`) é a prova recente
+  do segundo fator, exigida por operações sensíveis:
+  - prazo: **10 minutos** definidos pela API; o banco impõe o teto de **15 minutos** (CHECK);
+  - fixa: **nunca** é renovada pelo uso; o toque da sessão não muda `expires_at`;
+  - fontes:
+    - `login`: o login concluído com MFA cria uma elevação inicial de 10 min;
+    - `totp`: o código precisa de passo novo, então o código usado no login não serve de novo;
+    - `recovery_code`: o código é consumido definitivamente;
+  - uma linha por prova; o token da sessão **não** é trocado ao elevar.
+
+### Regras do banco (para qualquer papel)
+
+- **Vínculo:** a elevação pertence à sessão **e** à conta dela, pela FK composta `(session_id, account_id)` →
+  `iam.sessions (id, account_id)`. Para isso, `UNIQUE (id, account_id)` em `iam.sessions`.
+- **Criação:**
+  - `created_at` vem do relógio do banco;
+  - a sessão precisa existir, ser da mesma conta, não estar revogada, estar dentro dos dois prazos e ter
+    conta ativa; ela é travada `FOR SHARE`, então uma revogação concorrente espera ou já é vista;
+  - a conta precisa ter fator TOTP ativo;
+  - a elevação nasce sem revogação.
+- **Depois de criada:** imutável. Só `revoked_at` muda, de NULL para o relógio do banco, **uma** vez.
+- **Revogação da sessão** (logout, troca de empresa, rotação, revogação pela conta): um gatilho revoga as
+  elevações abertas dela na mesma instrução. Por isso a sessão nova da troca de empresa **não** herda
+  elevação.
+- **Ordem de travas:** sessão, depois elevação.
+- **Validade efetiva** (o que a API consulta): elevação não revogada, `expires_at` no futuro **e** sessão
+  ativa. Uma sessão pode expirar por inatividade antes da elevação.
+- **Privilégios do papel de execução:**
+  - `SELECT`;
+  - `INSERT` só de `session_id`, `account_id`, `source`, `expires_at`;
+  - `UPDATE` só de `revoked_at`;
+  - sem `DELETE` nem `TRUNCATE`; `torres_app` só por herança. A limpeza de elevações antigas será
+    administrativa.
+
+### Prova vinculada (migration `bind-session-mfa-elevation-proofs`)
+
+**Sessão nascida do login com MFA.** `iam.sessions` guarda a prova que a originou:
+- **Campos:** `mfa_challenge_id`, `mfa_factor_id` e exatamente um entre `mfa_totp_step` e
+  `mfa_recovery_code_id`, com FKs compostas pela conta.
+- **Sem prova:** os quatro campos ficam nulos. É o caso da sessão convencional e das sucessoras de rotação ou
+  troca de empresa, que copiam `mfa_verified_at` mas **nunca** estas referências. Com prova,
+  `mfa_verified_at` é obrigatório.
+- **A criação da sessão consome o desafio.** O gatilho `sessions_mfa_proof` faz o `UPDATE` de
+  `consumed_at` na mesma instrução; o gatilho do desafio confere prazo e tentativas. Por construção:
+  - um desafio já consumido por outra transação, ou por outra sessão, é recusado;
+  - a sessão nunca nasce antes do consumo;
+  - o serviço **não** consome o desafio separadamente (mudança da P1.5.2.5.2 em `mfa-login-service.ts`).
+- **Prova:** fator **ativo** da conta e passo TOTP igual a `last_used_step`, ou código de recuperação do mesmo
+  fator usado e não revogado. A prova precisa ter sido gravada nesta transação ou depois do início dela
+  (`>= now()`), e há no máximo 30 s.
+- **Uso único:** `UNIQUE (mfa_challenge_id)`, `UNIQUE (mfa_factor_id, mfa_totp_step)` e
+  `UNIQUE (mfa_recovery_code_id)`.
+- **Imutabilidade:** as referências não mudam; a API nem tem `UPDATE` nessas colunas.
+
+**Elevação.** Cada elevação aponta para a prova dela:
+
+| Fonte | Campos obrigatórios | O banco confere |
+|---|---|---|
+| `totp` | `factor_id`, `totp_step` | fator ativo da conta; `totp_step` = `last_used_step`, gravado há no máximo 30 s |
+| `recovery_code` | `factor_id`, `recovery_code_id` | código do mesmo fator e conta, usado (não revogado) há no máximo 30 s |
+| `login` | `factor_id`, `login_challenge_id` e exatamente um entre `totp_step` e `recovery_code_id` | **igualdade exata** com a prova gravada na sessão (desafio, fator e passo ou código) e `mfa_verified_at` preenchido; desafio consumido há no máximo 30 s, como proteção adicional |
+
+- **Uso único:** `UNIQUE (factor_id, totp_step)` (o passo do login não vira elevação `totp`),
+  `UNIQUE (recovery_code_id)` e `UNIQUE (login_challenge_id)`. Duas transações com a mesma prova: a segunda
+  espera no índice único e recebe 23505.
+- **Imutabilidade:** os campos da prova não mudam.
+
+**FKs verificadas no COMMIT.** Todas as FKs das provas, de sessões e de elevações para fatores, códigos e
+desafios, são `DEFERRABLE INITIALLY DEFERRED`:
+- A exclusão de uma conta funciona qualquer que seja a ordem em que o PostgreSQL executa as cascatas. Essa
+  ordem segue o nome dos gatilhos internos e pode mudar de banco para banco.
+- Apagar sozinho um desafio ou um código que é prova falha no **COMMIT** (23503). Um fator ativo nem chega lá:
+  o gatilho do fator recusa.
+- A limpeza de desafios **pula** os que são prova de uma sessão ou de uma elevação.
+
+**Ordem de travas:** desafio (login) → conta (só cadastro) → fator → códigos de recuperação → sessão → elevação.
+O consumo do desafio no gatilho da sessão trava uma linha que o serviço já travou antes. Os gatilhos só leem
+fator e código, e as FKs tomam `KEY SHARE`. Nenhuma inversão.
+
+**Privilégios:**
+- Sessões: as colunas novas entram no `INSERT` da tabela, que já existia; sem `UPDATE` nelas.
+- Elevações: `INSERT` só nas quatro colunas da prova.
+- O consumo feito pelo gatilho usa o `UPDATE (consumed_at)` que a API já tinha.
+- Sem `SECURITY DEFINER`.
+
+**Rollback:** o Up recusa se houver elevação gravada. O Down recusa se houver elevação ou sessão com prova.
+Nada é apagado.
+
+**Limite de segurança.** O banco não confere o código TOTP: o segredo é cifrado com chaves da API.
+- **O vínculo protege contra erros da aplicação:**
+  - elevação ou sessão sem prova;
+  - prova reaproveitada, de outra conta ou de outro fator;
+  - prova antiga;
+  - desafio de outra sessão;
+  - duas sessões ou elevações da mesma verificação.
+- **Não protege contra uma API comprometida:** ela pode avançar o passo ou marcar um código como usado sem
+  conhecê-lo.
+
+**Pendente (P1.5.2.5.3):** a elevação inicial de 10 min criada pelo login com MFA (fonte `login`, na mesma
+transação) ainda não é gravada pelo serviço. O banco já aceita.
+
+### Eventos e motivos (migration `allow-session-management-events`)
+
+- Eventos novos para a API: `mfa_elevated` (novo no CHECK), `session_revoked` e `logout_all` (já
+  existiam no CHECK; agora a política do M5 os aceita do papel de execução).
+- Motivo de revogação novo: `user_revoked`, quando a própria conta revoga esta sessão a partir de outra.
+  Nenhum motivo existente mudou.
+
+### Rótulo do dispositivo (migration `add-session-client-label`)
+
+- `iam.sessions.client_label`: rótulo genérico derivado no servidor (ex.: "Chrome · Windows",
+  "Safari · iOS"), de 1 a 64 caracteres, sem caracteres de controle, opcional.
+- Nunca o User-Agent completo nem IP. É só informativo: **não** é fator de autenticação.
+- O papel de execução grava o rótulo na criação da sessão (`INSERT` da tabela) e não o altera depois. A
+  rotação e a troca de empresa devem copiá-lo (P1.5.2.5.4).
+
+### Risco temporário: `mfa_verified_at`
+
+O papel de execução tem `INSERT` na tabela inteira de `iam.sessions`.
+- **O que o banco já garante:** uma sessão **com** prova (`mfa_challenge_id` e os demais campos) só nasce
+  consumindo um desafio de login válido da conta, com prova recente gravada na mesma transação ("Prova
+  vinculada").
+- **O que continua possível:** dentro das permissões atuais, a API ainda pode criar uma sessão com
+  `mfa_verified_at` preenchido e **sem** prova. É o que a rotação e a troca de empresa fazem legitimamente,
+  copiando o carimbo da sessão anterior. A garantia, nesse caso, depende do serviço.
+- **Proposta para depois:** exigir que `mfa_verified_at` sem prova só exista em sessão da mesma família de
+  uma sessão anterior. Fica para quando o desenho da rotação estiver definido, porque muda o preparo de vários
+  testes existentes.
+- A elevação **não** depende de `mfa_verified_at`: a de login exige a prova gravada na sessão.
+
 ## Próximas etapas
 
 - Pendências da P1.5.2.4:

@@ -307,9 +307,9 @@ export function createMemoryMfa(initialNowMs = Date.UTC(2026, 11, 11, 15, 0, 7))
         const factor = state.factors.find((item) => item.id === input.factorId);
         if (factor?.status !== "active") throw new SimulatedDatabaseError("23514");
         consumable[0]!.usedAt = now();
-        return "consumed";
+        return { status: "consumed", codeId: consumable[0]!.id };
       }
-      return matching.some((code) => code.usedAt !== null) ? "already_used" : "not_found";
+      return { status: matching.some((code) => code.usedAt !== null) ? "already_used" : "not_found" };
     },
 
     async countUsableRecoveryCodes(q, input) {

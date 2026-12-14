@@ -670,8 +670,11 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
   // M5: RLS de iam.auth_events
   // -------------------------------------------------------------------------
 
-  describe("M5 — matriz dos 25 eventos de iam.auth_events", () => {
-    /** Os 25 eventos do CHECK e o resultado esperado para o papel de execução ("ok" = a API grava). */
+  describe("M5 — matriz dos eventos de iam.auth_events (26 desde a P1.5.2.5.2)", () => {
+    /**
+     * Os eventos do CHECK e o resultado esperado para o papel de execução ("ok" = a API grava). A P1.5.2.5.2
+     * (allow-session-management-events) acrescentou mfa_elevated e liberou session_revoked e logout_all.
+     */
     const MATRIX: Array<[event: string, runtime: "ok" | "42501"]> = [
       ["login_succeeded", "ok"],
       ["login_failed", "ok"],
@@ -684,8 +687,9 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       ["mfa_recovery_used", "ok"],
       ["mfa_challenge_issued", "ok"],
       ["mfa_lockout", "ok"],
-      ["logout_all", "42501"],
-      ["session_revoked", "42501"],
+      ["mfa_elevated", "ok"],
+      ["logout_all", "ok"],
+      ["session_revoked", "ok"],
       ["password_changed", "42501"],
       ["password_reset_requested", "42501"],
       ["password_reset_completed", "42501"],
@@ -716,7 +720,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
           ]);
     const priv = async (text: string) => (await harness.owner.query<{ ok: boolean }>(`SELECT ${text} AS ok`)).rows[0]!.ok;
 
-    it("a matriz cobre exatamente os 25 eventos do CHECK; os 11 permitidos são exatamente os da política de INSERT", async () => {
+    it("a matriz cobre exatamente os 26 eventos do CHECK; os 14 permitidos são exatamente os da política de INSERT", async () => {
       const check = await harness.owner.query<{ def: string }>(
         "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'auth_events_event_check' AND conrelid = 'iam.auth_events'::regclass",
       );
@@ -727,7 +731,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       );
       const allowed = [...policy.rows[0]!.with_check.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
       expect(allowed).toEqual(MATRIX.filter(([, runtime]) => runtime === "ok").map(([event]) => event).sort());
-      expect(allowed).toHaveLength(11);
+      expect(allowed).toHaveLength(14);
     });
 
     it.each(MATRIX)("evento %s: torres_runtime → %s; o dono grava sempre (RLS sem FORCE)", async (event, expected) => {
@@ -1336,8 +1340,17 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
     };
   };
 
-  it("ordem por carimbo (checkOrder): as cinco da P1.5.2.4 por último; cada Down recusa quando perderia informação; sem isso desfaz as cinco e o Up reaplica igual", async () => {
-    const applied = (await owner!.query<{ name: string }>("SELECT name FROM public.pgmigrations ORDER BY id")).rows.map((r) => r.name).slice(-6);
+  it("ordem por carimbo (checkOrder): as cinco da P1.5.2.4 em sequência; cada Down recusa quando perderia informação; sem isso desfaz as cinco e o Up reaplica igual", async () => {
+    // As quatro da P1.5.2.5.2 vêm depois: saem primeiro (sem dados, o Down delas passa).
+    const history = async () => (await owner!.query<{ name: string }>("SELECT name FROM public.pgmigrations ORDER BY id")).rows.map((r) => r.name);
+    expect((await history()).slice(-4)).toEqual([
+      "20261214170000000_create-session-mfa-elevations",
+      "20261214170100000_allow-session-management-events",
+      "20261214170200000_add-session-client-label",
+      "20261214180000000_bind-session-mfa-elevation-proofs",
+    ]);
+    await runMigrations({ config: config.database, direction: "down", count: 4, logger: silent });
+    const applied = (await history()).slice(-6);
     expect(applied).toEqual([
       "20261214120000000_revoke-runtime-mfa-stamped-columns",
       "20261214120100000_restrict-runtime-auth-events",

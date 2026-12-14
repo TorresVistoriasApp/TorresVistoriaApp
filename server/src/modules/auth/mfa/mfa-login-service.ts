@@ -1,13 +1,12 @@
 import type { MfaConfig, SessionConfig } from "../../../config/env.ts";
-import type { Database } from "../../../infra/database/postgres.ts";
+import { DatabaseQueryError, type Database } from "../../../infra/database/postgres.ts";
 import type { AttemptKeys } from "../login/attempt-keys.ts";
-import { createLoginSession, findLoginAccountById, type CreatedLoginSession, type LoginAccountFacts } from "../login/login-repository.ts";
+import { createLoginSession, findLoginAccountById, type CreatedLoginSession, type LoginAccountFacts, type LoginMfaProof } from "../login/login-repository.ts";
 import { decideLoginIdentity, type LoginIdentity, type LoginMfaChallenges } from "../login/login-service.ts";
 import type { AuthProduct } from "../products.ts";
 import type { IssuedSession, SessionPrincipal } from "../session/session-service.ts";
 import { generateSessionToken, hashSessionToken, isWellFormedSessionToken, type RandomSource } from "../session/session-token.ts";
 import {
-  consumeLoginChallenge,
   countMfaAttempt,
   findLoginChallenge,
   incrementChallengeAttempt,
@@ -30,8 +29,9 @@ import { createMfaVerifier } from "./mfa-verification.ts";
  *    (token opaco de 256 bits; o banco guarda só o SHA-256), 5 min, até 5 tentativas, uso único.
  * 2. `verify`: o token (cookie HttpOnly) é resolvido NO BANCO; a conta vem do desafio, nunca do cliente.
  *    Na MESMA transação: trava o desafio → trava o fator → confere TOTP (bloqueio de reuso) ou consome um
- *    código de recuperação → consome o desafio → refaz a identidade pelos fatos do banco → cria a sessão
- *    com `mfa_verified_at` (e revoga a sessão anterior do cookie, se for da mesma conta) → audita.
+ *    código de recuperação → refaz a identidade pelos fatos do banco → cria a sessão com `mfa_verified_at`
+ *    e a prova (desafio, fator, passo ou código); a criação CONSOME o desafio no banco (gatilho
+ *    sessions_mfa_proof, P1.5.2.5.2) → revoga a sessão anterior do cookie, se for da mesma conta → audita.
  *    Qualquer erro no meio desfaz tudo (nenhum código gasto, nenhum desafio consumido, nenhuma sessão).
  *    Código errado ou reutilizado: a transação grava SÓ a tentativa no desafio, a falha da conta e
  *    `mfa_failed` (e `mfa_lockout` na 5ª falha da janela).
@@ -185,13 +185,17 @@ export function createMfaLoginService(options: MfaLoginServiceOptions): MfaLogin
           // 2b. limite de novo, agora em série com toda prova da conta (exato sob concorrência); nada gravado
           const limited = await guard.check(tx, keys);
           if (limited) return { ok: false, kind: "rate_limited", scope: "mfa_account", retryAfterMs: limited.retryAfterMs };
-          // 3. código (TOTP com reuso bloqueado, ou código de recuperação consumido)
+          // 3. código (TOTP com reuso bloqueado, ou código de recuperação consumido); a prova vai para a sessão
+          let mfaProof: LoginMfaProof;
           try {
             if (proof.type === "totp") {
               const nowMs = await repo.databaseNowMs(tx);
-              await verifier.recordTotpUse(tx, factor, verifier.acceptTotp(factor, proof.code, nowMs));
+              const step = verifier.acceptTotp(factor, proof.code, nowMs);
+              await verifier.recordTotpUse(tx, factor, step);
+              mfaProof = { challengeId: challenge.id, factorId: factor.id, totpStep: step, recoveryCodeId: null };
             } else {
-              await verifier.consumeRecoveryCode(tx, factor, proof.code);
+              const recoveryCodeId = await verifier.consumeRecoveryCode(tx, factor, proof.code);
+              mfaProof = { challengeId: challenge.id, factorId: factor.id, totpStep: null, recoveryCodeId };
             }
           } catch (error) {
             if (error instanceof MfaServiceError && (error.reason === "invalid_code" || error.reason === "code_already_used")) {
@@ -203,11 +207,11 @@ export function createMfaLoginService(options: MfaLoginServiceOptions): MfaLogin
             }
             throw error;
           }
-          // 4. desafio consumido (uso único)
-          if (!(await consumeLoginChallenge(tx, challenge))) throw new LoginAbort("challenge_unusable");
-          // 5. identidade refeita no banco, com a política de MFA satisfeita
+          // 4. identidade refeita no banco, com a política de MFA satisfeita
           const identity = decideIdentity(await findLoginAccountById(tx, challenge.accountId, MFA_SATISFIED));
-          // 6. sessão com mfa_verified_at (+ revogação da anterior da mesma conta + login_succeeded)
+          // 5. sessão com mfa_verified_at e a prova gravada (+ revogação da anterior da mesma conta + login_succeeded).
+          //    P1.5.2.5.2: a CRIAÇÃO da sessão consome o desafio (gatilho sessions_mfa_proof): uso único e vínculo
+          //    sessão ↔ desafio ↔ prova no banco. Desafio já consumido ou encerrado → 23514 → desafio inutilizável.
           const token = generateSessionToken(options.random);
           const profile = sessionConfig.products[input.product];
           const created = await createLoginSession(tx, {
@@ -221,7 +225,10 @@ export function createMfaLoginService(options: MfaLoginServiceOptions): MfaLogin
               input.previousToken !== null && isWellFormedSessionToken(input.previousToken) ? hashSessionToken(input.previousToken) : null,
             ipHash,
             ...MFA_SATISFIED,
-            mfaVerified: true,
+            mfaProof,
+          }).catch((error: unknown) => {
+            if (error instanceof DatabaseQueryError && error.code === "PG_23514") throw new LoginAbort("challenge_unusable");
+            throw error;
           });
           if (!created) throw new LoginAbort("account_not_eligible");
           await repo.recordEvent(tx, {

@@ -94,10 +94,13 @@ const P1524 = [
 ];
 
 describe("migrations da P1.5.2.4: identificadores e ordem", () => {
-  it("são as cinco últimas, em sequência, logo depois da P1.5.2.3, sem colisão de carimbo nem data futura", async () => {
+  it("são cinco, em sequência, logo depois da P1.5.2.3, sem colisão de carimbo nem data futura", async () => {
     const files = await listMigrationFiles();
-    expect(files.slice(-5)).toEqual(P1524);
-    expect(files[files.length - 6]).toBe("20261214120000000_revoke-runtime-mfa-stamped-columns");
+    // Contíguas (etapas posteriores vêm depois delas): a posição é relativa à primeira.
+    const first = files.indexOf(P1524[0]!);
+    expect(first).toBeGreaterThan(0);
+    expect(files.slice(first, first + 5)).toEqual(P1524);
+    expect(files[first - 1]).toBe("20261214120000000_revoke-runtime-mfa-stamped-columns");
     const stamps = files.map((file) => file.slice(0, file.indexOf("_")));
     expect(new Set(stamps).size).toBe(stamps.length);
     expect([...stamps].sort()).toEqual(stamps);
@@ -323,6 +326,9 @@ describe("SQL do desafio de login (texto)", () => {
     expect(sql).toContain("expires_at < clock_timestamp() -");
     expect(sql).toContain("FOR UPDATE SKIP LOCKED");
     expect(sql).toMatch(/LIMIT \$2/);
+    // P1.5.2.5.2: desafio que é prova de uma sessão ou de uma elevação de login fica (FKs verificadas no COMMIT).
+    expect(sql).toContain("AND NOT EXISTS (SELECT 1 FROM iam.sessions s WHERE s.mfa_challenge_id = x.id)");
+    expect(sql).toContain("AND NOT EXISTS (SELECT 1 FROM iam.session_mfa_elevations e WHERE e.login_challenge_id = x.id)");
   });
 
   it("prazo do desafio: 5 minutos, igual ao teto do cookie", () => {

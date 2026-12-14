@@ -41,7 +41,8 @@ export interface MfaVerifier {
   /** Grava o passo aceito (o fator precisa estar travado). */
   recordTotpUse(tx: MfaQuery, factor: MfaFactorRecord, step: number): Promise<void>;
   /** Consome um código de recuperação do fator JÁ travado (ordem: fator → códigos). */
-  consumeRecoveryCode(tx: MfaQuery, factor: MfaFactorRecord, code: unknown): Promise<void>;
+  /** Consome UM código de recuperação do fator; devolve o id do código consumido. */
+  consumeRecoveryCode(tx: MfaQuery, factor: MfaFactorRecord, code: unknown): Promise<string>;
   /** Trava o fator ATIVO da conta; sem ele, lança o motivo mais preciso. */
   lockActiveFactor(tx: MfaQuery, accountId: string): Promise<MfaFactorRecord>;
   /** Sem fator ativo: o motivo mais preciso (pendente, pendente expirado, desativado, nenhum). */
@@ -127,8 +128,9 @@ export function createMfaVerifier(options: { keys: MfaConfig; repository: MfaRep
       if (lookups.length === 0) throw fail("invalid_code");
       try {
         const outcome = await repo.consumeRecoveryCode(tx, { accountId: factor.accountId, factorId: factor.id, lookups });
-        if (outcome === "already_used") throw fail("code_already_used");
-        if (outcome !== "consumed") throw fail("invalid_code");
+        if (outcome.status === "already_used") throw fail("code_already_used");
+        if (outcome.status !== "consumed") throw fail("invalid_code");
+        return outcome.codeId;
       } finally {
         for (const lookup of lookups) lookup.hash.fill(0);
       }

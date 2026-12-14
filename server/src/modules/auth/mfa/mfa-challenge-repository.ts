@@ -67,11 +67,15 @@ export const COUNT_MFA_ATTEMPT_SQL = `INSERT INTO iam.auth_attempts AS aa (scope
 /**
  * ADMINISTRATIVA (retenção): exclui desafios expirados há mais que a retenção. Todo desafio expira em até
  * 5 min, então isso só alcança desafios que não valem mais; o gatilho de retenção confere de novo.
+ * P1.5.2.5.2: desafio que é prova de uma sessão (iam.sessions.mfa_challenge_id) ou de uma elevação de login
+ * fica: as FKs da prova são verificadas no COMMIT, e excluí-lo derrubaria o lote inteiro (23503).
  */
 export const DELETE_EXPIRED_CHALLENGES_SQL = `DELETE FROM iam.mfa_challenges AS c
  WHERE c.id IN (
          SELECT x.id FROM iam.mfa_challenges x
           WHERE x.expires_at < clock_timestamp() - ${MS("$1")}
+            AND NOT EXISTS (SELECT 1 FROM iam.sessions s WHERE s.mfa_challenge_id = x.id)
+            AND NOT EXISTS (SELECT 1 FROM iam.session_mfa_elevations e WHERE e.login_challenge_id = x.id)
           ORDER BY x.expires_at
           LIMIT $2
             FOR UPDATE SKIP LOCKED

@@ -108,7 +108,8 @@ export interface RecoveryCodeLookup {
   hash: Buffer;
 }
 
-export type RecoveryCodeConsumption = "consumed" | "already_used" | "not_found";
+/** `consumed` traz o id do código consumido (P1.5.2.5.2: a prova é gravada na sessão do login). */
+export type RecoveryCodeConsumption = { status: "consumed"; codeId: string } | { status: "already_used" } | { status: "not_found" };
 
 export interface FactorToReencrypt {
   id: string;
@@ -521,11 +522,11 @@ const sqlRepository: MfaRepository = {
 
   async consumeRecoveryCode(tx, input) {
     const [versions, hashes] = lookupArrays(input.lookups);
-    const consumed = await tx.query(CONSUME_RECOVERY_CODE_SQL, [input.accountId, input.factorId, versions, hashes]);
+    const consumed = await tx.query<{ id: string }>(CONSUME_RECOVERY_CODE_SQL, [input.accountId, input.factorId, versions, hashes]);
     if (consumed.rows.length > 1) throw new Error("consumeRecoveryCode: mais de um código consumido na mesma tentativa.");
-    if (consumed.rows.length === 1) return "consumed";
+    if (consumed.rows.length === 1) return { status: "consumed", codeId: consumed.rows[0]!.id };
     const state = await tx.query<{ used: boolean }>(FIND_RECOVERY_CODE_STATE_SQL, [input.accountId, input.factorId, versions, hashes]);
-    return state.rows.some((row) => row.used === true) ? "already_used" : "not_found";
+    return { status: state.rows.some((row) => row.used === true) ? "already_used" : "not_found" };
   },
 
   async countUsableRecoveryCodes(q, input) {

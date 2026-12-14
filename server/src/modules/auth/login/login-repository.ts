@@ -254,12 +254,15 @@ export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
   ),
   created AS (
     INSERT INTO iam.sessions AS s
-      (account_id, token_hash, principal_type, active_tenant_id, idle_expires_at, absolute_expires_at, mfa_verified_at)
+      (account_id, token_hash, principal_type, active_tenant_id, idle_expires_at, absolute_expires_at, mfa_verified_at,
+       mfa_challenge_id, mfa_factor_id, mfa_totp_step, mfa_recovery_code_id)
     SELECT e.id, $2, $3::text, $4::uuid,
            now() + LEAST(${MS("$5")}, ${MS("$6")}),
            now() + ${MS("$6")},
-           -- P1.5.2.4: só depois do segundo fator conferido no MESMO fluxo (desafio de login consumido).
-           CASE WHEN $11::boolean THEN now() END
+           -- P1.5.2.4/P1.5.2.5.2: mfa_verified_at só junto com a prova do segundo fator (o desafio). O gatilho
+           -- sessions_mfa_proof confere a prova e CONSOME o desafio nesta mesma instrução.
+           CASE WHEN $11::uuid IS NOT NULL THEN now() END,
+           $11::uuid, $12::uuid, $13::bigint, $14::uuid
       FROM eligible e
     RETURNING ${SESSION_COLUMNS}
   ),
@@ -299,10 +302,20 @@ export interface CreateLoginSessionInput {
   /** Política do ambiente (D2): PLATFORM_ADMIN não utilizável por sessão sem MFA. Sem padrão. */
   platformAdminRequiresMfa: boolean;
   /**
-   * P1.5.2.4: a sessão nasce com `mfa_verified_at` (desafio de MFA concluído neste fluxo). Só o serviço de
-   * login com MFA passa `true`, e então pode passar as políticas acima como `false` (MFA satisfeito).
+   * P1.5.2.4/P1.5.2.5.2: prova do segundo fator conferida NESTE fluxo. Com ela, a sessão nasce com
+   * `mfa_verified_at` e grava desafio, fator e passo TOTP ou código de recuperação; o gatilho do banco confere a
+   * prova e CONSOME o desafio (o serviço não o consome antes). Sem ela, nunca há `mfa_verified_at`. Só o
+   * serviço de login com MFA a passa, e então pode passar as políticas acima como `false` (MFA satisfeito).
    */
-  mfaVerified?: boolean;
+  mfaProof?: LoginMfaProof | null;
+}
+
+/** Prova do login com MFA gravada na sessão (exatamente um entre `totpStep` e `recoveryCodeId`). */
+export interface LoginMfaProof {
+  challengeId: string;
+  factorId: string;
+  totpStep: number | null;
+  recoveryCodeId: string | null;
 }
 
 export interface CreatedLoginSession {
@@ -315,6 +328,10 @@ export async function createLoginSession(db: LoginDb, input: CreateLoginSessionI
   if (typeof input.superAdminRequiresMfa !== "boolean" || typeof input.platformAdminRequiresMfa !== "boolean") {
     throw new TypeError("createLoginSession exige a política de MFA (superAdminRequiresMfa e platformAdminRequiresMfa).");
   }
+  const proof = input.mfaProof ?? null;
+  if (proof !== null && (proof.totpStep === null) === (proof.recoveryCodeId === null)) {
+    throw new TypeError("createLoginSession: a prova MFA exige exatamente um entre passo TOTP e código de recuperação.");
+  }
   const result = await db.query<SessionRow & { previous_revoked: number; audit_count: number }>(CREATE_LOGIN_SESSION_SQL, [
     input.accountId,
     input.tokenHash,
@@ -326,7 +343,10 @@ export async function createLoginSession(db: LoginDb, input: CreateLoginSessionI
     input.ipHash,
     input.superAdminRequiresMfa,
     input.platformAdminRequiresMfa,
-    input.mfaVerified === true,
+    proof?.challengeId ?? null,
+    proof?.factorId ?? null,
+    proof?.totpStep ?? null,
+    proof?.recoveryCodeId ?? null,
   ]);
   const row = result.rows[0];
   if (!row) return null;
