@@ -4,7 +4,9 @@ import { errorResponseRef } from "../../../http/error-response.ts";
 import { rateLimitedError } from "../../../http/security.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
 import { expireSessionCookie, issueSessionCookie } from "../auth-plugin.ts";
+import { clearMfaChallengeCookie, mfaChallengeCookieProfile, readMfaChallengeCookie, setMfaChallengeCookie } from "../http/mfa-challenge-cookie.ts";
 import { readSessionCookie, sessionCookieProfile } from "../http/session-cookie.ts";
+import type { MfaLoginService } from "../mfa/mfa-login-service.ts";
 import { MAX_PASSWORD_BYTES } from "../password/password-hasher.ts";
 import { TENANT_ROLES, type PrincipalLoader, type TenantRole } from "../principal/load-principal.ts";
 import type { AuthProduct } from "../products.ts";
@@ -33,9 +35,13 @@ export interface AuthRouteOptions {
   sessions: SessionService | null;
   principals: PrincipalLoader | null;
   sessionConfig: SessionConfig;
+  /** P1.5.2.4: segundo fator do login. `null` sem banco: a verificação responde 503. */
+  mfa?: MfaLoginService | null;
 }
 
 export const LOGIN_URL = "/api/v1/vistoria/auth/login";
+/** P1.5.2.4: conclui o login de conta com MFA (cookie do desafio + código). */
+export const MFA_VERIFY_URL = "/api/v1/vistoria/auth/mfa/verify";
 export const LOGOUT_URL = "/api/v1/vistoria/auth/logout";
 export const CURRENT_SESSION_URL = "/api/v1/vistoria/session";
 
@@ -44,6 +50,33 @@ const PRODUCT: AuthProduct = "vistoria";
 const PUBLIC_LOGIN = { reason: "login por senha: cria a sessão; ainda não existe sessão a exigir" } as const;
 const PUBLIC_LOGOUT = { reason: "logout idempotente: sessão ausente, revogada ou expirada também responde 204 e apaga o cookie" } as const;
 const PUBLIC_SESSION = { reason: "sessão atual: informa autenticado ou não autenticado sem responder 401" } as const;
+const PUBLIC_MFA_VERIFY = {
+  reason: "segundo fator do login: ainda não existe sessão; a conta vem do desafio emitido após a senha certa (cookie HttpOnly)",
+} as const;
+
+/** Exatamente UM: código TOTP ou código de recuperação. Qualquer outro campo é recusado (400). */
+const mfaVerifyBodySchema = {
+  type: "object",
+  minProperties: 1,
+  maxProperties: 1,
+  propertyNames: { enum: ["code", "recoveryCode"] },
+  properties: {
+    code: { type: "string", minLength: 1, maxLength: 16 },
+    recoveryCode: { type: "string", minLength: 1, maxLength: 64 },
+  },
+} as const;
+
+/** Login de conta com MFA ativo: sem sessão ainda; o desafio vai no cookie HttpOnly (nunca no corpo). */
+const mfaRequiredSchema = {
+  type: "object",
+  required: ["authenticated", "mfaRequired", "mfaExpiresAt"],
+  additionalProperties: false,
+  properties: {
+    authenticated: { type: "boolean", enum: [false] },
+    mfaRequired: { type: "boolean", enum: [true] },
+    mfaExpiresAt: { type: "string", format: "date-time" },
+  },
+} as const;
 
 /** Só `email` e `password`; qualquer outro campo é recusado com 400 (não removido em silêncio). */
 const loginBodySchema = {
@@ -120,6 +153,8 @@ const unavailable = () => new HttpError(503, "SERVICE_UNAVAILABLE", "Serviço te
 /** Mesma resposta para TODA falha de credencial (conta, senha, status, papel, MFA, vínculo). */
 const invalidCredentials = () => new HttpError(401, "INVALID_CREDENTIALS", "E-mail ou senha inválidos.");
 const invalidRequest = () => new HttpError(400, "VALIDATION_ERROR", "Requisição inválida.");
+/** Mesma resposta para TODA falha do segundo fator (código, desafio expirado/ausente/esgotado, conta). */
+const invalidMfa = () => new HttpError(401, "MFA_INVALID", "Código inválido ou verificação expirada. Faça login novamente se necessário.");
 
 /** Respostas de autenticação nunca são armazenadas por caches. */
 function noStore(reply: FastifyReply): void {
@@ -141,7 +176,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, opti
         tags: ["auth"],
         summary: "Login por e-mail e senha (cria a sessão e entrega o cookie)",
         body: loginBodySchema,
-        response: { 200: sessionViewSchema, 429: errorResponseRef, ...errorResponses },
+        response: { 200: { anyOf: [sessionViewSchema, mfaRequiredSchema] }, 429: errorResponseRef, ...errorResponses },
       },
     },
     async (request, reply) => {
@@ -157,7 +192,15 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, opti
         password: request.body.password,
         ip: request.ip,
         previousToken: cookie.status === "present" ? cookie.token : null,
+        userAgent: request.headers["user-agent"],
       });
+
+      if (!result.ok && result.kind === "mfa_required") {
+        // P1.5.2.4: senha certa, MFA ativo. Nenhuma sessão; o desafio vai no cookie HttpOnly (D1, D9).
+        setMfaChallengeCookie(reply, mfaChallengeCookieProfile(sessionConfig, PRODUCT), result.challenge.token, result.challenge.expiresAt);
+        request.log.info({ code: "LOGIN_MFA_REQUIRED", rehash: result.rehash, product: PRODUCT }, "login requires mfa");
+        return { authenticated: false, mfaRequired: true, mfaExpiresAt: result.challenge.expiresAt };
+      }
 
       if (!result.ok) {
         if (result.kind === "rate_limited") {
@@ -186,6 +229,59 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, opti
           product: PRODUCT,
         },
         "login succeeded",
+      );
+      return viewOf(result.issued.principal, result.identity);
+    },
+  );
+
+  app.post<{ Body: { code?: string; recoveryCode?: string } }>(
+    MFA_VERIFY_URL,
+    {
+      config: { auth: { public: PUBLIC_MFA_VERIFY } },
+      schema: {
+        tags: ["auth"],
+        summary: "Segundo fator do login (código TOTP ou de recuperação): cria a sessão e entrega o cookie",
+        body: mfaVerifyBodySchema,
+        response: { 200: sessionViewSchema, 429: errorResponseRef, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      if (!options.mfa) throw unavailable();
+      const challengeProfile = mfaChallengeCookieProfile(sessionConfig, PRODUCT);
+      const challenge = readMfaChallengeCookie(request.headers.cookie, challengeProfile);
+      const session = presentToken(request, sessionConfig);
+      const body = request.body;
+      const result = await options.mfa.verify({
+        product: PRODUCT,
+        token: challenge.status === "present" ? challenge.token : null,
+        proof: typeof body.code === "string" ? { type: "totp", code: body.code } : { type: "recovery_code", code: body.recoveryCode ?? "" },
+        ip: request.ip,
+        previousToken: session.status === "present" ? session.token : null,
+      });
+
+      if (!result.ok) {
+        if (result.kind === "rate_limited") {
+          request.log.info({ code: "MFA_LOGIN_RATE_LIMITED", scope: result.scope, product: PRODUCT }, "mfa login rate limited");
+          const error = rateLimitedError(result.retryAfterMs);
+          reply.header("retry-after", (error.details as { retryAfterSeconds: number }).retryAfterSeconds);
+          throw error;
+        }
+        if (result.kind === "unavailable") {
+          request.log.warn({ code: "MFA_LOGIN_UNAVAILABLE", reason: result.reason, product: PRODUCT }, "mfa login unavailable");
+          throw unavailable();
+        }
+        // Só o código do motivo: nunca código digitado, token ou identificadores.
+        request.log.info({ code: "MFA_LOGIN_FAILED", reason: result.reason, product: PRODUCT }, "mfa login failed");
+        if (result.challengeEnded) clearMfaChallengeCookie(reply, challengeProfile);
+        throw invalidMfa();
+      }
+
+      issueSessionCookie(reply, sessionConfig, result.issued);
+      clearMfaChallengeCookie(reply, challengeProfile);
+      request.log.info(
+        { code: "MFA_LOGIN_SUCCEEDED", method: result.method, principalType: result.identity.principalType, previousSessionRevoked: result.previousRevoked, product: PRODUCT },
+        "mfa login succeeded",
       );
       return viewOf(result.issued.principal, result.identity);
     },

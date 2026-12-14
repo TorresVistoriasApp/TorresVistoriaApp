@@ -17,7 +17,7 @@ import { Secret } from "../../../config/secret.ts";
  * a chave do contador por IP.
  */
 
-export const ATTEMPT_KEY_PURPOSES = ["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip"] as const;
+export const ATTEMPT_KEY_PURPOSES = ["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip", "audit_user_agent"] as const;
 export type AttemptKeyPurpose = (typeof ATTEMPT_KEY_PURPOSES)[number];
 
 const HKDF_INFO_PREFIX = "torres-api/auth-rate-limit/v1/";
@@ -33,6 +33,8 @@ export interface AttemptKeys {
   mfaAccount(accountId: string): Buffer;
   /** `key_hash` do escopo `mfa_ip` (P1.5.2.3): mesmo critério de IP do login, subchave própria. */
   mfaIp(ip: string | undefined): Buffer;
+  /** `user_agent_hash` do desafio de MFA (P1.5.2.4, D10: só auditoria). Ausente ou vazio → `null`. */
+  auditUserAgent(userAgent: string | undefined): Buffer | null;
 }
 
 function deriveSubkey(master: Buffer, purpose: AttemptKeyPurpose): Buffer {
@@ -54,6 +56,8 @@ export function createAttemptKeys(masterKey: Secret<Buffer>): AttemptKeys {
     auditIp: (ip) => mac("audit_ip", normalizeClientIp(ip)),
     mfaAccount: (accountId) => mac("mfa_account", String(accountId).toLowerCase()),
     mfaIp: (ip) => mac("mfa_ip", normalizeClientIp(ip)),
+    auditUserAgent: (userAgent) =>
+      typeof userAgent === "string" && userAgent.trim() !== "" ? mac("audit_user_agent", userAgent.trim().slice(0, 512)) : null,
   };
 }
 

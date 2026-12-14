@@ -268,11 +268,12 @@ não devolve a tentativa nem apaga a auditoria da falha.
 - **Tempo do TOTP:** relógio do banco (`clock_timestamp()`), igual para todas as instâncias da API.
 - **Prazo do cadastro:** o serviço recusa a confirmação a menos de 2 s do fim; o gatilho confere de novo.
 - **Limites** (`iam.auth_attempts`, escopos `mfa_account` e `mfa_ip`, chaves HMAC derivadas de
-  `AUTH_RATE_LIMIT_HMAC_KEY`): toda verificação de código conta uma tentativa ANTES de verificar, certa
-  ou errada. Padrão: 5 por conta e 50 por IP a cada 15 minutos (`MFA_ATTEMPT_LIMITS`), sem bloqueio
-  permanente. Excedido → `rate_limited` com o tempo de espera e o escopo (`rateLimitScope`), sem
-  verificar, e o log estruturado `MFA_RATE_LIMITED` com o escopo (sem conta, IP ou código). Ver "Limites:
-  negação de serviço e evolução".
+  `AUTH_RATE_LIMIT_HMAC_KEY`): desde a revisão da P1.5.2.4, contam **só FALHAS de prova** (código TOTP
+  inválido, TOTP reutilizado, código de recuperação inválido ou já usado); prova válida nunca conta.
+  Padrão: 5 falhas por conta e 50 por IP a cada 15 minutos (`MFA_ATTEMPT_LIMITS`), com bloqueio
+  progressivo da conta (ver "Contadores e bloqueio progressivo"). Bloqueado → `rate_limited` com o tempo
+  de espera e o escopo (`rateLimitScope`), sem verificar nada, e o log estruturado `MFA_RATE_LIMITED`
+  com o escopo (sem conta, IP ou código).
 - **Comparações:** TOTP em tempo constante (P1.5.2.1). Código de recuperação localizado pelo HMAC com
   chave: o tempo da busca não revela nada sobre o código.
 - **Memória:** o segredo TOTP em claro existe só em `Buffer` durante a operação e é zerado no fim, assim
@@ -304,34 +305,34 @@ fechada: o log recebe só `MFA_CRYPTO_FAILURE`, o motivo fechado, a operação, 
 
 ### Limites: negação de serviço e evolução
 
-Os limites atuais (5 por conta e 50 por IP a cada 15 minutos) são a proteção inicial. Não há bloqueio
-permanente: o pior efeito de um limite é esperar o fim da janela.
+Desde a P1.5.2.4 os limites contam só falhas (5 por conta e 50 por IP a cada 15 minutos) e a conta tem
+bloqueio progressivo (ver "Contadores e bloqueio progressivo"). Não há bloqueio permanente: o pior caso é
+24 horas, e só depois de excessos repetidos de falhas.
 
 **Quem consegue consumir o limite de uma conta legítima?**
 
 | Contador | Quem consome | Risco de negação de serviço por terceiro |
 |---|---|---|
-| `mfa_account` (P1.5.2.3) | só quem tem uma sessão VÁLIDA da conta: toda operação exige o sujeito da identidade validada | nenhum sem a sessão; quem a tem já comprometeu a conta |
-| `mfa_account` (P1.5.2.4, login) | o desafio de MFA só nasce depois da senha certa (D1) | nenhum sem a senha. **Regra para a P1.5.2.4:** contar tentativa de MFA só depois da senha verificada, nunca com entrada não autenticada |
-| `mfa_ip` | qualquer cliente atrás do mesmo IP (NAT, rede corporativa, operadora móvel) | **existe**: um terceiro no mesmo IP pode esgotar as 50 tentativas e atrasar, por até 15 minutos, quem compartilha o IP. Nunca bloqueia uma conta específica de outro IP |
+| `mfa_account`, sessão | só quem tem uma sessão VÁLIDA da conta, e só errando o código | nenhum sem a sessão; quem a tem já comprometeu a conta |
+| `mfa_account`, login | só quem resolveu um desafio, que nasce depois da senha certa (D1), e só errando o código | nenhum sem a senha |
+| `mfa_ip`, sessão | falhas de qualquer conta autenticada atrás do mesmo IP | baixo: exige 50 falhas na janela vindas de contas autenticadas; sucessos nunca contam |
+| `mfa_ip`, login | tokens de desafio inventados ou inválidos vindos do mesmo IP | baixo: quem tem um desafio válido não é verificado por IP (NAT) |
 | `mfa_enrollment` (recomeços) | só a própria conta (exige sessão), com a conta travada | nenhum por terceiro |
 
-**Força bruta.** Com 5 tentativas a cada 15 minutos, sobram cerca de 480 tentativas por dia contra um
-código de 6 dígitos aceito em 3 passos (janela ±1), ou seja, ~0,14% de chance por dia. É aceitável como
-barreira inicial porque exige a sessão (hoje) ou a senha (P1.5.2.4), mas não basta sozinha antes de expor
-o MFA no login.
+**Força bruta.** São 5 falhas por janela e, depois de cada excesso, 15 min, 30 min, 1 h, 2 h, 4 h, 8 h,
+16 h e 24 h de bloqueio. Em 24 horas, isso dá cerca de 35 palpites contra um código de 6 dígitos aceito em
+3 passos (janela ±1), ou seja, cerca de 0,01% de chance por dia. Cada palpite exige ainda a senha certa
+(login) ou uma sessão válida.
 
-**Evolução preparada para a P1.5.2.4/P1.5.2.5 (antes de o MFA chegar ao login):**
-1. **Bloqueio progressivo por conta:** cada janela excedida em sequência dobra a espera seguinte (15 min,
-   30 min, 1 h, até um teto de 24 h), contado em `iam.auth_attempts` com uma chave de finalidade própria.
-   Nunca permanente: zera após um período sem excesso ou com um sucesso.
-2. **Alerta de segurança:** o serviço já emite `MFA_RATE_LIMITED` com o escopo e `rateLimitScope` no erro.
-   A P1.5.2.5 transforma excesso repetido em evento de auditoria e aviso à conta (e-mail), sem revelar
-   dados no log.
-3. **Limite por IP sem punir quem compartilha a rede:** para o MFA depois da senha, avaliar o contador
-   por (conta, IP) e manter o de IP só como teto alto contra varredura.
-4. **Registro da desativação recusada:** hoje só no log (`MFA_SELF_DEACTIVATION_REFUSED`); um evento de
-   auditoria próprio exige ampliar o `CHECK` de `iam.auth_events` (nova migration).
+**Evolução:**
+1. Bloqueio progressivo por conta: **feito** na P1.5.2.4. Não é zerado por sucesso: janelas excedidas
+   saem sozinhas depois de 24 h.
+2. Alerta de segurança: **parcial**. Há o log `MFA_LOCKOUT` e o evento `mfa_lockout`; falta o aviso à
+   conta por e-mail (P1.5.2.5).
+3. Limite por IP sem punir quem compartilha a rede: **feito**. Só falhas contam; no login, só tokens que
+   não resolvem.
+4. Registro da desativação recusada: hoje só no log (`MFA_SELF_DEACTIVATION_REFUSED`). Um evento de
+   auditoria próprio exige ampliar o `CHECK` de `iam.auth_events`.
 
 ### Retenção dos cadastros abandonados (M7)
 
@@ -372,10 +373,218 @@ recifragem) depende do procedimento administrativo de produção.
   comprovadamente bloqueada, `pg_stat_activity`), a recusa da desativação para todos os tipos de conta e a
   retenção (gatilho, limpeza e limite de recomeços).
 
+## Login com MFA e endurecimento (P1.5.2.4)
+
+### Fluxo
+
+1. `POST /api/v1/vistoria/auth/login` confere limites, senha e status como antes. Se a conta tem fator
+   TOTP **ativo** (`mfa_active`, lido na mesma consulta do login), nenhuma sessão é criada: a identidade é
+   decidida com o MFA como satisfeito (só para saber se existe uma identidade possível; ela é refeita no
+   banco depois do segundo fator) e um desafio é emitido.
+2. O desafio (`iam.mfa_challenges`, finalidade `login`) tem token opaco de 256 bits, guardado só como
+   SHA-256, prazo de 5 min pelo relógio do banco, até 5 tentativas, hash HMAC do IP e do user-agent
+   (`attempt-keys`: `audit_ip`, `audit_user_agent`) e é auditado (`mfa_challenge_issued`) na mesma
+   instrução. O token vai **só** no cookie `torres_vistoria_mfa` (`HttpOnly`, `SameSite=Strict`, `Secure`
+   conforme a configuração, `Path=/api/v1/vistoria/auth/mfa`, `Max-Age` ≤ 300). O corpo da resposta é
+   `{ authenticated: false, mfaRequired: true, mfaExpiresAt }`.
+3. `POST /api/v1/vistoria/auth/mfa/verify` (rota pública, CSRF obrigatório) recebe exatamente um de
+   `code` (TOTP) ou `recoveryCode`. Numa transação, com a ordem de travas desafio → fator → códigos →
+   sessão: trava o desafio (utilizável e da mesma conta), trava o fator ativo, confere o código (TOTP com
+   reuso bloqueado pelo `last_used_step`; código de recuperação consumido atomicamente), consome o
+   desafio, refaz a identidade no banco (conta ativa, vínculos e papéis atuais) e cria a sessão com
+   `mfa_verified_at`, revogando a anterior só se for da mesma conta. Auditoria: `login_succeeded` e
+   `mfa_verified` ou `mfa_recovery_used`, com o id da sessão.
+4. Código errado ou reutilizado: só a tentativa do desafio, a falha da conta e o `mfa_failed` ficam
+   gravados; na 5ª tentativa o desafio acaba.
+   Qualquer outra falha (conta desativada, fator desativado, desafio consumido em paralelo) desfaz tudo.
+
+Respostas externas: toda falha de verificação é o mesmo `401 MFA_INVALID`; limites dão `429` com
+`Retry-After`; chaves ausentes dão `503`. O motivo real vai só para o log (código, nunca valores). Conta
+com MFA ativo e serviço sem chaves recebe `503` no login: nunca entra só com a senha.
+
+Corridas: duas verificações do mesmo desafio (ou o mesmo código em dois desafios) se serializam nas
+travas; exatamente uma cria sessão.
+
+### Contadores e bloqueio progressivo
+
+Regra única para o login com MFA e para a verificação na sessão (`mfa-attempts.ts`). Na revisão da
+P1.5.2.4, a contagem passou a ser **só de falhas**. Antes, toda verificação contava antes de conferir o
+código, inclusive as certas, e o 6º login legítimo em 15 minutos era bloqueado. Esse comportamento **não**
+é o do login por senha: lá o limite (10 por e-mail e 50 por IP) conta todas as tentativas, mas não escala.
+
+| Operação | Conta (`mfa_account`) | IP (`mfa_ip`) |
+|---|---|---|
+| TOTP válido (login, verificação na sessão, confirmação do cadastro) | não | não |
+| Código de recuperação válido (login ou sessão) | não | não |
+| TOTP inválido | **sim** | sessão: sim; login: não |
+| TOTP reutilizado (replay: passo já usado) | **sim** | sessão: sim; login: não |
+| Código de recuperação inválido ou já usado | **sim** | sessão: sim; login: não |
+| Login: token de desafio inventado, inválido, expirado ou esgotado | não (não há conta) | **sim** |
+| Senha errada no login | não (só os limites do login por senha) | não |
+| Sem fator, cadastro inexistente ou expirado, início do cadastro, consulta, desativação (sempre recusada) | não | não |
+| Qualquer tentativa durante um bloqueio | não (recusada antes de verificar) | não |
+
+- **Bloqueio por conta:** com 5 falhas numa janela de 15 minutos, a conta fica bloqueada por
+  15 min × 2^(n−1). Aqui n é o número de janelas com 5 ou mais falhas nas últimas 24 h: 15 min, 30 min,
+  1 h, 2 h... até o teto de 24 h. Escala só com novos excessos de falhas. Nunca é permanente: uma janela
+  sai da conta depois de 24 h.
+- **Alerta:** a 5ª falha de cada janela gera o log `MFA_LOCKOUT` (com o nível, sem dados) e o evento
+  `mfa_lockout`, na mesma transação da falha.
+- **IP:** 50 falhas na janela recusam o IP na sessão. No login, só tokens que não resolvem contam e são
+  conferidos. Quem tem um desafio válido não é barrado por vizinhos de NAT; a conta continua protegida
+  pelo limite por conta.
+- **Exatidão sob concorrência:** antes da transação, o limite é lido sem escrever nada, e um bloqueio
+  recusa sem abrir transação. Depois de travar o fator, o limite é conferido de novo. Toda prova da conta
+  espera nessa mesma trava, então as conferências e os incrementos acontecem em série e nunca passam mais
+  de 5 falhas por janela. Seis tentativas erradas simultâneas dão exatamente 5 conferidas e 1 recusada.
+- **Persistência da falha:** a prova vem antes de qualquer escrita. Quando ela falha, a mesma transação
+  grava só a falha (conta e IP), a tentativa do desafio (no login) e `mfa_failed`, e é confirmada. O erro
+  sai depois do COMMIT, sem nada pela metade.
+- **Terceiros:** sem a senha (login) ou sem uma sessão válida (sessão) não se consome o limite de
+  ninguém.
+- O histórico é o próprio `iam.auth_attempts`; nada novo no banco para os contadores.
+
+### M5 — eventos de autenticação
+
+`restrict-runtime-auth-events`: RLS em `iam.auth_events` (sem `FORCE`), com INSERT do papel de execução só
+para os eventos da API. Ver [backend-database-roles.md](backend-database-roles.md). O CHECK de eventos
+ganhou `mfa_challenge_issued` e `mfa_lockout`.
+
+### M6 — autorização de bootstrap
+
+Migrations `harden-mfa-bootstrap-authorization`, `harden-mfa-bootstrap-issuer-and-revoker` e
+`add-mfa-bootstrap-origin`: gatilhos em `iam.mfa_bootstrap_authorizations` que valem para qualquer papel,
+inclusive o dono.
+
+- **Alvo:** conta ativa, administrador ativo da plataforma **ou** SUPER_ADMIN ativo de empresa
+  trial/active, e sem fator ativo.
+- **Emissor identificado:** conta ativa, administrador ativo da **plataforma** e com fator TOTP **ativo**.
+  SUPER_ADMIN de empresa não emite, mesmo com MFA: administrar uma empresa não autoriza operação de
+  plataforma. Ninguém emite para si.
+- **Emissor nulo:** é **exclusivamente** o procedimento emergencial de banco do bootstrap inicial, quando
+  ainda não existe administrador com MFA. Só quem tem a credencial de migrations o executa; ver
+  "Procedimento emergencial".
+- **Origem (`origin`), imutável:**
+  - `administrator`: emitida por um administrador identificado;
+  - `emergency`: emitida pelo procedimento emergencial, sem emissor.
+
+  O banco deriva a origem de `issued_by_account_id` na emissão e recusa uma origem informada que não
+  combine com o emissor (23514). Uma autorização emergencial nunca tem emissor e uma administrativa nunca
+  nasce sem ele. Depois da emissão, nem a origem nem o emissor mudam por `UPDATE`, de nenhum papel
+  (23514).
+- **Exclusão da conta emissora:**
+  - a FK `ON DELETE SET NULL` anula `issued_by_account_id`. É a única mudança aceita, conferida pelo
+    gatilho: chamada aninhada da ação referencial (`pg_trigger_depth() > 1`) e conta emissora já
+    inexistente;
+  - a autorização **continua administrativa**: a origem não muda e a revogação continua exigindo autor
+    autorizado. Excluir o emissor não transforma a autorização em emergencial.
+- **Revogação:** registra o autor em `revoked_by_account_id`, que obedece à mesma regra do emissor e nunca
+  é a conta alvo.
+  - Sem autor, a revogação só é aceita para autorização de **origem** `emergency` (procedimento
+    emergencial), e nunca para uma administrativa, mesmo que o emissor tenha sido excluído.
+  - O autor é definido só na revogação: não existe sem ela, não muda e não é apagado à mão. Só a exclusão
+    da conta autora o anula (`ON DELETE SET NULL`).
+  - Nenhuma autorização nasce com autor de revogação.
+- **Consumo:** só junto com o desafio de cadastro (`enroll`) desta autorização já concluído, e com o alvo
+  ainda elegível. Uso único, prazo (até 24 h), uma aberta por conta e isolamento por conta continuam nos
+  gatilhos da P1.5.2.2. Expirada, consumida ou revogada não gera desafio novo nem é consumida.
+
+Emissão e revogação ficam em `mfa-bootstrap.ts`, com a conexão do papel de migrations; o papel de execução
+recebe 42501. O token sai uma vez, em `Secret`, para entrega fora de banda. Emissões simultâneas são
+resolvidas pelo índice único. Tudo é auditado (`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem
+emitiu e quem revogou ficam na própria linha. O cadastro HTTP por bootstrap ainda não existe.
+
+**Procedimento emergencial (bootstrap inicial):**
+- é usado só quando nenhum administrador da plataforma tem MFA;
+- é executado pelo dono do banco, com a credencial de migrations;
+- a autorização sai com `issuedByAccountId: null`;
+- prazo curto (padrão 1 h; mínimo 5 min);
+- entrega fora de banda ao próprio administrador;
+- fica registrada com origem `emergency`;
+- pode ser revogada sem autor (`revokedByAccountId: null`), também pelo dono com a credencial de
+  migrations, e só ela. Revogar uma autorização administrativa exige sempre um administrador da plataforma
+  com MFA ativo.
+
+Depois que existe um administrador com MFA, toda emissão e revogação deve identificá-lo.
+
+**Limitação do backfill histórico:** ao aplicar `add-mfa-bootstrap-origin`, cada linha existente recebe a
+origem pelo emissor: com emissor, `administrator`; sem emissor, `emergency`. Uma autorização antiga cujo
+emissor já tinha sido excluído antes dessa migration fica indistinguível de uma emergencial e recebe
+`emergency`.
+- Antes da P1.5.2.4 só o procedimento de banco emitia, sempre sem emissor.
+- As migrations desta etapa nunca foram aplicadas em banco persistente; o caso só existe em banco local.
+- O Down dessa migration recusa se houver autorização administrativa sem emissor, porque sem a coluna ela
+  passaria a ser revogável sem autor.
+
+**Requisitos da futura rota HTTP de emissão e revogação** (não implementada nesta etapa):
+1. sessão ativa de administrador da plataforma;
+2. MFA validado recentemente (elevação de sessão, P1.5.2.5, com `mfa_verified_at` recente);
+3. reautenticação (senha ou TOTP) imediatamente antes de emitir ou revogar;
+4. limite de emissões por emissor e por alvo, com recusa e alerta quando excedido;
+5. auditoria com o autor (emissor ou revogador) e o alvo, sem o token;
+6. aviso ao alvo (e-mail) a cada emissão e revogação;
+7. prazo curto por padrão (≤ 1 h) e entrega só fora de banda;
+8. cadastro por bootstrap vinculado à conta correta: exige o login do próprio alvo (senha), o token e a
+   conta da autorização; nunca cria fator em conta diferente da autorizada.
+
+### Limpeza dos desafios
+
+`purgeExpiredChallenges` (`mfa-retention.ts`), com a conexão do papel de migrations:
+
+- exclui os desafios expirados há mais que a retenção (padrão 7 dias, mínimo 1);
+- trabalha em lotes de até 1000, uma transação por lote, com `FOR UPDATE SKIP LOCKED` (nunca espera
+  um login em andamento);
+- uma falha desfaz só o lote atual.
+
+O gatilho `add-mfa-challenge-retention-guard` recusa (23514), para qualquer papel, a exclusão de desafio
+ainda válido; a cascata da conta passa. O papel de execução não tem DELETE (42501). Como a limpeza dos
+cadastros, ainda não tem agendamento.
+
+### Migrations da P1.5.2.4
+
+Em ordem, logo depois de `20261214120000000_revoke-runtime-mfa-stamped-columns`, sem colisão de carimbo
+(`checkOrder` da ferramenta exige essa ordem):
+
+1. `20261214120100000_restrict-runtime-auth-events` (M5);
+2. `20261214120200000_harden-mfa-bootstrap-authorization` (M6);
+3. `20261214120300000_add-mfa-challenge-retention-guard`;
+4. `20261214120400000_harden-mfa-bootstrap-issuer-and-revoker` (emissor com TOTP e autor da revogação);
+5. `20261214120500000_add-mfa-bootstrap-origin` (origem imutável da autorização).
+
+### Testes (P1.5.2.4)
+
+- `mfa-login-hardening.test.ts` (sem banco):
+  - identificadores e ordem das cinco migrations, e o texto de cada uma;
+  - SQL do desafio e dos limites;
+  - conta do bloqueio, cookie, limpeza em lotes;
+  - bootstrap: emissor, autor da revogação e procedimento emergencial.
+- `mfa-service.test.ts`: os limites por falhas na sessão, em memória:
+  - sucessos não contam; replay e códigos de recuperação inválidos ou já usados contam;
+  - bloqueio e escalada;
+  - IP.
+- `mfa-login.routes.test.ts`: as duas rotas pela aplicação real com serviços dublês.
+- `login-service.test.ts`: o desvio para o desafio.
+- `mfa-login.integration.test.ts`: PostgreSQL real em banco temporário (`mfln`), cobrindo:
+  - o fluxo completo com o papel de execução;
+  - 10 logins legítimos seguidos sem bloqueio;
+  - falhas, expiração, replay e isolamento entre contas;
+  - corridas determinísticas e 6 tentativas erradas simultâneas;
+  - bloqueio progressivo;
+  - matriz dos 25 eventos (M5), com `torres_app` pelo catálogo e pela herança;
+  - perfis do bootstrap, autor da revogação e origem imutável, inclusive com o emissor excluído (M6);
+  - limpeza;
+  - rollback e reaplicação das cinco migrations, com estrutura, gatilhos, funções e privilégios.
+- `mfa-service.integration.test.ts`: os limites por falhas da sessão no PostgreSQL, inclusive 6
+  tentativas erradas simultâneas.
+
 ## Próximas etapas
 
-- P1.5.2.4: desafio no login (contrato coordenado com o frontend Torres), autorização de bootstrap,
-  obrigatoriedade das chaves em production e, ANTES de expor o MFA no login, o bloqueio progressivo e o
-  alerta (ver "Limites"). A mesma política de retenção vale para os desafios expirados (M7 original).
+- Pendências da P1.5.2.4:
+  - contrato do login com o frontend Torres (`mfaRequired` e a tela do código);
+  - rota HTTP de emissão e revogação do bootstrap (requisitos em "M6") e cadastro HTTP por autorização de
+    bootstrap;
+  - aviso por e-mail no bloqueio;
+  - obrigatoriedade das chaves em production;
+  - agendamento das limpezas.
 - P1.5.2.5 a P1.5.2.7: elevação de sessão, gestão (inclusive novo lote de códigos), frontend, recuperação
   administrativa (única forma de desativar um fator).

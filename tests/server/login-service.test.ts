@@ -17,6 +17,7 @@ import {
   decideLoginIdentity,
   normalizeLoginEmail,
   type LoginInput,
+  type LoginMfaChallenges,
 } from "../../server/src/modules/auth/login/login-service.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import type { RuntimeEnv } from "../../server/src/config/env.ts";
@@ -43,6 +44,7 @@ interface FakeAccount {
   platform_admin_status: string | null;
   has_active_membership: boolean;
   eligible_tenants: { tenantId: string; role: string }[];
+  mfa_active?: boolean;
 }
 
 function scriptedDb() {
@@ -125,7 +127,9 @@ function scriptedDb() {
   return { db: { query } as unknown as LoginDb, query, accounts, counters, failedEvents, createdSessions, logouts, order, state };
 }
 
-async function setup(options: { environment?: RuntimeEnv; limits?: { emailMax: number; ipMax: number }; hashing?: typeof HASHING } = {}) {
+async function setup(
+  options: { environment?: RuntimeEnv; limits?: { emailMax: number; ipMax: number }; hashing?: typeof HASHING; mfa?: LoginMfaChallenges | null } = {},
+) {
   const fake = scriptedDb();
   const hasher = createPasswordHasher({ config: options.hashing ?? HASHING });
   const service = createLoginService({
@@ -135,6 +139,7 @@ async function setup(options: { environment?: RuntimeEnv; limits?: { emailMax: n
     sessionConfig: CONFIG.session,
     limits: { emailMax: 10, ipMax: 50, windowMs: 900_000, ...options.limits },
     environment: options.environment ?? "test",
+    ...(options.mfa !== undefined ? { mfa: options.mfa } : {}),
   });
   // Espiões DEPOIS da criação (o hash fictício de pré-aquecimento não conta).
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -526,5 +531,68 @@ describe("login: SUPER_ADMIN sem MFA em production (B2, P1.4.3.0.1)", () => {
     const acc = await s.account({ eligible_tenants: [only] });
     expect(await s.login({ email: acc.email })).toMatchObject({ ok: true, identity: { activeTenantId: only.tenantId, role: "SUPER_ADMIN" } });
     expect([s.fake.createdSessions[0]![8], s.fake.createdSessions[0]![9]]).toEqual([false, false]);
+  });
+});
+
+describe("login: conta com MFA ativo (P1.5.2.4)", () => {
+  const challengeToken = "M".repeat(43);
+  const mfaStub = (available = true) => {
+    const issueChallenge = vi.fn(async () => ({ token: new Secret(challengeToken), expiresAt: new Date(Date.now() + 300_000) }));
+    return { service: { available, issueChallenge } satisfies LoginMfaChallenges, issueChallenge };
+  };
+
+  it("senha certa → mfa_required com desafio, SEM sessão nem login_succeeded; IP e user-agent repassados", async () => {
+    const mfa = mfaStub();
+    const s = await setup({ mfa: mfa.service });
+    const acc = await s.account({ mfa_active: true });
+    const result = await s.login({ email: acc.email, userAgent: "Navegador/1.0" });
+    expect(result).toMatchObject({ ok: false, kind: "mfa_required", challenge: { token: expect.any(Secret) } });
+    expect(mfa.issueChallenge).toHaveBeenCalledWith({ accountId: acc.id, ip: "192.0.2.10", userAgent: "Navegador/1.0" });
+    expect(s.fake.createdSessions).toHaveLength(0);
+    expect(s.fake.failedEvents).toHaveLength(0);
+  });
+
+  it("SUPER_ADMIN em production com MFA ativo → desafio (o MFA será conferido antes da sessão)", async () => {
+    const mfa = mfaStub();
+    const s = await setup({ mfa: mfa.service, environment: "production" });
+    const acc = await s.account({ mfa_active: true, eligible_tenants: [{ tenantId: randomUUID(), role: "SUPER_ADMIN" }] });
+    expect(await s.login({ email: acc.email })).toMatchObject({ kind: "mfa_required" });
+    expect(s.fake.createdSessions).toHaveLength(0);
+  });
+
+  it("senha ERRADA com MFA ativo → invalid_credentials (password_mismatch), nenhum desafio emitido", async () => {
+    const mfa = mfaStub();
+    const s = await setup({ mfa: mfa.service });
+    const acc = await s.account({ mfa_active: true });
+    expect(await s.login({ email: acc.email, password: "senha-errada-000" })).toMatchObject({ kind: "invalid_credentials", reason: "password_mismatch" });
+    expect(mfa.issueChallenge).not.toHaveBeenCalled();
+    expect(s.fake.failedEvents).toHaveLength(1);
+  });
+
+  it("conta inativa ou sem vínculo com MFA ativo → falha genérica antes do desafio", async () => {
+    const mfa = mfaStub();
+    const s = await setup({ mfa: mfa.service });
+    const inactive = await s.account({ mfa_active: true, account_status: "disabled" });
+    expect(await s.login({ email: inactive.email })).toMatchObject({ kind: "invalid_credentials" });
+    const orphan = await s.account({ mfa_active: true, has_active_membership: false, eligible_tenants: [] });
+    expect(await s.login({ email: orphan.email })).toMatchObject({ kind: "invalid_credentials" });
+    expect(mfa.issueChallenge).not.toHaveBeenCalled();
+  });
+
+  it("MFA ativo sem serviço ou sem chaves → unavailable (nunca entra só com a senha)", async () => {
+    for (const mfa of [null, mfaStub(false).service]) {
+      const s = await setup({ mfa });
+      const acc = await s.account({ mfa_active: true });
+      expect(await s.login({ email: acc.email })).toEqual({ ok: false, kind: "unavailable", reason: "mfa_unavailable" });
+      expect(s.fake.createdSessions).toHaveLength(0);
+    }
+  });
+
+  it("conta SEM MFA continua com o fluxo anterior (sessão direta), mesmo com o serviço de MFA ligado", async () => {
+    const mfa = mfaStub();
+    const s = await setup({ mfa: mfa.service });
+    const acc = await s.account();
+    expect(await s.login({ email: acc.email })).toMatchObject({ ok: true });
+    expect(mfa.issueChallenge).not.toHaveBeenCalled();
   });
 });

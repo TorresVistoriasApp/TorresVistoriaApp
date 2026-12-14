@@ -571,24 +571,63 @@ describe.skipIf(resolution.status === "absent")("serviço de MFA no PostgreSQL (
       "SELECT attempt_count FROM iam.auth_attempts WHERE scope = 'mfa_account' AND key_hash = $1",
       [ATTEMPT_KEYS.mfaAccount(identity.accountId)],
     );
-    expect(attempts.rows[0]?.attempt_count).toBe(1);
+    expect(attempts.rows).toEqual([]); // prova válida não conta (P1.5.2.4), mesmo com o resto desfeito
     // Sem a falha, a mesma confirmação conclui.
     await service.confirmEnrollment(identity.subject, { ip: IP, code: await codeAt(harness, secret) });
   });
 
-  it("limite de tentativas por conta (auth_attempts, escopo mfa_account): excedido → rate_limited sem verificar", async () => {
+  it("limite de FALHAS por conta (P1.5.2.4): sucessos não contam; 5 falhas bloqueiam; replay e recovery inválido contam; bloqueado nada é verificado", async () => {
     const identity = await newIdentity(harness);
-    // Janela de 1 h: as três tentativas caem na mesma janela (sem fronteira de minuto no meio do teste).
-    const limited = serviceFor(harness, { limits: { accountMax: 2, ipMax: 100_000, windowMs: 3_600_000 } });
-    await failure(limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }), "not_enrolled");
-    await failure(limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }), "not_enrolled");
-    const error = await failure(limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }), "rate_limited");
-    expect(error.retryAfterMs).toBeGreaterThan(0);
-    const count = await harness.owner.query<{ attempt_count: number }>(
-      "SELECT max(attempt_count)::int AS attempt_count FROM iam.auth_attempts WHERE scope = 'mfa_account' AND key_hash = $1",
+    // Janela de 1 h: tudo na mesma janela.
+    const limited = serviceFor(harness, { limits: { accountMax: 5, ipMax: 100_000, windowMs: 3_600_000 } });
+    const { secret, codes } = await enroll(harness, limited, identity);
+    const failures = async () =>
+      (
+        await harness.owner.query<{ n: number }>(
+          "SELECT COALESCE(sum(attempt_count), 0)::int AS n FROM iam.auth_attempts WHERE scope = 'mfa_account' AND key_hash = $1",
+          [ATTEMPT_KEYS.mfaAccount(identity.accountId)],
+        )
+      ).rows[0]!.n;
+    // Sucessos: confirmação, TOTP e recuperação válidos não contam.
+    const code = await codeAt(harness, secret, 1);
+    await limited.verifyTotp(identity.subject, { ip: IP, code });
+    await limited.useRecoveryCode(identity.subject, { ip: IP, code: codes[0]! });
+    expect(await failures()).toBe(0);
+    // Falhas: replay, recuperação já usada, recuperação inválida, TOTP inválido (x2).
+    await failure(limited.verifyTotp(identity.subject, { ip: IP, code }), "code_already_used");
+    await failure(limited.useRecoveryCode(identity.subject, { ip: IP, code: codes[0]! }), "code_already_used");
+    await failure(limited.useRecoveryCode(identity.subject, { ip: IP, code: "ZZZZ-ZZZZ-ZZZZ" }), "invalid_code");
+    await failure(limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }), "invalid_code");
+    await failure(limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }), "invalid_code");
+    expect(await failures()).toBe(5);
+    const error = await failure(limited.verifyTotp(identity.subject, { ip: IP, code: await codeAt(harness, secret, 2) }), "rate_limited");
+    expect(error.rateLimitScope).toBe("mfa_account");
+    expect(error.retryAfterMs).toBeGreaterThan(14 * 60_000);
+    expect(await failures()).toBe(5);
+    expect((await eventsOf(identity.accountId)).filter((event) => event.event === "mfa_lockout")).toHaveLength(1);
+    expect((await eventsOf(identity.accountId)).filter((event) => event.event === "mfa_failed")).toHaveLength(5);
+  });
+
+  it("concorrência: 6 verificações erradas SIMULTÂNEAS da mesma conta → exatamente 5 conferidas e contadas, 1 recusada pelo limite", async () => {
+    const identity = await newIdentity(harness);
+    const limited = serviceFor(harness, { limits: { accountMax: 5, ipMax: 100_000, windowMs: 3_600_000 } });
+    await enroll(harness, limited, identity);
+    const outcomes = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        limited.verifyTotp(identity.subject, { ip: IP, code: "000000" }).then(
+          () => "ok",
+          (error: unknown) => (error as MfaServiceError).reason,
+        ),
+      ),
+    );
+    expect(outcomes.filter((reason) => reason === "invalid_code")).toHaveLength(5);
+    expect(outcomes.filter((reason) => reason === "rate_limited")).toHaveLength(1);
+    const count = await harness.owner.query<{ n: number }>(
+      "SELECT COALESCE(sum(attempt_count), 0)::int AS n FROM iam.auth_attempts WHERE scope = 'mfa_account' AND key_hash = $1",
       [ATTEMPT_KEYS.mfaAccount(identity.accountId)],
     );
-    expect(count.rows[0]!.attempt_count).toBeGreaterThanOrEqual(3);
+    expect(count.rows[0]!.n).toBe(5);
+    expect((await eventsOf(identity.accountId)).filter((event) => event.event === "mfa_lockout")).toHaveLength(1);
   });
 
   it("falhas criptográficas: segredo adulterado ou versão de chave ausente → integrity_failure, sem dados no log", async () => {

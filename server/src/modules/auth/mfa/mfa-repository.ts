@@ -78,12 +78,28 @@ export type MfaAuditEvent =
   | "mfa_verified"
   | "mfa_failed"
   | "mfa_disabled"
-  | "mfa_recovery_used";
+  | "mfa_recovery_used"
+  /** P1.5.2.4: bloqueio progressivo acionado no login com MFA (alerta). */
+  | "mfa_lockout";
 
 export interface MfaAttemptCount {
   scope: "mfa_account" | "mfa_ip";
   attemptCount: number;
   retryAfterMs: number;
+}
+
+/** Estado dos limites do MFA (só leitura): bloqueio progressivo da conta e falhas do IP na janela atual. */
+export interface MfaAttemptState {
+  /** Janelas da conta, nas últimas `horizonMs`, com `attempt_count >= accountMax` falhas. */
+  exceededWindows: number;
+  /** Última falha numa dessas janelas (início do bloqueio). */
+  lastExceededAtMs: number | null;
+  /** Falhas do IP na janela atual (0 sem chave de IP). */
+  ipFailures: number;
+  /** Até o fim da janela atual. */
+  windowRetryAfterMs: number;
+  /** Relógio do banco. */
+  nowMs: number;
 }
 
 export interface RecoveryCodeLookup {
@@ -135,8 +151,17 @@ export interface MfaRepository {
     q: MfaQuery,
     input: { accountId: string; event: MfaAuditEvent; ipHash: Buffer | null; sessionId: string | null },
   ): Promise<void>;
-  /** Conta UMA tentativa por conta e por IP na janela atual (upsert atômico, autocommit). */
-  countAttempts(q: MfaQuery, input: { accountKey: Buffer; ipKey: Buffer; windowMs: number }): Promise<MfaAttemptCount[]>;
+  /**
+   * Conta UMA FALHA de prova (código inválido ou reutilizado) por conta e, se houver chave, por IP, na janela
+   * atual (upsert atômico). P1.5.2.4: chamado só depois da prova falhar, na MESMA transação que trava o fator.
+   * Prova válida nunca conta.
+   */
+  recordAttemptFailure(q: MfaQuery, input: { accountKey: Buffer; ipKey: Buffer | null; windowMs: number }): Promise<MfaAttemptCount[]>;
+  /** Estado dos limites, só leitura (nada é contado). */
+  readAttemptState(
+    q: MfaQuery,
+    input: { accountKey: Buffer; ipKey: Buffer | null; accountMax: number; horizonMs: number; windowMs: number },
+  ): Promise<MfaAttemptState>;
   getStatus(q: MfaQuery, accountId: string): Promise<MfaStatusRow[]>;
   // --- Administrativas (papel de migrations): rotação da chave de criptografia ---
   lockFactorsToReencrypt(
@@ -256,15 +281,37 @@ export const COUNT_USABLE_RECOVERY_CODES_SQL = `SELECT count(*)::int AS remainin
 export const RECORD_MFA_EVENT_SQL = `INSERT INTO iam.auth_events (account_id, event, ip_hash, session_id)
 VALUES ($1, $2, $3, $4)`;
 
-/** Mesmo desenho do limite do login (login-repository.ts): janela fixa `date_bin`, upsert atômico por linha. */
+/**
+ * Mesmo desenho do limite do login (login-repository.ts): janela fixa `date_bin`, upsert atômico por linha.
+ * P1.5.2.4: conta FALHAS (chamado só depois de uma prova inválida); `$2` nulo = só a conta.
+ */
 export const COUNT_MFA_ATTEMPTS_SQL = `INSERT INTO iam.auth_attempts AS aa (scope, key_hash, window_start, expires_at)
   SELECT v.scope, v.key_hash, w.window_start, w.window_start + ${MS("$3")}
     FROM (VALUES ('mfa_account'::text, $1::bytea), ('mfa_ip'::text, $2::bytea)) AS v (scope, key_hash)
    CROSS JOIN (SELECT date_bin(${MS("$3")}, now(), timestamptz '2000-01-01 00:00:00+00') AS window_start) AS w
+   WHERE v.key_hash IS NOT NULL
   ON CONFLICT (scope, key_hash, window_start)
   DO UPDATE SET attempt_count = aa.attempt_count + 1, last_attempt_at = now()
   RETURNING aa.scope, aa.attempt_count,
             GREATEST(0, CEIL(EXTRACT(EPOCH FROM (aa.expires_at - now())) * 1000))::bigint AS retry_after_ms`;
+
+/**
+ * Estado dos limites (só leitura). Janela excedida = `attempt_count >= $3` FALHAS; só as das últimas `$4`
+ * contam para o bloqueio progressivo (mfa-lockout.ts). `$2` nulo = sem limite por IP.
+ */
+export const READ_MFA_ATTEMPT_STATE_SQL = `SELECT
+  (SELECT count(*)::int FROM iam.auth_attempts aa
+    WHERE aa.scope = 'mfa_account' AND aa.key_hash = $1 AND aa.attempt_count >= $3
+      AND aa.window_start > clock_timestamp() - ${MS("$4")}) AS exceeded,
+  (SELECT (EXTRACT(EPOCH FROM max(aa.last_attempt_at)) * 1000)::float8 FROM iam.auth_attempts aa
+    WHERE aa.scope = 'mfa_account' AND aa.key_hash = $1 AND aa.attempt_count >= $3
+      AND aa.window_start > clock_timestamp() - ${MS("$4")}) AS last_exceeded_ms,
+  COALESCE((SELECT aa.attempt_count FROM iam.auth_attempts aa
+    WHERE aa.scope = 'mfa_ip' AND aa.key_hash = $2::bytea
+      AND aa.window_start = date_bin(${MS("$5")}, now(), timestamptz '2000-01-01 00:00:00+00')), 0)::int AS ip_failures,
+  GREATEST(0, CEIL(EXTRACT(EPOCH FROM (date_bin(${MS("$5")}, now(), timestamptz '2000-01-01 00:00:00+00') + ${MS("$5")} - now())) * 1000))::bigint
+    AS window_retry_ms,
+  (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::float8 AS now_ms`;
 
 export const GET_MFA_STATUS_SQL = `SELECT f.status, f.created_at, f.confirmed_at, f.pending_expires_at,
        (f.status = 'pending' AND clock_timestamp() > f.pending_expires_at) AS pending_expired,
@@ -494,17 +541,35 @@ const sqlRepository: MfaRepository = {
     await q.query(RECORD_MFA_EVENT_SQL, [input.accountId, input.event, input.ipHash, input.sessionId]);
   },
 
-  async countAttempts(q, input) {
+  async recordAttemptFailure(q, input) {
     const result = await q.query<{ scope: string; attempt_count: number; retry_after_ms: string | number }>(COUNT_MFA_ATTEMPTS_SQL, [
       input.accountKey,
       input.ipKey,
       input.windowMs,
     ]);
-    if (result.rows.length !== 2) throw new Error("countAttempts: esperadas duas contagens (conta e IP).");
+    if (result.rows.length !== (input.ipKey ? 2 : 1)) throw new Error("recordAttemptFailure: contagens inesperadas.");
     return result.rows.map((row) => {
-      if (row.scope !== "mfa_account" && row.scope !== "mfa_ip") throw new Error("countAttempts: escopo inesperado.");
+      if (row.scope !== "mfa_account" && row.scope !== "mfa_ip") throw new Error("recordAttemptFailure: escopo inesperado.");
       return { scope: row.scope, attemptCount: toSafeInteger(row.attempt_count, "attempt_count"), retryAfterMs: Number(row.retry_after_ms) };
     });
+  },
+
+  async readAttemptState(q, input) {
+    const result = await q.query<{ exceeded: number; last_exceeded_ms: number | null; ip_failures: number; window_retry_ms: string | number; now_ms: number }>(
+      READ_MFA_ATTEMPT_STATE_SQL,
+      [input.accountKey, input.ipKey, input.accountMax, input.horizonMs, input.windowMs],
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("readAttemptState: sem resultado.");
+    const nowMs = Number(row.now_ms);
+    if (!Number.isFinite(nowMs) || nowMs <= 0) throw new Error("readAttemptState: relógio do banco inválido.");
+    return {
+      exceededWindows: toSafeInteger(row.exceeded, "exceeded"),
+      lastExceededAtMs: row.last_exceeded_ms === null ? null : Number(row.last_exceeded_ms),
+      ipFailures: toSafeInteger(row.ip_failures, "ip_failures"),
+      windowRetryAfterMs: Number(row.window_retry_ms),
+      nowMs,
+    };
   },
 
   async getStatus(q, accountId) {

@@ -30,7 +30,7 @@ Levantados das consultas atuais em `server/src` (nenhum além do necessário):
 | `iam.accounts` | `SELECT`; `UPDATE (password_hash, password_algo)` | login; regravação do hash |
 | `iam.sessions` | `SELECT`, `INSERT`; `UPDATE (last_seen_at, idle_expires_at, revoked_at, revoked_reason)` | sessão, rotação, logout, troca de empresa |
 | `iam.memberships`, `iam.platform_admins`, `tenancy.tenants` | `SELECT` | identidade e escopo |
-| `iam.auth_events` | `INSERT`; `SELECT (id)` | trilha só de acréscimo. O `SELECT` vale só para a coluna `id`, exigida pelo `RETURNING id` do login, do logout e da troca de empresa: a API recupera o identificador gerado e não lê conta, evento, IP nem sessão |
+| `iam.auth_events` | `INSERT` (só os eventos da API, por RLS); `SELECT (id)` | trilha só de acréscimo. O `SELECT` vale só para a coluna `id`, exigida pelo `RETURNING id` do login, do logout e da troca de empresa: a API recupera o identificador gerado e não lê conta, evento, IP nem sessão. Desde a P1.5.2.4 (M5, `restrict-runtime-auth-events`) a tabela tem RLS **sem** `FORCE`: a política `auth_events_runtime_insert` (só `torres_runtime`) aceita apenas a lista fechada de eventos que a API produz (`login_succeeded`, `login_failed`, `logout`, `tenant_switched`, `mfa_enrollment_started`, `mfa_enrolled`, `mfa_verified`, `mfa_failed`, `mfa_recovery_used`, `mfa_challenge_issued`, `mfa_lockout`); qualquer outro (bootstrap, desativação de MFA, senha, bloqueio de conta...) é recusado com 42501. A política `auth_events_runtime_returning` (`SELECT ... USING (true)`) existe só porque o `RETURNING` exige a linha visível; a leitura continua limitada à coluna `id` pelo privilégio. O dono (migrations, procedimentos administrativos) não é afetado |
 | `iam.auth_attempts` | `SELECT`, `INSERT`; `UPDATE (attempt_count, last_attempt_at)` | limite de tentativas (`ON CONFLICT DO UPDATE`) |
 | `iam.mfa_totp_factors` | `SELECT`; `INSERT (id, account_id, secret_ciphertext, secret_nonce, key_version)`; `UPDATE (status, last_used_step)` | cadastro, confirmação e uso do TOTP. O `id` (migration `grant-runtime-mfa-factor-id`, P1.5.2.3) é gerado pela API porque o AAD do segredo cifrado inclui o fator. `confirmed_at`, `last_used_at` e `disabled_at` são carimbados pelo gatilho; o UPDATE delas foi revogado (`revoke-runtime-mfa-stamped-columns`). Recifragem e desativação de fator ativo são administrativas |
 | `iam.mfa_recovery_codes` | `SELECT`; `INSERT (account_id, factor_id, code_hash, key_version)`; `UPDATE (used_at)` | lote de códigos e uso único. O UPDATE de `revoked_at` foi revogado (`revoke-runtime-mfa-stamped-columns`): a API não revoga códigos |
@@ -211,7 +211,9 @@ A suíte `runtime-role.integration.test.ts` prova, em banco temporário `torres_
   privilégios;
 - em `iam.auth_events` o papel de execução só **insere** eventos e lê **somente a coluna `id`**
   (exigida pelo `RETURNING id` do login, do logout e da troca de empresa); qualquer outra coluna
-  (`event`, `account_id`, `ip_hash`, `session_id`, `tenant_id`, `created_at`...) é negada;
+  (`event`, `account_id`, `ip_hash`, `session_id`, `tenant_id`, `created_at`...) é negada. Desde a
+  P1.5.2.4 só os eventos da API passam pela política de RLS; os demais dão 42501
+  (`mfa-login.integration.test.ts`, "M5");
 - a RLS continua isolando as empresas, e o gatilho continua protegendo a identidade;
 - a API inteira (login, sessão, criar, listar, editar, arquivar, desarquivar, excluir, logout) funciona
   só com os privilégios concedidos, com 404 entre empresas.

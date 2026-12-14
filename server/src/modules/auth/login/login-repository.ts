@@ -71,7 +71,7 @@ export async function countLoginAttempts(
  * ativo (detecção de conflito, como em loadPrincipal) e os vínculos ELEGÍVEIS
  * (vínculo ativo em empresa trial/active), ordenados de forma estável.
  */
-export const FIND_LOGIN_ACCOUNT_SQL = `SELECT a.id,
+const loginAccountSql = (where: string) => `SELECT a.id,
        a.password_hash,
        a.password_algo,
        a.status AS account_status,
@@ -83,17 +83,27 @@ export const FIND_LOGIN_ACCOUNT_SQL = `SELECT a.id,
        ) AS has_active_membership,
        COALESCE((
          -- usable (B2, P1.4.3.0.1): com $2 verdadeiro (production), vínculo SUPER_ADMIN não é
-         -- utilizável no login, porque a sessão criada pelo login nunca tem MFA verificado.
+         -- utilizável numa sessão sem MFA verificado.
          SELECT json_agg(json_build_object('tenantId', m.tenant_id, 'role', m.role,
                                            'usable', (m.role <> 'SUPER_ADMIN' OR NOT $2::boolean))
                          ORDER BY m.tenant_id)
            FROM iam.memberships m
            JOIN tenancy.tenants t ON t.id = m.tenant_id
           WHERE m.account_id = a.id AND m.status = 'active' AND t.status IN ${ELIGIBLE_TENANT_STATUSES_SQL}
-       ), '[]'::json) AS eligible_tenants
+       ), '[]'::json) AS eligible_tenants,
+       -- P1.5.2.4: MFA ativo → o login exige o segundo fator antes de qualquer sessão (D1, D3).
+       EXISTS (
+         SELECT 1 FROM iam.mfa_totp_factors f
+          WHERE f.account_id = a.id AND f.status = 'active'
+       ) AS mfa_active
   FROM iam.accounts a
   LEFT JOIN iam.platform_admins pa ON pa.account_id = a.id
- WHERE a.email = $1`;
+ WHERE ${where}`;
+
+export const FIND_LOGIN_ACCOUNT_SQL = loginAccountSql("a.email = $1");
+
+/** Os mesmos fatos pela conta (P1.5.2.4): identidade refeita no banco depois do MFA, nunca vinda do cliente. */
+export const FIND_LOGIN_ACCOUNT_BY_ID_SQL = loginAccountSql("a.id = $1");
 
 export interface LoginAccountFacts {
   accountId: string;
@@ -104,6 +114,8 @@ export interface LoginAccountFacts {
   platformAdminStatus: string | null;
   hasActiveMembership: boolean;
   eligibleTenants: EligibleLoginTenant[];
+  /** Fator TOTP ativo: o login passa pelo desafio de MFA (P1.5.2.4). */
+  mfaActive: boolean;
 }
 
 /** Vínculo ativo em empresa trial/active. `usable`: utilizável pela política de MFA do ambiente (B2). */
@@ -123,6 +135,7 @@ interface LoginAccountRow {
   platform_admin_status: string | null;
   has_active_membership: boolean;
   eligible_tenants: unknown;
+  mfa_active?: boolean;
 }
 
 function eligibleTenantsOf(value: unknown): EligibleLoginTenant[] {
@@ -144,8 +157,22 @@ export async function findLoginAccount(
   if (typeof policy?.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
   const result = await db.query<LoginAccountRow>(FIND_LOGIN_ACCOUNT_SQL, [normalizedEmail, policy.superAdminRequiresMfa]);
   if (result.rows.length > 1) throw new Error("findLoginAccount: mais de uma conta para o mesmo e-mail.");
-  const row = result.rows[0];
-  if (!row) return null;
+  return result.rows[0] ? toLoginFacts(result.rows[0]) : null;
+}
+
+/** P1.5.2.4: fatos pela conta (identidade refeita depois do MFA). */
+export async function findLoginAccountById(
+  db: LoginDb,
+  accountId: string,
+  policy: { superAdminRequiresMfa: boolean },
+): Promise<LoginAccountFacts | null> {
+  if (typeof policy?.superAdminRequiresMfa !== "boolean") throw new TypeError("superAdminRequiresMfa é obrigatório.");
+  const result = await db.query<LoginAccountRow>(FIND_LOGIN_ACCOUNT_BY_ID_SQL, [accountId, policy.superAdminRequiresMfa]);
+  if (result.rows.length > 1) throw new Error("findLoginAccountById: mais de uma linha para a mesma conta.");
+  return result.rows[0] ? toLoginFacts(result.rows[0]) : null;
+}
+
+function toLoginFacts(row: LoginAccountRow): LoginAccountFacts {
   return {
     accountId: row.id,
     passwordHash: row.password_hash,
@@ -155,6 +182,7 @@ export async function findLoginAccount(
     platformAdminStatus: row.platform_admin_status,
     hasActiveMembership: row.has_active_membership === true,
     eligibleTenants: eligibleTenantsOf(row.eligible_tenants),
+    mfaActive: row.mfa_active === true,
   };
 }
 
@@ -226,10 +254,12 @@ export const CREATE_LOGIN_SESSION_SQL = `WITH eligible AS (
   ),
   created AS (
     INSERT INTO iam.sessions AS s
-      (account_id, token_hash, principal_type, active_tenant_id, idle_expires_at, absolute_expires_at)
+      (account_id, token_hash, principal_type, active_tenant_id, idle_expires_at, absolute_expires_at, mfa_verified_at)
     SELECT e.id, $2, $3::text, $4::uuid,
            now() + LEAST(${MS("$5")}, ${MS("$6")}),
-           now() + ${MS("$6")}
+           now() + ${MS("$6")},
+           -- P1.5.2.4: só depois do segundo fator conferido no MESMO fluxo (desafio de login consumido).
+           CASE WHEN $11::boolean THEN now() END
       FROM eligible e
     RETURNING ${SESSION_COLUMNS}
   ),
@@ -268,6 +298,11 @@ export interface CreateLoginSessionInput {
   superAdminRequiresMfa: boolean;
   /** Política do ambiente (D2): PLATFORM_ADMIN não utilizável por sessão sem MFA. Sem padrão. */
   platformAdminRequiresMfa: boolean;
+  /**
+   * P1.5.2.4: a sessão nasce com `mfa_verified_at` (desafio de MFA concluído neste fluxo). Só o serviço de
+   * login com MFA passa `true`, e então pode passar as políticas acima como `false` (MFA satisfeito).
+   */
+  mfaVerified?: boolean;
 }
 
 export interface CreatedLoginSession {
@@ -291,6 +326,7 @@ export async function createLoginSession(db: LoginDb, input: CreateLoginSessionI
     input.ipHash,
     input.superAdminRequiresMfa,
     input.platformAdminRequiresMfa,
+    input.mfaVerified === true,
   ]);
   const row = result.rows[0];
   if (!row) return null;

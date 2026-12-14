@@ -79,7 +79,12 @@ describe("HMAC com separação de finalidade", () => {
 
   it("chave mestra curta é recusada; as finalidades são fixas (P1.5.2.3: + mfa_account e mfa_ip)", () => {
     expect(() => createAttemptKeys(new Secret(Buffer.alloc(16, 1)))).toThrow(RangeError);
-    expect(ATTEMPT_KEY_PURPOSES).toEqual(["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip"]);
+    expect(ATTEMPT_KEY_PURPOSES).toEqual(["login_email", "login_ip", "audit_ip", "mfa_account", "mfa_ip", "audit_user_agent"]);
+    // P1.5.2.4: hash do User-Agent só para auditoria (D10); ausente ou vazio → null.
+    expect(keys.auditUserAgent("Mozilla/5.0")).toHaveLength(32);
+    expect(keys.auditUserAgent("Mozilla/5.0")).not.toEqual(keys.auditIp("Mozilla/5.0"));
+    expect(keys.auditUserAgent(undefined)).toBeNull();
+    expect(keys.auditUserAgent("  ")).toBeNull();
   });
 
   it("MFA (P1.5.2.3): subchaves próprias, que não coincidem com as do login nem da auditoria", () => {

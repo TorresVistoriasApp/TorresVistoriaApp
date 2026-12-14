@@ -19,6 +19,7 @@ import { registerAuth } from "./modules/auth/auth-plugin.ts";
 import { createAttemptKeys, ephemeralAttemptKey } from "./modules/auth/login/attempt-keys.ts";
 import { authRoutes } from "./modules/auth/login/auth.routes.ts";
 import { createLoginService, type LoginService } from "./modules/auth/login/login-service.ts";
+import { createMfaLoginService, type MfaLoginService } from "./modules/auth/mfa/mfa-login-service.ts";
 import { createPasswordHasher } from "./modules/auth/password/password-hasher.ts";
 import { corsOptionsFor, hasCorsOrigins } from "./modules/auth/http/cors-policy.ts";
 import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/principal/load-principal.ts";
@@ -42,6 +43,8 @@ export interface BuildAppOptions {
   principals?: PrincipalLoader | null;
   /** Login/logout injetados (testes). Ausente: criados sobre `app.db` (ou nenhum, sem banco). */
   login?: LoginService | null;
+  /** Segundo fator do login injetado (testes, P1.5.2.4). Ausente: criado sobre `app.db` (ou nenhum, sem banco). */
+  mfaLogin?: MfaLoginService | null;
 }
 
 /**
@@ -57,6 +60,7 @@ export async function buildApp({
   sessions,
   principals,
   login,
+  mfaLogin,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -144,13 +148,16 @@ export async function buildApp({
     principals: principalLoader,
   });
 
-  // Login, logout e sessão atual do Vistoria (P1.4.1).
-  const loginService = login !== undefined ? login : app.db ? createDefaultLoginService(app, config) : null;
+  // Login, logout e sessão atual do Vistoria (P1.4.1); segundo fator do login (P1.5.2.4).
+  const defaults = app.db && (login === undefined || mfaLogin === undefined) ? createDefaultAuthServices(app, config) : null;
+  const loginService = login !== undefined ? login : (defaults?.login ?? null);
+  const mfaLoginService = mfaLogin !== undefined ? mfaLogin : (defaults?.mfa ?? null);
   void app.register(authRoutes, {
     login: loginService,
     sessions: sessionService,
     principals: principalLoader,
     sessionConfig: config.session,
+    mfa: mfaLoginService,
   });
 
   // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
@@ -178,19 +185,25 @@ export async function buildApp({
  * limites. Sem `AUTH_RATE_LIMIT_HMAC_KEY` (só fora de production: a
  * configuração recusa a ausência em production), chave aleatória do processo.
  */
-function createDefaultLoginService(app: FastifyInstance, config: ApiConfig): LoginService {
-  if (!app.db) throw new Error("createDefaultLoginService exige banco.");
+function createDefaultAuthServices(app: FastifyInstance, config: ApiConfig): { login: LoginService; mfa: MfaLoginService } {
+  if (!app.db) throw new Error("createDefaultAuthServices exige banco.");
   const key = config.login.rateLimitHmacKey;
   if (!key && config.env === "production") throw new Error("AUTH_RATE_LIMIT_HMAC_KEY é obrigatória em production.");
   if (!key) app.log.warn({ code: "LOGIN_HMAC_KEY_EPHEMERAL" }, "AUTH_RATE_LIMIT_HMAC_KEY ausente: chave aleatória por processo");
   const logger = { warn: (object: Record<string, unknown>, message: string) => app.log.warn(object, message) };
-  return createLoginService({
+  // Mesmas subchaves HMAC para login e MFA (finalidades separadas por HKDF em attempt-keys.ts).
+  const keys = createAttemptKeys(key ?? ephemeralAttemptKey());
+  // Sem chaves do MFA: conta com MFA ativo não entra (503), nunca entra sem o segundo fator.
+  const mfa = createMfaLoginService({ db: app.db, keys: config.mfa, attemptKeys: keys, sessionConfig: config.session, logger });
+  const login = createLoginService({
     db: app.db,
     hasher: createPasswordHasher({ config: config.passwordHashing, logger }),
-    keys: createAttemptKeys(key ?? ephemeralAttemptKey()),
+    keys,
     sessionConfig: config.session,
     limits: config.login,
     environment: config.env,
     logger,
+    mfa,
   });
+  return { login, mfa };
 }

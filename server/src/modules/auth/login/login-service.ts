@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { Secret } from "../../../config/secret.ts";
 import type { LoginConfig, RuntimeEnv, SessionConfig } from "../../../config/env.ts";
 import { PasswordHashOverloadedError } from "../password/operation-limiter.ts";
 import type { PasswordHasher, PasswordHasherLogger, PasswordVerifyResult } from "../password/password-hasher.ts";
@@ -130,14 +131,31 @@ export interface LoginInput {
   ip: string | undefined;
   /** Token do cookie de sessão recebido, se bem formado (para revogar a sessão anterior da MESMA conta). */
   previousToken: string | null;
+  /** User-Agent (P1.5.2.4, D10): só o hash vai para o desafio de MFA, para auditoria. */
+  userAgent?: string | undefined;
+}
+
+/** Desafio de MFA emitido no login (P1.5.2.4): o token vai num cookie HttpOnly, uma vez. */
+export interface IssuedMfaChallenge {
+  token: Secret<string>;
+  expiresAt: Date;
+}
+
+/** Emissor de desafios de MFA (implementado em mfa/mfa-login-service.ts). */
+export interface LoginMfaChallenges {
+  /** Chaves do MFA configuradas. Sem elas, conta com MFA ativo não entra (falha fechada). */
+  readonly available: boolean;
+  issueChallenge(input: { accountId: string; ip: string | undefined; userAgent: string | undefined }): Promise<IssuedMfaChallenge>;
 }
 
 export type LoginResult =
   | { ok: true; issued: IssuedSession; identity: LoginIdentity; previousRevoked: boolean; rehash: string }
+  /** P1.5.2.4: senha certa e MFA ativo → nenhuma sessão ainda; segue para o desafio (D1). */
+  | { ok: false; kind: "mfa_required"; challenge: IssuedMfaChallenge; rehash: string }
   | { ok: false; kind: "invalid_credentials"; reason: LoginFailureReason }
   | { ok: false; kind: "rate_limited"; scope: "login_email" | "login_ip"; retryAfterMs: number }
-  /** Fila do hasher cheia: 503, não conta como credencial errada. */
-  | { ok: false; kind: "unavailable"; reason: "password_hash_overloaded" };
+  /** Fila do hasher cheia, ou MFA ativo sem chaves configuradas: 503, não conta como credencial errada. */
+  | { ok: false; kind: "unavailable"; reason: "password_hash_overloaded" | "mfa_unavailable" };
 
 export interface LoginService {
   login(input: LoginInput): Promise<LoginResult>;
@@ -154,6 +172,8 @@ export interface LoginServiceOptions {
   environment: RuntimeEnv;
   logger?: PasswordHasherLogger;
   random?: RandomSource;
+  /** P1.5.2.4: desafios de MFA. Ausente → conta com MFA ativo recebe `unavailable` (falha fechada). */
+  mfa?: LoginMfaChallenges | null;
 }
 
 /** Tamanho máximo do e-mail (mesmo do CHECK `accounts_email_format_check`). */
@@ -253,6 +273,21 @@ export function createLoginService(options: LoginServiceOptions): LoginService {
       // 4. Status da conta (só depois da verificação).
       if (facts.accountStatus !== "active") return fail("account_inactive");
       if (facts.locked) return fail("account_locked");
+
+      // 4b. P1.5.2.4: MFA ativo → nenhuma sessão agora (D1); a identidade é decidida com o MFA como se
+      // satisfeito (ele será exigido antes da sessão) e refeita no banco depois do segundo fator.
+      if (facts.mfaActive) {
+        const withMfa = { ...facts, eligibleTenants: facts.eligibleTenants.map((tenant) => ({ ...tenant, usable: true })) };
+        const decided = decideLoginIdentity(withMfa, { platformAdminRequiresMfa: false, superAdminRequiresMfa: false });
+        if (!decided.ok) return fail(decided.reason);
+        if (!options.mfa?.available) return { ok: false, kind: "unavailable", reason: "mfa_unavailable" };
+        const challenge = await options.mfa.issueChallenge({ accountId: facts.accountId, ip: input.ip, userAgent: input.userAgent });
+        const challengeRehash = await rehashPasswordIfNeeded(
+          { hasher, db, ...(options.logger ? { logger: options.logger } : {}) },
+          { accountId: facts.accountId, storedHash: facts.passwordHash!, password: input.password, verification },
+        );
+        return { ok: false, kind: "mfa_required", challenge, rehash: challengeRehash };
+      }
 
       // 5. Identidade pelos fatos do banco.
       const decision = decideLoginIdentity(facts, policy);

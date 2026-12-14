@@ -73,6 +73,7 @@ interface MemoryAttempt {
   key: string;
   windowStart: number;
   count: number;
+  lastAttemptAt: number;
 }
 
 interface State {
@@ -330,20 +331,39 @@ export function createMemoryMfa(initialNowMs = Date.UTC(2026, 11, 11, 15, 0, 7))
       state.events.push({ accountId: input.accountId, event: input.event, ipHash: input.ipHash ? Buffer.from(input.ipHash) : null, sessionId: input.sessionId });
     },
 
-    async countAttempts(q, input) {
-      await enter("countAttempts", q, "any");
+    async recordAttemptFailure(q, input) {
+      await enter("recordAttemptFailure", q, "any");
       const windowStart = Math.floor(nowMs / input.windowMs) * input.windowMs;
       const bump = (scope: MemoryAttempt["scope"], key: Buffer) => {
         const hex = key.toString("hex");
         let attempt = state.attempts.find((item) => item.scope === scope && item.key === hex && item.windowStart === windowStart);
         if (!attempt) {
-          attempt = { scope, key: hex, windowStart, count: 0 };
+          attempt = { scope, key: hex, windowStart, count: 0, lastAttemptAt: nowMs };
           state.attempts.push(attempt);
         }
         attempt.count++;
+        attempt.lastAttemptAt = nowMs;
         return { scope, attemptCount: attempt.count, retryAfterMs: windowStart + input.windowMs - nowMs };
       };
-      return [bump("mfa_account", input.accountKey), bump("mfa_ip", input.ipKey)];
+      return input.ipKey ? [bump("mfa_account", input.accountKey), bump("mfa_ip", input.ipKey)] : [bump("mfa_account", input.accountKey)];
+    },
+
+    async readAttemptState(q, input) {
+      await enter("readAttemptState", q, "any");
+      const windowStart = Math.floor(nowMs / input.windowMs) * input.windowMs;
+      const accountHex = input.accountKey.toString("hex");
+      const exceeded = state.attempts.filter(
+        (item) => item.scope === "mfa_account" && item.key === accountHex && item.count >= input.accountMax && item.windowStart > nowMs - input.horizonMs,
+      );
+      const ipHex = input.ipKey?.toString("hex") ?? null;
+      const ip = ipHex === null ? undefined : state.attempts.find((item) => item.scope === "mfa_ip" && item.key === ipHex && item.windowStart === windowStart);
+      return {
+        exceededWindows: exceeded.length,
+        lastExceededAtMs: exceeded.length === 0 ? null : Math.max(...exceeded.map((item) => item.lastAttemptAt)),
+        ipFailures: ip?.count ?? 0,
+        windowRetryAfterMs: windowStart + input.windowMs - nowMs,
+        nowMs,
+      };
     },
 
     async getStatus(q, accountId) {

@@ -35,6 +35,8 @@ const MAINTENANCE = new Set(["RETIRE_STALE_PENDING_FACTORS_SQL", "DELETE_ABANDON
 /** Executadas fora de transação (autocommit no pool). */
 const POOL = new Set([
   "COUNT_MFA_ATTEMPTS_SQL",
+  // P1.5.2.4: limites lidos antes da transação (e de novo dentro dela).
+  "READ_MFA_ATTEMPT_STATE_SQL",
   "RECORD_MFA_EVENT_SQL",
   "GET_MFA_STATUS_SQL",
   "COUNT_FACTORS_BY_KEY_VERSION_SQL",
@@ -65,6 +67,7 @@ const ACCOUNT_SCOPE: Readonly<Record<string, string | null>> = Object.freeze({
   // Sem conta, de propósito: relógio do banco; contadores (chaves HMAC por conta e IP); administrativas de lote.
   DATABASE_NOW_SQL: null,
   COUNT_MFA_ATTEMPTS_SQL: null,
+  READ_MFA_ATTEMPT_STATE_SQL: null,
   LOCK_FACTORS_TO_REENCRYPT_SQL: null,
   COUNT_FACTORS_BY_KEY_VERSION_SQL: null,
   COUNT_USABLE_CODES_BY_KEY_VERSION_SQL: null,
@@ -169,7 +172,7 @@ describe("repositório do MFA (texto do SQL × privilégios das migrations)", ()
       expect(flat(SQL[name]!), name).toContain(scope);
     }
     for (const name of Object.keys(ACCOUNT_SCOPE).filter((key) => ACCOUNT_SCOPE[key] === null)) {
-      expect(ADMIN.has(name) || name === "DATABASE_NOW_SQL" || name === "COUNT_MFA_ATTEMPTS_SQL", name).toBe(true);
+      expect(ADMIN.has(name) || name === "DATABASE_NOW_SQL" || name === "COUNT_MFA_ATTEMPTS_SQL" || name === "READ_MFA_ATTEMPT_STATE_SQL", name).toBe(true);
     }
   });
 

@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
-import type { MfaConfig, MfaKeyRing } from "../../../config/env.ts";
+import type { MfaConfig } from "../../../config/env.ts";
 import { Secret } from "../../../config/secret.ts";
 import type { Database } from "../../../infra/database/postgres.ts";
 import type { AttemptKeys } from "../login/attempt-keys.ts";
 import { encodeBase32 } from "./base32.ts";
-import { MfaCryptoError } from "./mfa-crypto-error.ts";
+import { createMfaAttemptGuard, type MfaAttemptScopeKeys } from "./mfa-attempts.ts";
 import { MfaServiceError, type MfaFailureReason, type MfaRateLimitScope } from "./mfa-errors.ts";
-import { sqlMfaRepository, type MfaAccountFacts, type MfaFactorRecord, type MfaQuery, type MfaRepository } from "./mfa-repository.ts";
+import { MFA_LOCKOUT_POLICY, type MfaLockoutPolicy } from "./mfa-lockout.ts";
+import { sqlMfaRepository, type MfaAccountFacts, type MfaQuery, type MfaRepository } from "./mfa-repository.ts";
 import { assertMfaSubject, type MfaSubject } from "./mfa-subject.ts";
-import { generateRecoveryCodes, hashRecoveryCode, RECOVERY_CODE_COUNT, recoveryCodeLookupHashes } from "./recovery-codes.ts";
-import { buildOtpauthUri, generateTotpSecret, verifyTotp as verifyTotpCode } from "./totp.ts";
-import { openTotpSecret, sealTotpSecret, type SealedTotpSecret } from "./totp-secret-box.ts";
+import { createMfaVerifier } from "./mfa-verification.ts";
+import { generateRecoveryCodes, hashRecoveryCode, RECOVERY_CODE_COUNT } from "./recovery-codes.ts";
+import { buildOtpauthUri, generateTotpSecret } from "./totp.ts";
 
 /**
  * Serviço de MFA TOTP (P1.5.2.3): cadastro, confirmação, verificação com bloqueio de reuso, códigos de
@@ -48,7 +49,11 @@ import { openTotpSecret, sealTotpSecret, type SealedTotpSecret } from "./totp-se
 
 export const MFA_ISSUER = "Torres Vistoria";
 
-/** Tentativas de verificação de código (cada tentativa conta, certa ou errada), por conta e por IP. */
+/**
+ * Limites de FALHAS de prova (P1.5.2.4): código inválido ou reutilizado conta; prova válida nunca conta.
+ * `accountMax` falhas na janela bloqueiam a conta (bloqueio progressivo, mfa-attempts.ts); `ipMax` falhas
+ * na janela bloqueiam o IP.
+ */
 export interface MfaAttemptLimits {
   accountMax: number;
   ipMax: number;
@@ -75,9 +80,6 @@ export const MFA_ENROLLMENT_LIMITS: Readonly<MfaEnrollmentLimits> = Object.freez
  * restrição (500) em vez de "cadastro expirado".
  */
 export const PENDING_EXPIRY_MARGIN_MS = 2_000;
-
-/** Tamanho máximo aceito para um código digitado (acima disso é inválido sem processar). */
-const MAX_CODE_INPUT_LENGTH = 64;
 
 export interface MfaLogger {
   warn(object: Record<string, unknown>, message: string): void;
@@ -149,6 +151,8 @@ export interface MfaServiceOptions {
   /** Subchaves HMAC dos contadores e do hash de IP da auditoria. */
   attemptKeys: AttemptKeys;
   limits?: MfaAttemptLimits;
+  /** Bloqueio progressivo (padrão: 15 min a 24 h). */
+  lockout?: MfaLockoutPolicy;
   enrollmentLimits?: MfaEnrollmentLimits;
   issuer?: string;
   logger?: MfaLogger;
@@ -172,11 +176,6 @@ function validateEnrollmentLimits(limits: MfaEnrollmentLimits): Readonly<MfaEnro
   return Object.freeze({ maxAbandoned: limits.maxAbandoned, windowMs: limits.windowMs });
 }
 
-/** Código TOTP digitado: espaços são ignorados (colar com espaço é comum); o resto é do `verifyTotp`. */
-function normalizeTotpInput(code: unknown): string {
-  if (typeof code !== "string" || code.length > MAX_CODE_INPUT_LENGTH) return "";
-  return code.replace(/\s+/g, "");
-}
 
 export function createMfaService(options: MfaServiceOptions): MfaService {
   const { db, attemptKeys } = options;
@@ -196,131 +195,74 @@ export function createMfaService(options: MfaServiceOptions): MfaService {
     return new MfaServiceError("rate_limited", { retryAfterMs, rateLimitScope: scope });
   }
 
-  function encryptionRing(): MfaKeyRing {
-    const ring = options.keys?.encryptionKeys;
-    if (!ring) throw fail("keys_unavailable");
-    return ring;
+  // Verificação de fator compartilhada com o login com MFA (mfa-verification.ts, P1.5.2.4).
+  const verifier = createMfaVerifier({ keys: options.keys, repository: repo, logger });
+  const { encryptionRing, hmacRing } = verifier;
+
+  const guard = createMfaAttemptGuard({ repository: repo, attemptKeys, limits, lockout: options.lockout ?? MFA_LOCKOUT_POLICY, logger });
+
+  const isCodeFailure = (error: unknown): error is MfaServiceError =>
+    error instanceof MfaServiceError && (error.reason === "invalid_code" || error.reason === "code_already_used");
+
+  async function refuseIfLimited(q: MfaQuery, keys: MfaAttemptScopeKeys): Promise<void> {
+    const refusal = await guard.check(q, keys);
+    if (refusal) throw rateLimited(refusal.scope, refusal.retryAfterMs);
   }
 
-  function hmacRing(): MfaKeyRing {
-    const ring = options.keys?.recoveryHmacKeys;
-    if (!ring) throw fail("keys_unavailable");
-    return ring;
-  }
+  /** Marca a falha da prova dentro da transação (vira COMMIT da falha contada, não ROLLBACK). */
+  class ProofFailed extends Error {
+    readonly failure: MfaServiceError;
 
-  /** Falha criptográfica → motivo fechado (o detalhe vai só para o log, sem dados sensíveis). */
-  function cryptoFailure(error: MfaCryptoError, context: { operation: string; factorId: string; keyVersion?: number }): MfaServiceError {
-    logger?.warn(
-      { code: "MFA_CRYPTO_FAILURE", reason: error.reason, operation: context.operation, factorId: context.factorId, keyVersion: context.keyVersion ?? null },
-      "mfa secret protection failed",
-    );
-    return fail(error.reason === "keys_unavailable" ? "keys_unavailable" : "integrity_failure");
-  }
-
-  function sealSecret(secret: Buffer, accountId: string, factorId: string): SealedTotpSecret {
-    try {
-      return sealTotpSecret(secret, { accountId, factorId }, encryptionRing());
-    } catch (error) {
-      if (error instanceof MfaCryptoError) throw cryptoFailure(error, { operation: "seal", factorId });
-      throw error;
-    }
-  }
-
-  function openSecret(factor: MfaFactorRecord): Buffer {
-    try {
-      return openTotpSecret(factor.sealed, { accountId: factor.accountId, factorId: factor.id }, encryptionRing());
-    } catch (error) {
-      if (error instanceof MfaCryptoError) {
-        throw cryptoFailure(error, { operation: "open", factorId: factor.id, keyVersion: factor.sealed.keyVersion });
-      }
-      throw error;
-    }
-  }
-
-  /** Conta UMA tentativa (conta + IP) antes de qualquer verificação. Excedido → nada é verificado. */
-  async function enforceAttemptLimit(subject: MfaSubject, ip: string | undefined): Promise<void> {
-    const counts = await repo.countAttempts(db, {
-      accountKey: attemptKeys.mfaAccount(subject.accountId),
-      ipKey: attemptKeys.mfaIp(ip),
-      windowMs: limits.windowMs,
-    });
-    const exceeded = counts.filter((count) => count.attemptCount > (count.scope === "mfa_account" ? limits.accountMax : limits.ipMax));
-    if (exceeded.length > 0) {
-      const worst = exceeded.reduce((a, b) => (b.retryAfterMs > a.retryAfterMs ? b : a));
-      throw rateLimited(worst.scope, worst.retryAfterMs);
+    constructor(cause: MfaServiceError) {
+      super(cause.reason);
+      this.failure = cause;
     }
   }
 
   /**
-   * Executa a tentativa; se ela falhar por código inválido ou já usado, grava `mfa_failed` FORA da
-   * transação (desfeita). Falha ao auditar não troca o erro original (só vai ao log, sem dados).
+   * Operação com prova (P1.5.2.4): só FALHAS contam.
+   * 1. Fora da transação, só leitura: bloqueado → `rate_limited` sem verificar nada.
+   * 2. Na transação, `work` trava a conta/fator e chama `limited()` (mesma conferência, agora em série com
+   *    toda prova da conta) e `prove()` em volta da prova, que vem ANTES de qualquer escrita.
+   * 3. Prova inválida ou reutilizada: a falha (conta + IP) e `mfa_failed` são gravadas nesta transação, que
+   *    é confirmada sem mais nada; o erro original sai depois do COMMIT. Prova válida: nada é contado.
    */
-  async function auditingCodeFailure<T>(subject: MfaSubject, ipHash: Buffer, work: () => Promise<T>): Promise<T> {
-    try {
-      return await work();
-    } catch (error) {
-      if (error instanceof MfaServiceError && (error.reason === "invalid_code" || error.reason === "code_already_used")) {
-        try {
-          await repo.recordEvent(db, { accountId: subject.accountId, event: "mfa_failed", ipHash, sessionId: subject.sessionId });
-        } catch {
-          logger?.warn({ code: "MFA_AUDIT_FAILED", event: "mfa_failed" }, "mfa failure audit not recorded");
-        }
+  async function withProof<T>(
+    subject: MfaSubject,
+    ip: string | undefined,
+    ipHash: Buffer,
+    work: (tx: MfaQuery, helpers: { limited: () => Promise<void>; prove: <R>(fn: () => R | Promise<R>) => Promise<R> }) => Promise<T>,
+  ): Promise<T> {
+    const keys = guard.keysFor(subject.accountId, ip);
+    await refuseIfLimited(db, keys);
+    const outcome = await db.transaction(async (tx) => {
+      try {
+        const value = await work(tx, {
+          limited: () => refuseIfLimited(tx, keys),
+          prove: async (fn) => {
+            try {
+              return await fn();
+            } catch (error) {
+              if (isCodeFailure(error)) throw new ProofFailed(error);
+              throw error;
+            }
+          },
+        });
+        return { ok: true as const, value };
+      } catch (error) {
+        if (!(error instanceof ProofFailed)) throw error;
+        await guard.recordFailure(tx, keys, { accountId: subject.accountId, ipHash, sessionId: subject.sessionId });
+        return { ok: false as const, error: error.failure };
       }
-      throw error;
-    }
+    });
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   }
 
   async function lockActiveAccount(tx: MfaQuery, subject: MfaSubject): Promise<MfaAccountFacts> {
     const account = await repo.lockAccount(tx, subject.accountId);
     if (!account || account.status !== "active") throw fail("account_inactive");
     return account;
-  }
-
-  /** Sem fator ativo: o motivo mais preciso (pendente, pendente expirado, desativado, nenhum). */
-  async function noActiveFactorFailure(q: MfaQuery, subject: MfaSubject): Promise<MfaServiceError> {
-    const inactive = await repo.describeInactiveFactors(q, subject.accountId);
-    if (inactive.hasPending) return fail(inactive.pendingExpired ? "enrollment_expired" : "enrollment_pending");
-    return fail(inactive.hasDisabled ? "factor_disabled" : "not_enrolled");
-  }
-
-  /** Trava o fator ATIVO da conta; sem ele, recusa com o motivo mais preciso. */
-  async function lockActiveFactor(tx: MfaQuery, subject: MfaSubject): Promise<MfaFactorRecord> {
-    const factor = await repo.lockFactor(tx, subject.accountId, "active");
-    if (factor) return factor;
-    throw await noActiveFactorFailure(tx, subject);
-  }
-
-  /** Confere o código TOTP no instante `nowMs` (relógio do banco). Devolve o passo aceito. Zera o segredo. */
-  function acceptTotp(factor: MfaFactorRecord, code: unknown, nowMs: number): number {
-    const text = normalizeTotpInput(code);
-    const secret = openSecret(factor);
-    try {
-      const result = verifyTotpCode(secret, text, { nowMs, lastUsedStep: factor.lastUsedStep });
-      if (result.ok) return result.step;
-      // Só para o motivo interno (a resposta externa é a mesma): o código confere com um passo já aceito?
-      if (factor.lastUsedStep !== null && verifyTotpCode(secret, text, { nowMs, lastUsedStep: null }).ok) throw fail("code_already_used");
-      throw fail("invalid_code");
-    } finally {
-      secret.fill(0);
-    }
-  }
-
-  async function recordTotpUse(tx: MfaQuery, factor: MfaFactorRecord, step: number): Promise<void> {
-    // Com o fator travado, a condição `last_used_step < passo` é a última palavra (o gatilho repete a regra).
-    if (!(await repo.recordTotpStep(tx, { factorId: factor.id, accountId: factor.accountId, step }))) throw fail("code_already_used");
-  }
-
-  /** Consome um código de recuperação do fator JÁ travado (ordem: fator → códigos). */
-  async function consumeRecoveryCode(tx: MfaQuery, factor: MfaFactorRecord, code: unknown, ring: MfaKeyRing): Promise<void> {
-    const lookups = recoveryCodeLookupHashes(factor.accountId, code, ring);
-    if (lookups.length === 0) throw fail("invalid_code");
-    try {
-      const outcome = await repo.consumeRecoveryCode(tx, { accountId: factor.accountId, factorId: factor.id, lookups });
-      if (outcome === "already_used") throw fail("code_already_used");
-      if (outcome !== "consumed") throw fail("invalid_code");
-    } finally {
-      for (const lookup of lookups) lookup.hash.fill(0);
-    }
   }
 
   return {
@@ -360,7 +302,7 @@ export function createMfaService(options: MfaServiceOptions): MfaService {
           });
           if (recent.abandoned > enrollmentLimits.maxAbandoned) throw rateLimited("mfa_enrollment", recent.retryAfterMs);
           const factorId = randomUUID();
-          const sealed = sealSecret(secret, subject.accountId, factorId);
+          const sealed = verifier.sealSecret(secret, subject.accountId, factorId);
           const inserted = await repo.insertPendingFactor(tx, { factorId, accountId: subject.accountId, sealed });
           await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_enrollment_started", ipHash, sessionId: subject.sessionId });
           return Object.freeze({
@@ -379,69 +321,64 @@ export function createMfaService(options: MfaServiceOptions): MfaService {
       encryptionRing();
       const ring = hmacRing();
       const ipHash = attemptKeys.auditIp(input?.ip);
-      await enforceAttemptLimit(subject, input?.ip);
-      return auditingCodeFailure(subject, ipHash, () =>
-        db.transaction(async (tx) => {
-          await lockActiveAccount(tx, subject); // 1. conta
-          const factor = await repo.lockFactor(tx, subject.accountId, "pending"); // 2. fator
-          if (!factor) throw fail((await repo.hasActiveFactor(tx, subject.accountId)) ? "already_enrolled" : "enrollment_not_found");
-          const nowMs = await repo.databaseNowMs(tx);
-          if (nowMs > factor.pendingExpiresAt.getTime() - PENDING_EXPIRY_MARGIN_MS) throw fail("enrollment_expired");
-          const step = acceptTotp(factor, input?.code, nowMs);
-          const activated = await repo.activateFactor(tx, { factorId: factor.id, accountId: subject.accountId, step });
-          if (!activated) throw fail("enrollment_not_found");
+      return withProof(subject, input?.ip, ipHash, async (tx, { limited, prove }) => {
+        await lockActiveAccount(tx, subject); // 1. conta
+        const factor = await repo.lockFactor(tx, subject.accountId, "pending"); // 2. fator
+        if (!factor) throw fail((await repo.hasActiveFactor(tx, subject.accountId)) ? "already_enrolled" : "enrollment_not_found");
+        await limited(); // em série com toda prova da conta
+        const nowMs = await repo.databaseNowMs(tx);
+        if (nowMs > factor.pendingExpiresAt.getTime() - PENDING_EXPIRY_MARGIN_MS) throw fail("enrollment_expired");
+        const step = await prove(() => verifier.acceptTotp(factor, input?.code, nowMs));
+        const activated = await repo.activateFactor(tx, { factorId: factor.id, accountId: subject.accountId, step });
+        if (!activated) throw fail("enrollment_not_found");
 
-          const codes = generateRecoveryCodes(); // 3. códigos (fator já travado)
-          const hashes = codes.map((code) => hashRecoveryCode(subject.accountId, code, ring).hash);
-          let inserted: number;
-          try {
-            inserted = await repo.insertRecoveryCodes(tx, { accountId: subject.accountId, factorId: factor.id, keyVersion: ring.activeVersion, hashes });
-          } finally {
-            for (const hash of hashes) hash.fill(0);
-          }
-          if (inserted !== RECOVERY_CODE_COUNT) throw new Error("confirmEnrollment: lote de códigos de recuperação incompleto.");
+        const codes = generateRecoveryCodes(); // 3. códigos (fator já travado)
+        const hashes = codes.map((code) => hashRecoveryCode(subject.accountId, code, ring).hash);
+        let inserted: number;
+        try {
+          inserted = await repo.insertRecoveryCodes(tx, { accountId: subject.accountId, factorId: factor.id, keyVersion: ring.activeVersion, hashes });
+        } finally {
+          for (const hash of hashes) hash.fill(0);
+        }
+        if (inserted !== RECOVERY_CODE_COUNT) throw new Error("confirmEnrollment: lote de códigos de recuperação incompleto.");
 
-          await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_enrolled", ipHash, sessionId: subject.sessionId });
-          const otherSessionsRevoked = await repo.revokeOtherSessions(tx, { accountId: subject.accountId, exceptSessionId: subject.sessionId });
-          return Object.freeze({
-            activatedAt: activated.confirmedAt,
-            recoveryCodes: new Secret<readonly string[]>(Object.freeze([...codes])),
-            otherSessionsRevoked,
-          });
-        }),
-      );
+        await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_enrolled", ipHash, sessionId: subject.sessionId });
+        const otherSessionsRevoked = await repo.revokeOtherSessions(tx, { accountId: subject.accountId, exceptSessionId: subject.sessionId });
+        return Object.freeze({
+          activatedAt: activated.confirmedAt,
+          recoveryCodes: new Secret<readonly string[]>(Object.freeze([...codes])),
+          otherSessionsRevoked,
+        });
+      });
     },
 
     async verifyTotp(subject, input) {
       assertMfaSubject(subject);
       encryptionRing();
       const ipHash = attemptKeys.auditIp(input?.ip);
-      await enforceAttemptLimit(subject, input?.ip);
-      return auditingCodeFailure(subject, ipHash, () =>
-        db.transaction(async (tx) => {
-          const factor = await lockActiveFactor(tx, subject);
-          const nowMs = await repo.databaseNowMs(tx);
-          await recordTotpUse(tx, factor, acceptTotp(factor, input?.code, nowMs));
-          await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_verified", ipHash, sessionId: subject.sessionId });
-          return Object.freeze({ method: "totp" as const, recoveryCodesRemaining: null });
-        }),
-      );
+      return withProof(subject, input?.ip, ipHash, async (tx, { limited, prove }) => {
+        const factor = await verifier.lockActiveFactor(tx, subject.accountId);
+        await limited();
+        const nowMs = await repo.databaseNowMs(tx);
+        // Reuso do passo (code_already_used) também é falha da prova; nada é gravado antes dela.
+        await prove(() => verifier.recordTotpUse(tx, factor, verifier.acceptTotp(factor, input?.code, nowMs)));
+        await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_verified", ipHash, sessionId: subject.sessionId });
+        return Object.freeze({ method: "totp" as const, recoveryCodesRemaining: null });
+      });
     },
 
     async useRecoveryCode(subject, input) {
       assertMfaSubject(subject);
-      const ring = hmacRing();
+      hmacRing();
       const ipHash = attemptKeys.auditIp(input?.ip);
-      await enforceAttemptLimit(subject, input?.ip);
-      return auditingCodeFailure(subject, ipHash, () =>
-        db.transaction(async (tx) => {
-          const factor = await lockActiveFactor(tx, subject); // fator PRIMEIRO
-          await consumeRecoveryCode(tx, factor, input?.code, ring); // depois os códigos
-          const recoveryCodesRemaining = await repo.countUsableRecoveryCodes(tx, { accountId: subject.accountId, factorId: factor.id });
-          await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_recovery_used", ipHash, sessionId: subject.sessionId });
-          return Object.freeze({ method: "recovery_code" as const, recoveryCodesRemaining });
-        }),
-      );
+      return withProof(subject, input?.ip, ipHash, async (tx, { limited, prove }) => {
+        const factor = await verifier.lockActiveFactor(tx, subject.accountId); // fator PRIMEIRO
+        await limited();
+        await prove(() => verifier.consumeRecoveryCode(tx, factor, input?.code)); // depois os códigos
+        const recoveryCodesRemaining = await repo.countUsableRecoveryCodes(tx, { accountId: subject.accountId, factorId: factor.id });
+        await repo.recordEvent(tx, { accountId: subject.accountId, event: "mfa_recovery_used", ipHash, sessionId: subject.sessionId });
+        return Object.freeze({ method: "recovery_code" as const, recoveryCodesRemaining });
+      });
     },
 
     async disable(subject, input) {
@@ -454,7 +391,7 @@ export function createMfaService(options: MfaServiceOptions): MfaService {
         logger?.warn({ code: "MFA_SELF_DEACTIVATION_REFUSED" }, "mfa self-deactivation refused");
         throw fail("deactivation_not_allowed");
       }
-      throw await noActiveFactorFailure(db, subject);
+      throw await verifier.noActiveFactorFailure(db, subject.accountId);
     },
   };
 }

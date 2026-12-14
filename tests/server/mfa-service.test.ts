@@ -271,13 +271,15 @@ describe("confirmação do cadastro", () => {
     context.memory.calls.length = 0;
     await context.service.confirmEnrollment(context.subject, { ip: IP, code: totpAt(secret, context.memory.clock.now()) });
     const order = (name: (typeof context.memory.calls)[number]) => context.memory.calls.indexOf(name);
-    expect(order("countAttempts")).toBe(0);
+    // Só leitura dos limites antes de tudo; prova válida não conta tentativa.
+    expect(order("readAttemptState")).toBe(0);
+    expect(context.memory.calls).not.toContain("recordAttemptFailure");
     expect(order("lockAccount")).toBeLessThan(order("lockFactor"));
     expect(order("lockFactor")).toBeLessThan(order("insertRecoveryCodes"));
     expect(order("insertRecoveryCodes")).toBeLessThan(order("revokeOtherSessions"));
   });
 
-  it("código errado: nada muda, o fator continua pendente, a tentativa conta e `mfa_failed` é gravado fora da transação", async () => {
+  it("código errado: nada mais muda, o fator continua pendente, a FALHA conta e `mfa_failed` é gravado (transação da falha confirmada)", async () => {
     const context = setup();
     await context.service.startEnrollment(context.subject, { ip: IP });
     await failure(context.service.confirmEnrollment(context.subject, { ip: IP, code: "000000" }), "invalid_code");
@@ -535,34 +537,115 @@ describe("recomeços do cadastro (M7): no máximo 10 cadastros abandonados por c
   });
 });
 
-describe("limite de tentativas", () => {
-  it("por conta: excedido → rate_limited com espera, SEM verificar o código; a contagem sobrevive às falhas", async () => {
-    const context = setup({ limits: { accountMax: 2, ipMax: 1000, windowMs: 60_000 } });
-    const { secret } = await enroll(context); // a confirmação conta 1
-    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code"); // 2
+describe("limite de FALHAS (P1.5.2.4: só prova inválida ou reutilizada conta)", () => {
+  const accountAttempts = (context: Context) =>
+    context.memory.state.attempts.filter((attempt) => attempt.scope === "mfa_account").reduce((sum, attempt) => sum + attempt.count, 0);
+  const ipAttempts = (context: Context) =>
+    context.memory.state.attempts.filter((attempt) => attempt.scope === "mfa_ip").reduce((sum, attempt) => sum + attempt.count, 0);
+  const DEFAULTS = { accountMax: 5, ipMax: 50, windowMs: 15 * 60_000 };
+
+  it("confirmação legítima do cadastro e 10 verificações TOTP válidas seguidas: nenhuma tentativa contada", async () => {
+    const context = setup({ limits: DEFAULTS });
+    const { secret } = await enroll(context);
+    for (let i = 0; i < 10; i++) await context.service.verifyTotp(context.subject, { ip: IP, code: nextCode(context, secret) });
+    expect(context.memory.state.attempts).toEqual([]);
+    expect(context.memory.eventsOf(context.accountId).filter((event) => event === "mfa_verified")).toHaveLength(10);
+  });
+
+  it("código de recuperação válido não conta; inválido e já usado contam (conta e IP)", async () => {
+    const context = setup({ limits: DEFAULTS });
+    const { codes } = await enroll(context);
+    await context.service.useRecoveryCode(context.subject, { ip: IP, code: codes[0]! });
+    expect(context.memory.state.attempts).toEqual([]);
+    await failure(context.service.useRecoveryCode(context.subject, { ip: IP, code: codes[0]! }), "code_already_used");
+    await failure(context.service.useRecoveryCode(context.subject, { ip: IP, code: "ZZZZ-ZZZZ-ZZZZ" }), "invalid_code");
+    expect(accountAttempts(context)).toBe(2);
+    expect(ipAttempts(context)).toBe(2);
+    expect(context.memory.eventsOf(context.accountId).filter((event) => event === "mfa_failed")).toHaveLength(2);
+  });
+
+  it("TOTP reutilizado (replay) conta como falha; o código válido seguinte não conta", async () => {
+    const context = setup({ limits: DEFAULTS });
+    const { secret } = await enroll(context);
+    const code = nextCode(context, secret);
+    await context.service.verifyTotp(context.subject, { ip: IP, code });
+    await failure(context.service.verifyTotp(context.subject, { ip: IP, code }), "code_already_used");
+    expect(accountAttempts(context)).toBe(1);
+    await context.service.verifyTotp(context.subject, { ip: IP, code: nextCode(context, secret) });
+    expect(accountAttempts(context)).toBe(1);
+  });
+
+  it("a falha fica gravada mesmo com o resto da operação desfeito: a transação da falha é confirmada só com ela", async () => {
+    const context = setup({ limits: DEFAULTS });
+    const { secret } = await enroll(context);
+    const factorBefore = { ...context.memory.factorsOf(context.accountId)[0]! };
+    const committedBefore = context.memory.stats.committed;
+    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code");
+    expect(context.memory.stats.committed).toBe(committedBefore + 1);
+    expect(context.memory.factorsOf(context.accountId)[0]).toEqual(factorBefore); // passo intocado
+    expect(accountAttempts(context)).toBe(1);
+    // O código certo continua valendo.
+    await context.service.verifyTotp(context.subject, { ip: IP, code: nextCode(context, secret) });
+  });
+
+  it("5 falhas bloqueiam por 15 min (mfa_lockout UMA vez, alerta no log); bloqueado, nem o código certo e nada é contado", async () => {
+    const context = setup({ limits: DEFAULTS });
+    const { secret } = await enroll(context);
+    for (let i = 0; i < 5; i++) await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code");
     context.memory.calls.length = 0;
     const limited = await failure(context.service.verifyTotp(context.subject, { ip: IP, code: nextCode(context, secret) }), "rate_limited");
-    expect(limited.retryAfterMs).toBeGreaterThan(0);
-    expect(limited.retryAfterMs).toBeLessThanOrEqual(60_000);
     expect(limited.rateLimitScope).toBe("mfa_account");
-    expect(context.memory.calls).toEqual(["countAttempts"]);
+    expect(limited.retryAfterMs).toBeGreaterThan(14 * 60_000);
+    expect(limited.retryAfterMs).toBeLessThanOrEqual(15 * 60_000);
+    expect(context.memory.calls).toEqual(["readAttemptState"]); // nada verificado, nada contado
+    expect(accountAttempts(context)).toBe(5);
+    expect(context.memory.eventsOf(context.accountId).filter((event) => event === "mfa_lockout")).toHaveLength(1);
+    expect(context.logs.some((log) => log.object.code === "MFA_LOCKOUT" && log.object.level === 1)).toBe(true);
     expect(context.logs.at(-1)!.object).toEqual({ code: "MFA_RATE_LIMITED", scope: "mfa_account" });
     expect(publicMfaError("rate_limited").statusCode).toBe(429);
-    // Nova janela: volta a aceitar.
-    context.memory.clock.advance(60_000);
+    // Passado o bloqueio, volta a aceitar.
+    context.memory.clock.advance(15 * 60_000);
     await context.service.verifyTotp(context.subject, { ip: IP, code: totpAt(secret, context.memory.clock.now()) });
   });
 
-  it("por IP: contas diferentes no mesmo IP somam", async () => {
-    const context = setup({ limits: { accountMax: 100, ipMax: 1, windowMs: 60_000 } });
-    const other = anotherAccount(context);
-    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "not_enrolled");
-    const limited = await failure(context.service.verifyTotp(other.subject, { ip: IP, code: "000000" }), "rate_limited");
-    expect(limited.rateLimitScope).toBe("mfa_ip");
-    await failure(context.service.verifyTotp(other.subject, { ip: "198.51.100.7", code: "000000" }), "not_enrolled");
+  it("bloqueio progressivo: novo excesso de falhas em 24 h → 30 min; depois 1 h; teto de 24 h", async () => {
+    const context = setup({ limits: DEFAULTS });
+    await enroll(context);
+    const lockAfterFiveFailures = async () => {
+      for (let i = 0; i < 5; i++) await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code");
+      return (await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "rate_limited")).retryAfterMs;
+    };
+    expect(await lockAfterFiveFailures()).toBe(15 * 60_000);
+    context.memory.clock.advance(15 * 60_000);
+    expect(await lockAfterFiveFailures()).toBe(30 * 60_000);
+    context.memory.clock.advance(30 * 60_000);
+    expect(await lockAfterFiveFailures()).toBe(60 * 60_000);
+    expect(context.memory.eventsOf(context.accountId).filter((event) => event === "mfa_lockout")).toHaveLength(3);
   });
 
-  it("limites padrão (5 por conta e 50 por IP em 15 min, sem bloqueio permanente) e validação", () => {
+  it("por IP: só FALHAS de contas diferentes no mesmo IP somam; sucesso não conta; outro IP segue livre", async () => {
+    const context = setup({ limits: { accountMax: 100, ipMax: 2, windowMs: 3_600_000 } }); // o relógio avança por passos: janela de 1 h
+    const other = anotherAccount(context, { email: "bia@exemplo.test" });
+    const mine = await enroll(context);
+    const theirs = await enroll(context, other.subject);
+    // Sucessos (inclusive as confirmações acima) não contam.
+    for (let i = 0; i < 5; i++) await context.service.verifyTotp(context.subject, { ip: IP, code: nextCode(context, mine.secret) });
+    expect(ipAttempts(context)).toBe(0);
+    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code");
+    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "invalid_code");
+    const limited = await failure(context.service.verifyTotp(other.subject, { ip: IP, code: nextCode(context, theirs.secret) }), "rate_limited");
+    expect(limited.rateLimitScope).toBe("mfa_ip");
+    await context.service.verifyTotp(other.subject, { ip: "198.51.100.7", code: totpAt(theirs.secret, context.memory.clock.now()) });
+  });
+
+  it("sem fator (not_enrolled) ou cadastro inexistente não é prova: nada conta", async () => {
+    const context = setup({ limits: DEFAULTS });
+    await failure(context.service.verifyTotp(context.subject, { ip: IP, code: "000000" }), "not_enrolled");
+    await failure(context.service.confirmEnrollment(context.subject, { ip: IP, code: "000000" }), "enrollment_not_found");
+    expect(context.memory.state.attempts).toEqual([]);
+  });
+
+  it("limites padrão (5 falhas por conta e 50 por IP em 15 min, sem bloqueio permanente) e validação", () => {
     expect(MFA_ATTEMPT_LIMITS).toEqual({ accountMax: 5, ipMax: 50, windowMs: 15 * 60_000 });
     const memory = createMemoryMfa();
     for (const limits of [{ accountMax: 0, ipMax: 1, windowMs: 1 }, { accountMax: 1, ipMax: 1.5, windowMs: 1 }, { accountMax: 1, ipMax: 1, windowMs: -1 }]) {
@@ -631,7 +714,8 @@ describe("rollback em falhas intermediárias", () => {
     expect(context.memory.codesOf(context.accountId)).toHaveLength(0);
     expect(context.memory.eventsOf(context.accountId)).toEqual(["mfa_enrollment_started"]);
     expect(context.memory.state.sessions.every((session) => session.revokedAt === null)).toBe(true);
-    expect(context.memory.state.attempts.find((attempt) => attempt.scope === "mfa_account")?.count).toBe(1);
+    // Prova VÁLIDA, falha de infraestrutura depois: nada conta (só falha de prova conta).
+    expect(context.memory.state.attempts).toEqual([]);
     expect(context.memory.stats.rolledBack).toBe(1);
     // A mesma confirmação, sem a falha, funciona (nada ficou pela metade).
     await context.service.confirmEnrollment(context.subject, { ip: IP, code });
