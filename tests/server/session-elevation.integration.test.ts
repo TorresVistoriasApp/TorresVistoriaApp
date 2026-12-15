@@ -23,6 +23,7 @@ import {
 import { createSessionManagementService, type SessionRevocationTarget } from "../../server/src/modules/auth/session/session-management-service.ts";
 import { rotateSession } from "../../server/src/modules/auth/session/session-repository.ts";
 import type { SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
+import { describeMfaOperationProofs } from "./support/mfa-operation-proofs-cases.ts";
 import { newAccount, newSession, openSessionDbHarness, sqlState, waitForLockWaiters, type SessionDbHarness } from "./support/session-db.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
 
@@ -1392,3 +1393,6 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     expect((await sessionRow(other))!.revoked_reason).toBeNull();
   });
 });
+
+// P1.5.2.5.4: casos da prova N5 num módulo próprio, registrados aqui porque a lista de arquivos do wrapper é fixa.
+describeMfaOperationProofs(resolution);

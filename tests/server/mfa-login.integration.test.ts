@@ -21,6 +21,7 @@ import { createPasswordHasher, type PasswordHasher } from "../../server/src/modu
 import { loadPrincipal, principalPolicyFor } from "../../server/src/modules/auth/principal/load-principal.ts";
 import type { SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { fakeMfaKeyRing } from "./support/mfa-keys.ts";
+import { migrationsUpTo, type MigrationSubset } from "./support/migration-subset.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
 
 /**
@@ -1281,20 +1282,27 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
   let temp: TemporaryDatabase | undefined;
   let owner: pg.Client | undefined;
   let config: ApiConfig;
+  // Só até a última migration da P1.5.2.5.2: a contagem dos `down` não muda quando novas migrations entram.
+  let subset: MigrationSubset | undefined;
 
   beforeAll(async () => {
+    subset = await migrationsUpTo("bind-session-mfa-elevation-proofs");
     temp = await createTemporaryDatabase(requireTestTarget(resolution), "mfln");
     owner = new pg.Client(temp.clientConfig);
     await owner.connect();
     config = loadConfig({ NODE_ENV: "test", DATABASE_URL: temp.url, DATABASE_TLS: "disable" });
-    await runMigrations({ config: config.database, direction: "up", logger: silent });
+    await runMigrations({ config: config.database, direction: "up", logger: silent, dir: subset!.dir });
   });
 
   afterAll(async () => {
     try {
       await owner?.end();
     } finally {
-      await temp?.drop();
+      try {
+        await temp?.drop();
+      } finally {
+        await subset?.remove();
+      }
     }
   });
 
@@ -1349,7 +1357,7 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
       "20261214170200000_add-session-client-label",
       "20261214180000000_bind-session-mfa-elevation-proofs",
     ]);
-    await runMigrations({ config: config.database, direction: "down", count: 4, logger: silent });
+    await runMigrations({ config: config.database, direction: "down", count: 4, logger: silent, dir: subset!.dir });
     const applied = (await history()).slice(-6);
     expect(applied).toEqual([
       "20261214120000000_revoke-runtime-mfa-stamped-columns",
@@ -1410,12 +1418,12 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
     );
     expect(orphan.rows).toEqual([{ origin: "administrator", issued_by_account_id: null }]);
     // Down da origem recusa (sem ela, a autorização viraria revogável sem autor) e nada muda.
-    await expect(runMigrations({ config: config.database, direction: "down", count: 1, logger: silent })).rejects.toThrow();
+    await expect(runMigrations({ config: config.database, direction: "down", count: 1, logger: silent, dir: subset!.dir })).rejects.toThrow();
     expect(await state()).toEqual(full);
     await owner!.query("DELETE FROM iam.mfa_bootstrap_authorizations WHERE account_id = $1", [target]);
 
     // Origem: coluna, gatilho e função saem; a função do autor volta à versão anterior (pelo emissor).
-    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent });
+    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent, dir: subset!.dir });
     expect(await state()).toMatchObject({
       origin: 0,
       revokedBy: 1,
@@ -1424,7 +1432,7 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
       triggers: ["mfa_bootstrap_authorizations_eligibility", "mfa_bootstrap_authorizations_revoker", "mfa_challenges_delete_guard"],
     });
     // Autor/emissor: coluna e gatilho saem; a elegibilidade volta à de M6 (sem exigir TOTP do emissor).
-    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent });
+    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent, dir: subset!.dir });
     expect(await state()).toMatchObject({
       revokedBy: 0,
       issuerNeedsTotp: false,
@@ -1433,20 +1441,20 @@ describe.skipIf(resolution.status === "absent")("rollback das migrations da P1.5
       triggers: ["mfa_bootstrap_authorizations_eligibility", "mfa_challenges_delete_guard"],
     });
     // Retenção e M6.
-    await runMigrations({ config: config.database, direction: "down", count: 2, logger: silent });
+    await runMigrations({ config: config.database, direction: "down", count: 2, logger: silent, dir: subset!.dir });
     expect(await state()).toMatchObject({ triggers: [], runtimePrivileges: full.runtimePrivileges });
     // M5 recusa com evento novo gravado, sem alterar nada.
     await owner!.query("INSERT INTO iam.auth_events (account_id, event) VALUES ($1, 'mfa_lockout')", [target]);
-    await expect(runMigrations({ config: config.database, direction: "down", count: 1, logger: silent })).rejects.toThrow();
+    await expect(runMigrations({ config: config.database, direction: "down", count: 1, logger: silent, dir: subset!.dir })).rejects.toThrow();
     expect(await state()).toMatchObject({ rls: true, policies: 2 });
 
     await owner!.query("DELETE FROM iam.auth_events WHERE event IN ('mfa_challenge_issued', 'mfa_lockout')");
-    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent });
+    await runMigrations({ config: config.database, direction: "down", count: 1, logger: silent, dir: subset!.dir });
     expect(await state()).toMatchObject({ rls: false, policies: 0, revokedBy: 0, origin: 0, triggers: [], runtimePrivileges: full.runtimePrivileges });
     expect(await sqlState(owner!, "INSERT INTO iam.auth_events (account_id, event) VALUES ($1, 'mfa_lockout')", [target])).toBe("23514");
 
     // Reaplica tudo na ordem (checkOrder: nenhuma pendente antes de uma já executada): estado idêntico.
-    await runMigrations({ config: config.database, direction: "up", logger: silent });
+    await runMigrations({ config: config.database, direction: "up", logger: silent, dir: subset!.dir });
     expect(await state()).toEqual(full);
   });
 

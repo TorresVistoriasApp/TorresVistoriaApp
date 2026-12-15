@@ -44,10 +44,11 @@ async function migration(name: string) {
 const quoted = (text: string) => [...text.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
 
 describe("migrations da P1.5.2.5.2: identificadores, ordem e anteriores intactas", () => {
-  it("são as quatro últimas, em sequência, depois da P1.5.2.4, sem colisão de carimbo nem data futura", async () => {
+  it("são quatro em sequência, logo depois da P1.5.2.4, sem colisão de carimbo nem data futura", async () => {
     const files = await listMigrationFiles();
-    expect(files.slice(-4)).toEqual(P15252);
-    expect(files[files.length - 5]).toBe("20261214120500000_add-mfa-bootstrap-origin");
+    const first = files.indexOf(P15252[0]!);
+    expect(files.slice(first, first + 4)).toEqual(P15252);
+    expect(files[first - 1]).toBe("20261214120500000_add-mfa-bootstrap-origin");
     const stamps = files.map((file) => file.slice(0, file.indexOf("_")));
     expect(new Set(stamps).size).toBe(stamps.length);
     expect([...stamps].sort()).toEqual(stamps);

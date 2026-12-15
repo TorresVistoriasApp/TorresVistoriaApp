@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../../server/src/infra/database/migrations.ts";
+import { migrationsUpTo, type MigrationSubset } from "./support/migration-subset.ts";
 import { migrationsLogger, newAccount, newSession, openSessionDbHarness, sqlState, type SessionDbHarness } from "./support/session-db.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
 
@@ -134,13 +135,21 @@ describe.skipIf(resolution.status === "absent")("eventos, motivos e rótulo de s
 
 describe.skipIf(resolution.status === "absent")("rollback e reaplicação das migrations da P1.5.2.5.2 (banco temporário)", () => {
   let h: SessionDbHarness;
+  // Só até a última migration da P1.5.2.5.2: `down --count 1` atinge sempre a mesma, quaisquer que sejam as
+  // migrations acrescentadas depois.
+  let subset: MigrationSubset;
 
   beforeAll(async () => {
-    h = await openSessionDbHarness(resolution, "sesm");
+    subset = await migrationsUpTo("bind-session-mfa-elevation-proofs");
+    h = await openSessionDbHarness(resolution, "sesm", { migrationsDir: subset.dir });
   });
 
   afterAll(async () => {
-    await h?.close();
+    try {
+      await h?.close();
+    } finally {
+      await subset?.remove();
+    }
   });
 
   /** Retrato do catálogo do que as três migrations tocam (estrutura, gatilhos, funções, políticas, privilégios). */
@@ -178,7 +187,7 @@ describe.skipIf(resolution.status === "absent")("rollback e reaplicação das mi
     };
   };
   const history = async () => (await h.owner.query<{ name: string }>("SELECT name FROM public.pgmigrations ORDER BY id")).rows.map((r) => r.name);
-  const down = (count: number) => runMigrations({ config: h.config.database, direction: "down", count, logger: migrationsLogger });
+  const down = (count: number) => runMigrations({ config: h.config.database, direction: "down", count, logger: migrationsLogger, dir: subset.dir });
 
   it("17. cada Down recusa quando apagaria informação; sem ela desfaz exatamente; o Up reaplica com estrutura, gatilhos, funções e privilégios idênticos", async () => {
     expect((await history()).slice(-4)).toEqual([
@@ -263,7 +272,7 @@ describe.skipIf(resolution.status === "absent")("rollback e reaplicação das mi
     expect(await sqlState(h.runtime, "UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'logout' WHERE id = $1", [plain])).toBe("ok");
 
     // Reaplica as quatro (checkOrder): catálogo idêntico ao inicial.
-    await runMigrations({ config: h.config.database, direction: "up", logger: migrationsLogger });
+    await runMigrations({ config: h.config.database, direction: "up", logger: migrationsLogger, dir: subset.dir });
     expect(await snapshot()).toEqual(initial);
 
     // Down da prova com elevação gravada: recusa sem mudar nada; sem elevações, desfaz; o Up reaplica igual.
@@ -313,7 +322,7 @@ describe.skipIf(resolution.status === "absent")("rollback e reaplicação das mi
     await h.owner.query("DELETE FROM iam.sessions WHERE mfa_challenge_id IS NOT NULL");
     await down(1);
     expect(await snapshot()).toEqual(full);
-    await runMigrations({ config: h.config.database, direction: "up", logger: migrationsLogger });
+    await runMigrations({ config: h.config.database, direction: "up", logger: migrationsLogger, dir: subset.dir });
     expect(await snapshot()).toEqual(initial);
   });
 });

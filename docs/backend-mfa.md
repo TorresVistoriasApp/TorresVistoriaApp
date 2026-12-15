@@ -725,7 +725,7 @@ O papel de execução tem `INSERT` na tabela inteira de `iam.sessions`.
 | N2 | N1 + identidade, papel e empresa validados no banco | `requirePrincipal` |
 | N3 | N2 + login concluído com MFA (`mfa_verified_at`) | D2/B2 em `loadPrincipal` |
 | N4 | N3 + elevação MFA recente **desta** sessão | `recentMfa: true` + reconferência na transação |
-| N5 | N4 + prova adicional consumida pela operação | ainda sem rota |
+| N5 | N4 + prova adicional consumida pela operação | ainda sem rota; estrutura da prova em "Prova de operação crítica (N5)" |
 
 - **Rota N4 nesta etapa:** só `DELETE /api/v1/vistoria/inspections/:id` (exclusão lógica, SUPER_ADMIN). Um
   teste de inventário garante que nenhuma outra rota declara `recentMfa`.
@@ -926,6 +926,102 @@ Limites da validação:
 - M1d não exige que a revogação seja observada em espera; essa cobertura está em M1b e N6;
 - o fluxo HTTP completo (login com MFA, elevação e exclusão de vistoria) ainda não foi testado em conjunto
   contra PostgreSQL.
+
+## Prova de operação crítica (N5, P1.5.2.5.4) — em preparação
+
+> **Estado:** só a estrutura no banco está pronta (migration `create-mfa-operation-proofs`), validada no
+> PostgreSQL **em bancos temporários** (ver "Testes") e **não aplicada em nenhum banco persistente**. Não existe
+> serviço, política de rota, endpoint nem operação N5.
+
+### Decisões aprovadas
+
+- **Primeira operação:** revogar a autorização de bootstrap do MFA (`mfa_bootstrap_revoke`). Nenhuma outra está
+  autorizada; cada nova operação exige a própria migration (CHECK fechado).
+- **Código na própria requisição**, conferido e consumido na mesma transação da operação. Operação desfeita → a
+  prova também é desfeita.
+- **Só TOTP.** Código de recuperação não é aceito: a tabela nem tem coluna para ele.
+- **Fator ativo obrigatório em todos os ambientes**, sem a exceção que N4 tem fora de production.
+- **O TOTP da operação vale como reautenticação:** não se pede a senha também (requisito 3 da rota de bootstrap,
+  em "M6").
+- **Aviso por e-mail ao alvo da revogação: adiado.** É o requisito 6 em "M6" e continua pendente.
+
+### Estrutura (`iam.mfa_operation_proofs`)
+
+- Uma linha por operação concluída: `account_id`, `session_id`, `factor_id`, `totp_step`, `operation`,
+  `target_id` e `created_at` (relógio do banco).
+- **Na criação, o banco exige:**
+  - fator ativo da mesma conta;
+  - passo igual ao último gravado no fator, depois do início da transação e há no máximo 30 s;
+  - sessão ativa da mesma conta, **nascida** do login com MFA;
+  - passo ainda não usado em login, elevação ou outra operação.
+- **Um passo TOTP, um uso, em qualquer ordem:** o mesmo par fator + passo não serve a mais de um entre login,
+  elevação e operação (23505).
+  - Além do `UNIQUE` de cada tabela, `iam.sessions` e `iam.session_mfa_elevations` ganham um gatilho novo cada.
+    As funções antigas não mudam, e o Down só remove os gatilhos novos.
+  - A elevação `login` com o passo da própria sessão continua aceita: é a mesma prova.
+  - Para valer sob concorrência, os três gatilhos travam a linha do fator antes de conferir: operação e sessão
+    FOR NO KEY UPDATE, elevação FOR SHARE.
+  - Só contam os usos gravados nessas três tabelas. O passo do cadastro é barrado por outra regra: precisa ter sido
+    gravado depois do início da transação.
+- **Ordem de travas:** desafio → fator → sessão → elevação → prova, a mesma dos demais fluxos. Ela depende dos
+  **nomes** dos gatilhos, que disparam em ordem alfabética.
+- **Só acréscimo:** gatilhos recusam UPDATE, DELETE e TRUNCATE, inclusive do dono. A exceção é a cascata da exclusão
+  da conta. Excluir só a sessão de uma prova falha no COMMIT. Isso protege contra erro e contra a API, **não**
+  contra quem administra o banco: o dono ou um superusuário pode desligar os gatilhos ou apagar a tabela.
+- **Papel de execução:** `INSERT` nas seis colunas da prova e `SELECT (id, factor_id, totp_step)`. As duas últimas
+  são lidas pelos gatilhos de sessão e elevação, que rodam com o papel de quem insere.
+
+### Limites conhecidos
+
+- Sessão sucessora de rotação ou de troca de empresa não guarda a prova do login, então é recusada. O
+  administrador da plataforma não troca de empresa, e a rotação não é usada por rotas hoje.
+- O banco não confere a elevação recente (N4) ao gravar a prova; isso fica para a aplicação, na mesma transação.
+- O banco ainda não recusa a revogação **sem** prova. Essa ligação e os privilégios da revogação são da etapa
+  da operação.
+
+### Testes
+
+- **Sem banco:** `mfa-operation-proofs-migration.test.ts` confere só o **texto** da migration.
+- **PostgreSQL:** 46 casos em `tests/server/support/mfa-operation-proofs-cases.ts`, registrados por
+  `session-elevation.integration.test.ts` (a lista de arquivos do wrapper é fixa).
+
+**Execução de 2026-12-15** (wrapper aprovado, PostgreSQL local, bancos temporários): **506 testes aprovados, 0
+falhas, 0 ignorados, em 23 suítes**, incluindo os 46 casos.
+
+| Casos | O que foi validado |
+| --- | --- |
+| E | estrutura, CHECK da operação, concessões exatas e herança por `torres_app` |
+| P | prova válida, cada recusa, e rollback que devolve o passo |
+| X | exclusividade do passo nas seis direções entre login, elevação e prova (abaixo) |
+| O | ordem real dos gatilhos, fluxos normais, e prova concorrendo com revogação da sessão e desativação do fator |
+| R | travas, leitura e gravação como `torres_runtime`; recusas por privilégio (42501) |
+| I | UPDATE, DELETE e TRUNCATE recusados por privilégio e, para o dono, por gatilho; cascata da conta; exclusão só da sessão falha no COMMIT |
+| D | Up; Down recusado com prova e executado sem prova; reaplicação |
+
+- **Exclusividade (X, 18 casos):** cada direção foi testada em sequência, simultânea e com a primeira transação
+  desfeita.
+  - **Espera real:** o teste só avança quando o servidor confirma (`pg_blocking_pids`, `pg_locks`) que a segunda
+    conexão espera a primeira na linha do fator.
+  - **Visibilidade do COMMIT:** a segunda é recusada pelo gatilho de exclusividade, que só dispara se ela enxergar o
+    uso confirmado pela primeira. Fica um único uso do passo.
+- **Deadlock:** nenhum `40P01` observado nos cenários executados. Isso **não** prova ausência de deadlock em geral.
+  Os 18 casos X nem poderiam produzir um: a primeira transação já tem todas as travas e só confirma ou desfaz. O que
+  sustenta a análise é a ordem de travas medida em O1 a O3.
+- **Rollback:** o Down foi validado em banco **temporário**, nunca em ambiente persistente.
+- **Bancos:**
+  - nenhum temporário criado pela execução permaneceu;
+  - o antigo `torres_pwtest_f5de3ae30a1d` já existia antes e não foi removido;
+  - `torres_dev` ficou igual antes e depois desta execução: OID 16384, 1082 inserções, 366 atualizações e 78
+    exclusões. Entre validações anteriores, o contador de atualizações subiu 7 a cada intervalo; a origem **não foi
+    identificada**.
+
+**Limites da validação:**
+
+- a comparação do catálogo no Down não inclui `GRANT OPTION`, donos, comentários nem privilégios do esquema; a
+  conferência das concessões da tabela (E2) também não olha `GRANT OPTION`;
+- a herança de `torres_app` foi conferida pelo catálogo, não por uma conexão com esse papel;
+- sem teste: a regra dos 30 s isolada (o passo também precisa ser posterior ao início da transação) e o
+  comportamento fora de READ COMMITTED.
 
 ## Próximas etapas
 

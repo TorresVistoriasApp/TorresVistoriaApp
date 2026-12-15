@@ -26,7 +26,12 @@ export interface SessionDbHarness {
   close(): Promise<void>;
 }
 
-export async function openSessionDbHarness(resolution: TestDatabaseResolution, prefix: TempDatabasePrefix): Promise<SessionDbHarness> {
+/** `migrationsDir`: conjunto parcial (migration-subset.ts), para testes de `down`; padrão: todas do repositório. */
+export async function openSessionDbHarness(
+  resolution: TestDatabaseResolution,
+  prefix: TempDatabasePrefix,
+  options: { migrationsDir?: string } = {},
+): Promise<SessionDbHarness> {
   const temp = await createTemporaryDatabase(requireTestTarget(resolution), prefix);
   const owner = new pg.Client(temp.clientConfig);
   await owner.connect();
@@ -47,7 +52,7 @@ export async function openSessionDbHarness(resolution: TestDatabaseResolution, p
       throw new Error("Pré-condição P1.5.1: torres_runtime (NOLOGIN) e SET do papel de teste para ele (docs/backend-database-roles.md).");
     }
     const config = loadConfig({ NODE_ENV: "test", DATABASE_URL: temp.url, DATABASE_TLS: "disable" });
-    await runMigrations({ config: config.database, direction: "up", logger: silent });
+    await runMigrations({ config: config.database, direction: "up", logger: silent, ...(options.migrationsDir ? { dir: options.migrationsDir } : {}) });
     const runtimeClient = async () => {
       const client = new pg.Client({ ...temp.clientConfig, options: `-c role=${RUNTIME_GROUP}` });
       await client.connect();
