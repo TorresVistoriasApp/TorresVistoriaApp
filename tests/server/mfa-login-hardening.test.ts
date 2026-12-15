@@ -21,6 +21,7 @@ import {
   issueMfaBootstrapAuthorization,
   revokeMfaBootstrapAuthorization,
 } from "../../server/src/modules/auth/mfa/mfa-bootstrap.ts";
+import { LOCK_REVOCATION_ACCOUNTS_SQL } from "../../server/src/modules/auth/mfa/mfa-bootstrap-revocation-repository.ts";
 import {
   CONSUME_LOGIN_CHALLENGE_SQL,
   COUNT_MFA_ATTEMPT_SQL,
@@ -443,9 +444,10 @@ describe("bootstrap administrativo do MFA (sem banco)", () => {
           if (failIssue) throw failIssue;
           return { rows: [{ expires_at: new Date("2026-12-15T12:00:00Z"), audit_count: 1 }], rowCount: 1 };
         }
+        if (text === LOCK_REVOCATION_ACCOUNTS_SQL) return { rows: [], rowCount: 0 };
         if (text === REVOKE_BOOTSTRAP_SQL) {
           if (failRevoke) throw failRevoke;
-          return { rows: [{ revoked: 1, audit_count: 1 }], rowCount: 1 };
+          return { rows: [{ revoked: 1 }], rowCount: 1 };
         }
         throw new Error(`SQL inesperado: ${text}`);
       }),
@@ -523,7 +525,7 @@ describe("bootstrap administrativo do MFA (sem banco)", () => {
     expect(revokeValues).toEqual([TARGET, ISSUER]); // o autor vai para revoked_by_account_id
   });
 
-  it("revogação: autor precisa ser administrador da plataforma com MFA; sem autor só no procedimento emergencial; recusa do gatilho → revoker_not_authorized", async () => {
+  it("revogação: autor precisa ser administrador da plataforma com MFA; sem autor só no procedimento emergencial; recusa do gatilho sem autor → revoker_not_authorized", async () => {
     const refused = scripted(ELIGIBLE, false);
     await expect(revokeMfaBootstrapAuthorization({ db: refused.db, accountId: TARGET, revokedByAccountId: ISSUER })).rejects.toMatchObject({
       reason: "revoker_not_authorized",
@@ -536,6 +538,25 @@ describe("bootstrap administrativo do MFA (sem banco)", () => {
     await expect(revokeMfaBootstrapAuthorization({ db: trigger.db, accountId: TARGET, revokedByAccountId: null })).rejects.toMatchObject({
       reason: "revoker_not_authorized",
     });
+  });
+
+  it("revogação: 23514 com autor já conferido NÃO culpa o autor (B2) → revocation_refused; outro erro propaga", async () => {
+    const refused = scripted(ELIGIBLE, true, undefined, new DatabaseQueryError("23514"));
+    await expect(revokeMfaBootstrapAuthorization({ db: refused.db, accountId: TARGET, revokedByAccountId: ISSUER })).rejects.toMatchObject({
+      reason: "revocation_refused",
+    });
+    const other = scripted(ELIGIBLE, true, undefined, new DatabaseQueryError("42501"));
+    await expect(revokeMfaBootstrapAuthorization({ db: other.db, accountId: TARGET, revokedByAccountId: ISSUER })).rejects.toMatchObject({ code: "PG_42501" });
+  });
+
+  it("revogação: trava as contas (alvo e autor) ANTES de tudo, para não formar deadlock com a exclusão delas (B1)", async () => {
+    const s = scripted(ELIGIBLE);
+    await revokeMfaBootstrapAuthorization({ db: s.db, accountId: TARGET, revokedByAccountId: ISSUER });
+    expect(s.queries).toEqual([LOCK_REVOCATION_ACCOUNTS_SQL, BOOTSTRAP_ISSUER_SQL, REVOKE_BOOTSTRAP_SQL]);
+    expect(s.tx.query.mock.calls[0]![1]).toEqual([[TARGET, ISSUER]]);
+    const emergency = scripted(ELIGIBLE);
+    await revokeMfaBootstrapAuthorization({ db: emergency.db, accountId: TARGET, revokedByAccountId: null });
+    expect(emergency.tx.query.mock.calls[0]![1]).toEqual([[TARGET]]);
   });
 
   it("emissor e autor da revogação: a conferência exige conta ativa, administrador ativo da plataforma E fator TOTP ativo", () => {

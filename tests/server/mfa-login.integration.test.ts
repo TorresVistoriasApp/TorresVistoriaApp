@@ -933,12 +933,13 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       expect(await directInsert(target.accountId, null, harness.runtime)).toBe("42501");
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId }))).toBe("ok");
       expect((await latestOf(target.accountId)).issued_by_account_id).toBeNull();
-      // O privilégio de coluna existe (P1.5.2.5.5); quem recusa é o banco, por falta da prova: 23514 → revoker_not_authorized.
+      // O privilégio de coluna existe (P1.5.2.5.5); quem recusa é o banco, por falta da prova (23514). Com autor válido, o motivo não é ele.
       const admin = await mfaAdmin();
-      for (const author of [null, admin.accountId]) {
-        expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: author }))).toBe(
-          "revoker_not_authorized",
-        );
+      for (const [author, reason] of [
+        [null, "revoker_not_authorized"],
+        [admin.accountId, "revocation_refused"],
+      ] as const) {
+        expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: author }))).toBe(reason);
       }
       expect(
         await sqlState(harness.runtime, "UPDATE iam.mfa_bootstrap_authorizations SET revoked_by_account_id = $2 WHERE account_id = $1", [

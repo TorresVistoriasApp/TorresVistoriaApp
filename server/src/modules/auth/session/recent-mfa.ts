@@ -17,7 +17,7 @@ import type { SessionDb } from "./session-repository.ts";
  * - N2: identidade, papel e empresa validados no banco (`requirePrincipal`);
  * - N3: login concluído com MFA (`mfa_verified_at`, D2/B2);
  * - N4: N3 + elevação MFA recente DESTA sessão (10 min, `iam.session_mfa_elevations`);
- * - N5: N4 + prova adicional consumida pela própria operação (ainda sem rota).
+ * - N5: N4 + prova adicional consumida pela própria operação (mfa-bootstrap-revocation-service.ts).
  *
  * Duas barreiras:
  * 1. Requisição (plugin de autenticação, rota com `recentMfa: true`): leitura do estado; sem direito → 403

@@ -11,6 +11,7 @@ falta antes de rodar mais de uma instância.
 | Saúde | Hook da rota `/health` e `/health/ready` (contador próprio; o geral não conta essas rotas) | IP do cliente | `API_RATE_LIMIT_HEALTH_MAX` (600 / 60 s) |
 | Troca de empresa, por IP | Hook da rota `PUT /api/v1/vistoria/session/active-tenant`, depois da autenticação | IP do cliente | 30 / 60 s |
 | Troca de empresa, por sessão | Mesmo hook | Família da sessão (identificador do servidor, sobrevive à rotação do token) | 10 / 60 s |
+| Revogação de bootstrap do MFA, por IP e por sessão | Hook da rota `POST /api/v1/vistoria/platform/mfa/bootstrap-authorizations/:authorizationId/revoke`, depois da autenticação | IP do cliente; família da sessão | 60 / 60 s por IP; 20 / 60 s por sessão |
 | Login, por e-mail | Serviço de login (`POST /api/v1/vistoria/auth/login`), antes de verificar a senha | HMAC do e-mail normalizado, em `iam.auth_attempts` (escopo `login_email`) | `AUTH_LOGIN_EMAIL_MAX` por `AUTH_LOGIN_WINDOW_MS` (10 / 15 min) |
 | Login, por IP | Mesmo ponto | HMAC do IP (IPv6 agrupado em /64), em `iam.auth_attempts` (escopo `login_ip`) | `AUTH_LOGIN_IP_MAX` por `AUTH_LOGIN_WINDOW_MS` (50 / 15 min) |
 

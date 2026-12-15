@@ -32,7 +32,7 @@ import { createFakeSessionDb } from "./support/fake-session-db.ts";
 
 /**
  * P1.5.2.5.3 (bloco C) — política de MFA recente (N4), sem banco real:
- * - configuração `recentMfa` na política da rota e matriz (só a exclusão de vistoria é N4);
+ * - configuração `recentMfa` na política da rota e matriz (exclusão de vistoria e revogação de bootstrap do MFA são N4);
  * - decisão por ambiente (production estrito; fora dele, conta sem fator passa com N2);
  * - reconferência na transação: SQL com FOR SHARE, ordem e parâmetros; direito forjado recusado;
  * - plugin: 403 sem elevação, 503 sem serviço, sessão/conta sempre da sessão validada.
@@ -83,12 +83,15 @@ describe("matriz N1–N5 na aplicação real", () => {
     await Promise.all(apps.splice(0).map((app) => app.close()));
   });
 
-  it("só a exclusão de vistoria é N4; nenhuma outra rota foi elevada automaticamente", async () => {
+  it("só a exclusão de vistoria e a revogação de bootstrap (N5) exigem N4; nenhuma outra rota foi elevada automaticamente", async () => {
     const app = await buildApp({ config: loadConfig(ENV) });
     apps.push(app);
     await app.ready();
     const n4 = app.routeAuthInventory.filter((route) => route.recentMfa).map((route) => `${route.method} ${route.url}`);
-    expect(n4).toEqual(["DELETE /api/v1/vistoria/inspections/:id"]);
+    expect(n4.sort()).toEqual([
+      "DELETE /api/v1/vistoria/inspections/:id",
+      "POST /api/v1/vistoria/platform/mfa/bootstrap-authorizations/:authorizationId/revoke",
+    ]);
     const remove = app.routeAuthInventory.find((route) => route.method === "DELETE" && route.url === "/api/v1/vistoria/inspections/:id")!;
     expect(remove).toMatchObject({ access: "principal", allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN"], recentMfa: true });
   });

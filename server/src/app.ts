@@ -20,6 +20,8 @@ import { createAttemptKeys, ephemeralAttemptKey } from "./modules/auth/login/att
 import { authRoutes } from "./modules/auth/login/auth.routes.ts";
 import { createLoginService, type LoginService } from "./modules/auth/login/login-service.ts";
 import { createPasswordReauthenticator } from "./modules/auth/login/password-reauth.ts";
+import { createBootstrapRevocationService, type BootstrapRevocationService } from "./modules/auth/mfa/mfa-bootstrap-revocation-service.ts";
+import { mfaBootstrapRoutes } from "./modules/auth/mfa/mfa-bootstrap.routes.ts";
 import { createMfaElevationService, type MfaElevationService } from "./modules/auth/mfa/mfa-elevation-service.ts";
 import { createMfaLoginService, type MfaLoginService } from "./modules/auth/mfa/mfa-login-service.ts";
 import { createPasswordHasher } from "./modules/auth/password/password-hasher.ts";
@@ -56,6 +58,8 @@ export interface BuildAppOptions {
   sessionManagement?: SessionManagementService | null;
   /** Elevação MFA injetada (testes, P1.5.2.5.3). Ausente: criada sobre `app.db`. */
   mfaElevation?: MfaElevationService | null;
+  /** Autorizações de bootstrap do MFA injetadas (testes, P1.5.2.5.6). Ausente: criado sobre `app.db`. */
+  bootstrapRevocation?: BootstrapRevocationService | null;
 }
 
 /**
@@ -75,6 +79,7 @@ export async function buildApp({
   recentMfa,
   sessionManagement,
   mfaElevation,
+  bootstrapRevocation,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -167,7 +172,7 @@ export async function buildApp({
 
   // Login, logout e sessão atual do Vistoria (P1.4.1); segundo fator do login (P1.5.2.4); gerenciamento de
   // sessões e elevação MFA (P1.5.2.5.3).
-  const needsDefaults = [login, mfaLogin, sessionManagement, mfaElevation].some((service) => service === undefined);
+  const needsDefaults = [login, mfaLogin, sessionManagement, mfaElevation, bootstrapRevocation].some((service) => service === undefined);
   const defaults = app.db && needsDefaults ? createDefaultAuthServices(app, config) : null;
   const loginService = login !== undefined ? login : (defaults?.login ?? null);
   const mfaLoginService = mfaLogin !== undefined ? mfaLogin : (defaults?.mfa ?? null);
@@ -186,6 +191,11 @@ export async function buildApp({
   void app.register(sessionManagementRoutes, {
     management: sessionManagement !== undefined ? sessionManagement : (defaults?.sessionManagement ?? null),
     elevation: mfaElevation !== undefined ? mfaElevation : (defaults?.mfaElevation ?? null),
+  });
+
+  // Autorizações de bootstrap do MFA (P1.5.2.5.6): administração da plataforma; a revogação é a primeira operação N5.
+  void app.register(mfaBootstrapRoutes, {
+    service: bootstrapRevocation !== undefined ? bootstrapRevocation : (defaults?.bootstrapRevocation ?? null),
   });
 
   // Catálogo de tipos de vistoria (P1.4.4.2): primeira rota de negócio, sempre no escopo da empresa da sessão.
@@ -213,7 +223,13 @@ export async function buildApp({
 function createDefaultAuthServices(
   app: FastifyInstance,
   config: ApiConfig,
-): { login: LoginService; mfa: MfaLoginService; sessionManagement: SessionManagementService; mfaElevation: MfaElevationService } {
+): {
+  login: LoginService;
+  mfa: MfaLoginService;
+  sessionManagement: SessionManagementService;
+  mfaElevation: MfaElevationService;
+  bootstrapRevocation: BootstrapRevocationService;
+} {
   if (!app.db) throw new Error("createDefaultAuthServices exige banco.");
   const key = config.login.rateLimitHmacKey;
   if (!key && config.env === "production") throw new Error("AUTH_RATE_LIMIT_HMAC_KEY é obrigatória em production.");
@@ -239,5 +255,7 @@ function createDefaultAuthServices(
   const passwords = createPasswordReauthenticator({ db: app.db, hasher, keys, limits: config.login });
   const sessionManagement = createSessionManagementService({ db: app.db, passwords, attemptKeys: keys });
   const mfaElevation = createMfaElevationService({ db: app.db, keys: config.mfa, attemptKeys: keys, logger });
-  return { login, mfa, sessionManagement, mfaElevation };
+  // P1.5.2.5.6: operação N5, com os mesmos limites de falha do MFA.
+  const bootstrapRevocation = createBootstrapRevocationService({ db: app.db, keys: config.mfa, attemptKeys: keys, logger });
+  return { login, mfa, sessionManagement, mfaElevation, bootstrapRevocation };
 }

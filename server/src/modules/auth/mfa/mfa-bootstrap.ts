@@ -2,6 +2,7 @@ import type { Secret } from "../../../config/secret.ts";
 import { DatabaseQueryError, type Database } from "../../../infra/database/postgres.ts";
 import { MS } from "../session/session-repository.ts";
 import { generateSessionToken, hashSessionToken, type RandomSource } from "../session/session-token.ts";
+import { lockRevocationAccounts } from "./mfa-bootstrap-revocation-repository.ts";
 
 /**
  * Autorização de bootstrap do MFA (P1.5.2.4, M6; decisão D2): emissão e revogação ADMINISTRATIVAS.
@@ -24,8 +25,8 @@ import { generateSessionToken, hashSessionToken, type RandomSource } from "../se
  *   administrativa e a revogação continua exigindo autor.
  *
  * `db` precisa ser a conexão do papel de MIGRATIONS: a API não tem INSERT nessa tabela (42501) e só revoga com a
- * prova N5 (require-proof-for-bootstrap-revocation), que estas funções não criam. A conferência prévia abaixo só
- * dá o motivo claro; a garantia é o gatilho.
+ * prova N5 (require-proof-for-bootstrap-revocation), que estas funções não criam: a revogação pela API é
+ * mfa-bootstrap-revocation-service.ts. A conferência prévia abaixo só dá o motivo claro; a garantia é o gatilho.
  *
  * O token (256 bits) sai UMA vez, em `Secret`, para entrega fora de banda ao administrador; o banco guarda só
  * o SHA-256. Uso único, prazo de 5 min a 24 h, uma aberta por conta, revogável. A emissão grava
@@ -37,7 +38,14 @@ const MIN_TTL_MS = 5 * 60_000;
 const MAX_TTL_MS = 24 * 60 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type MfaBootstrapFailure = "invalid_input" | "target_not_eligible" | "issuer_not_authorized" | "already_open" | "revoker_not_authorized";
+export type MfaBootstrapFailure =
+  | "invalid_input"
+  | "target_not_eligible"
+  | "issuer_not_authorized"
+  | "already_open"
+  | "revoker_not_authorized"
+  /** O banco recusou a revogação por outra regra, com autor informado e já conferido (ex.: papel sem a prova N5). */
+  | "revocation_refused";
 
 export class MfaBootstrapError extends Error {
   readonly reason: MfaBootstrapFailure;
@@ -179,14 +187,19 @@ export async function revokeMfaBootstrapAuthorization(options: {
   try {
     return await revokeInTransaction(options, revoker);
   } catch (error) {
-    // Gatilho: revogação sem autor de autorização emitida por administrador (ou autor recusado no banco).
-    if (error instanceof DatabaseQueryError && error.code === "PG_23514") throw new MfaBootstrapError("revoker_not_authorized");
+    // 23514 não diz qual regra recusou. Sem autor, o que falta é ele (autorização emitida por administrador). Com
+    // autor, ele já foi conferido nesta transação: o motivo é outro, e não se adivinha qual.
+    if (error instanceof DatabaseQueryError && error.code === "PG_23514") {
+      throw new MfaBootstrapError(revoker === null ? "revoker_not_authorized" : "revocation_refused");
+    }
     throw error;
   }
 }
 
 function revokeInTransaction(options: { db: Pick<Database, "transaction">; accountId: string }, revoker: string | null): Promise<number> {
   return options.db.transaction(async (tx) => {
+    // Contas antes da autorização: a exclusão de uma delas faz o inverso (deadlock).
+    await lockRevocationAccounts(tx, [options.accountId, revoker]);
     if (revoker !== null) {
       const authorized = (await tx.query<{ authorized: boolean }>(BOOTSTRAP_ISSUER_SQL, [revoker])).rows[0]?.authorized === true;
       if (!authorized) throw new MfaBootstrapError("revoker_not_authorized");

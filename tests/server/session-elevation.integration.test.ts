@@ -24,6 +24,7 @@ import { createSessionManagementService, type SessionRevocationTarget } from "..
 import { rotateSession } from "../../server/src/modules/auth/session/session-repository.ts";
 import type { SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { describeBootstrapRevocationProof } from "./support/bootstrap-revocation-proof-cases.ts";
+import { describeBootstrapRevocationService } from "./support/bootstrap-revocation-service-cases.ts";
 import { describeMfaOperationProofs } from "./support/mfa-operation-proofs-cases.ts";
 import { newAccount, newSession, openSessionDbHarness, sqlState, waitForLockWaiters, type SessionDbHarness } from "./support/session-db.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
@@ -1399,3 +1400,5 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
 describeMfaOperationProofs(resolution);
 // P1.5.2.5.5: revogação de bootstrap com prova, pela mesma razão.
 describeBootstrapRevocationProof(resolution);
+// P1.5.2.5.6: serviço e rotas dessa revogação, pela mesma razão.
+describeBootstrapRevocationService(resolution);

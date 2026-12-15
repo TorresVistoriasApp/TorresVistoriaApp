@@ -489,8 +489,12 @@ inclusive o dono.
   ainda elegível. Uso único, prazo (até 24 h), uma aberta por conta e isolamento por conta continuam nos
   gatilhos da P1.5.2.2. Expirada, consumida ou revogada não gera desafio novo nem é consumida.
 
-Emissão e revogação ficam em `mfa-bootstrap.ts`, com a conexão do papel de migrations. O token sai uma vez, em
-`Secret`, para entrega fora de banda. Emissões simultâneas são resolvidas pelo índice único. Tudo é auditado
+Onde fica cada operação:
+- **emissão e revogação administrativas:** `mfa-bootstrap.ts`, com a conexão do papel de migrations e sem prova N5;
+- **revogação pela API:** `mfa-bootstrap-revocation-service.ts`, com o papel de execução e a prova N5 do administrador
+  da sessão. Ver "API da revogação de bootstrap". A emissão não tem rota.
+
+O token sai uma vez, em `Secret`, para entrega fora de banda. Emissões simultâneas são resolvidas pelo índice único. Tudo é auditado
 (`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem emitiu e quem revogou ficam na própria linha. O cadastro
 HTTP por bootstrap ainda não existe.
 
@@ -521,7 +525,8 @@ emissor já tinha sido excluído antes dessa migration fica indistinguível de u
 - O Down dessa migration recusa se houver autorização administrativa sem emissor, porque sem a coluna ela
   passaria a ser revogável sem autor.
 
-**Requisitos da futura rota HTTP de emissão e revogação** (não implementada nesta etapa):
+**Requisitos das rotas HTTP de emissão e revogação.** A revogação existe desde a P1.5.2.5.6 ("API da revogação de
+bootstrap") e atende aos itens 1, 2, 3 e 5; o 6 continua pendente. A emissão não tem rota.
 1. sessão ativa de administrador da plataforma;
 2. MFA validado recentemente (elevação de sessão, P1.5.2.5, com `mfa_verified_at` recente);
 3. reautenticação (senha ou TOTP) imediatamente antes de emitir ou revogar;
@@ -730,10 +735,10 @@ O papel de execução tem `INSERT` na tabela inteira de `iam.sessions`.
 | N2 | N1 + identidade, papel e empresa validados no banco | `requirePrincipal` |
 | N3 | N2 + login concluído com MFA (`mfa_verified_at`) | D2/B2 em `loadPrincipal` |
 | N4 | N3 + elevação MFA recente **desta** sessão | `recentMfa: true` + reconferência na transação |
-| N5 | N4 + prova adicional consumida pela operação | ainda sem rota; estrutura da prova em "Prova de operação crítica (N5)" |
+| N5 | N4 + prova adicional consumida pela operação | só a revogação de bootstrap; ver "API da revogação de bootstrap" |
 
-- **Rota N4 nesta etapa:** só `DELETE /api/v1/vistoria/inspections/:id` (exclusão lógica, SUPER_ADMIN). Um
-  teste de inventário garante que nenhuma outra rota declara `recentMfa`.
+- **Rotas com N4:** `DELETE /api/v1/vistoria/inspections/:id` (exclusão lógica, SUPER_ADMIN) e a revogação de
+  bootstrap (N5, PLATFORM_ADMIN). Um teste de inventário garante que nenhuma outra rota declara `recentMfa`.
 - **Ambiente** (decisão da P1.5.2.5.3):
   - em production, N4 sempre exige elevação;
   - fora de production, conta **sem** fator ativo passa com N2;
@@ -792,8 +797,11 @@ Respostas:
      plugin a usa, regra conferida por `recent-mfa-architecture.test.ts` (texto do código, não barreira de
      execução).
 2. **Operação:** `confirmRecentMfa(tx, grant)` roda **dentro** da transação da operação, antes de qualquer
-   trava ou escrita dela, em instruções separadas e nesta ordem: sessão FOR SHARE
-   (`LOCK_ACTIVE_SESSION_SQL`), elevação FOR SHARE (`LOCK_RECENT_MFA_ELEVATION_SQL`).
+   escrita dela, em instruções separadas e nesta ordem: sessão FOR SHARE (`LOCK_ACTIVE_SESSION_SQL`), elevação
+   FOR SHARE (`LOCK_RECENT_MFA_ELEVATION_SQL`).
+   - **Exclusão de vistoria (N4):** é a primeira trava da operação.
+   - **Revogação de bootstrap (N5):** vem depois das travas das contas e do fator, e antes de conferir o código e de
+     travar a autorização. Ver "Ordem das travas".
    - **Revogação durante a operação:** revogar a sessão ou a elevação espera o COMMIT da operação, porque o
      UPDATE conflita com o FOR SHARE.
    - **Revogação antes da operação:** se a revogação já foi confirmada, a linha não volta, a operação recebe
@@ -868,6 +876,7 @@ Respostas:
 | Logout | sessão → elevações (gatilho) |
 | Troca de empresa, rotação | conta (FOR SHARE) → sessão → elevações (gatilho) |
 | Operação N4 | sessão (FOR SHARE) → elevação (FOR SHARE) → dados da operação |
+| Revogação de bootstrap (N5) | contas do alvo e do autor (FOR KEY SHARE) → fator → sessão → elevação → autorização → prova |
 | Revogação de uma ou das demais | conta (FOR NO KEY UPDATE) → sessão atual → elevação atual → sessões alvo → elevações delas (gatilho) |
 
 Quem trava a sessão e a elevação o faz sempre nesta ordem, então esses fluxos não formam ciclo **entre essas
@@ -932,12 +941,12 @@ Limites da validação:
 - o fluxo HTTP completo (login com MFA, elevação e exclusão de vistoria) ainda não foi testado em conjunto
   contra PostgreSQL.
 
-## Prova de operação crítica (N5, P1.5.2.5.4) — em preparação
+## Prova de operação crítica (N5, P1.5.2.5.4 a P1.5.2.5.6) — primeira operação implementada
 
-> **Estado:** só a parte do banco está pronta: a prova (migration `create-mfa-operation-proofs`) e a ligação dela com
-> a primeira operação (`require-proof-for-bootstrap-revocation`). As duas foram validadas no PostgreSQL **em bancos
-> temporários** (ver "Testes") e **não foram aplicadas em nenhum banco persistente**. Não existe serviço, política de
-> rota nem endpoint N5.
+> **Estado:** a primeira operação N5, a revogação de bootstrap, está implementada no banco, no serviço e nas rotas
+> (ver "API da revogação de bootstrap"). As migrations `create-mfa-operation-proofs` (a prova) e
+> `require-proof-for-bootstrap-revocation` (a ligação dela com a revogação) foram validadas no PostgreSQL **em bancos
+> temporários** (ver "Testes") e **não foram aplicadas em nenhum banco persistente**.
 
 ### Decisões aprovadas
 
@@ -1007,7 +1016,7 @@ Descreve o esquema com as duas migrations. O que veio da segunda está indicado.
 ### Revogação de bootstrap com prova (P1.5.2.5.5, etapa 1)
 
 > **Estado:** migration `require-proof-for-bootstrap-revocation` validada no PostgreSQL 17 **em bancos temporários** (ver
-> "Testes") e **não aplicada em nenhum banco persistente**. Não existe serviço, rota nem listagem.
+> "Testes") e **não aplicada em nenhum banco persistente**.
 
 Consumo do TOTP, prova, revogação e evento ficam presos à **mesma transação**, comparada pelo identificador dela
 (`pg_current_xact_id()`, 64 bits), nunca pelo relógio. Dentro de um savepoint vale o identificador da transação
@@ -1050,8 +1059,58 @@ Limites:
 - o dono ou um superusuário pode desligar gatilhos;
 - criar a prova, revogar e excluir a conta alvo na mesma transação falha no COMMIT.
 
-**Pendente:** serviço e rota; listagem mínima das autorizações abertas, só para `PLATFORM_ADMIN` (sem ela não há como
-obter o id).
+### API da revogação de bootstrap (P1.5.2.5.6)
+
+> **Estado:** implementada e validada no PostgreSQL 17 **em bancos temporários** (casos S1 a S14, ver "Testes da API da
+> revogação"). As rotas dependem das duas migrations N5, **não aplicadas em nenhum banco persistente**: num banco sem
+> elas, a revogação falha (500) sem gravar nada.
+
+| Endpoint | Acesso |
+| --- | --- |
+| `GET /api/v1/vistoria/platform/mfa/bootstrap-authorizations` | `PLATFORM_ADMIN` |
+| `POST /api/v1/vistoria/platform/mfa/bootstrap-authorizations/:authorizationId/revoke` | `PLATFORM_ADMIN`, N5 |
+
+- **Listagem:** `{ authorizations: [{ id, accountEmail, createdAt, expiresAt }], hasMore }`.
+  - Só as abertas: nem consumidas, nem revogadas, nem expiradas. A que vence antes vem primeiro; no máximo 100, com
+    `hasMore` indicando que há outras.
+  - Não mostra emissor nem origem: o papel de execução não lê essas colunas.
+- **Revogação:** corpo `{ code }`, só TOTP. Qualquer outro campo (código de recuperação, conta, autor) → 400. Sucesso → 204.
+  - `code` precisa chegar como texto: número, lista, `null` ou booleano → 400, sem conversão e sem contar como falha de
+    MFA.
+  - O autor é sempre a conta da sessão.
+  - O fator ativo é exigido em todos os ambientes, inclusive desenvolvimento.
+  - A sessão precisa ter nascido do login com MFA.
+- **Uma transação:** contas, fator, limite de falhas, N4, código, autorização, prova e revogação. O banco grava o evento.
+  - **Código errado ou reutilizado:** só a falha e `mfa_failed` são confirmadas.
+  - **Qualquer recusa depois do código:** tudo é desfeito e o código não é gasto.
+  - O estado da autorização só é revelado depois de um código válido.
+
+| Situação | Resposta |
+| --- | --- |
+| Sem sessão, ou conta que não é mais administradora | 401 |
+| Conta de empresa (SUPER_ADMIN, INSPECTOR) | 403 `FORBIDDEN` |
+| Sem elevação recente, ou sessão encerrada durante a operação | 403 `MFA_ELEVATION_REQUIRED` |
+| Código inválido, reutilizado ou conta sem fator ativo | 403 `MFA_INVALID` |
+| Sessão que não nasceu do login com MFA | 403 `MFA_LOGIN_REQUIRED` |
+| Autorização da própria conta | 403 `BOOTSTRAP_AUTHORIZATION_OWN_ACCOUNT` |
+| Autorização inexistente | 404 `BOOTSTRAP_AUTHORIZATION_NOT_FOUND` |
+| Já usada, expirada ou revogada | 409 `BOOTSTRAP_AUTHORIZATION_CONSUMED`, `_EXPIRED` ou `_REVOKED` |
+| Recusa inesperada do banco ou deadlock | 409 `BOOTSTRAP_REVOCATION_CONFLICT` |
+| Limite de falhas do MFA, ou 20/min por sessão e 60/min por IP | 429 |
+| Chaves do MFA ausentes ou segredo ilegível | 503 |
+
+- **Erros do banco:** as regras são conferidas antes de cada escrita, com as linhas travadas. Um 23514 que ainda apareça
+  vira conflito genérico, com a etapa (prova, revogação ou COMMIT) só no log. O procedimento administrativo segue a
+  mesma ideia: com autor já conferido, 23514 é `revocation_refused`, não `revoker_not_authorized`.
+- **Exclusão de conta simultânea:** a API e o procedimento administrativo travam primeiro as contas do alvo e do autor.
+  Quem chega depois espera, sem o ciclo conta × autorização. Isso não é garantia geral de ausência de deadlock.
+- **Resultado incerto no COMMIT:** se a conexão com o banco cair durante o COMMIT, a API pode responder 503 sem saber o
+  resultado. O PostgreSQL pode ter confirmado a transação mesmo sem a API receber a confirmação. Portanto, 503 **não**
+  significa sempre que tudo foi desfeito.
+  - A nova tentativa deve usar um código TOTP **novo**: se a anterior foi confirmada, o código dela já foi gasto.
+  - Se a anterior foi confirmada, a nova tentativa recebe 409 `BOOTSTRAP_AUTHORIZATION_REVOKED`. A autorização também
+    deixa de aparecer na listagem.
+- **Limites:** o evento não guarda o IP; a listagem não é auditada; o alvo não recebe aviso por e-mail.
 
 ### Testes
 
@@ -1061,7 +1120,8 @@ obter o id).
   - 50 casos da prova N5, em `tests/server/support/mfa-operation-proofs-cases.ts`;
   - 47 casos da revogação com prova, em `tests/server/support/bootstrap-revocation-proof-cases.ts`.
 
-**Execução de 2026-12-15, 14:28** (wrapper aprovado, PostgreSQL 17 local, bancos temporários):
+**Execução de 2026-12-15, 14:28, da P1.5.2.5.5** (wrapper aprovado, PostgreSQL 17 local, bancos temporários). A da
+P1.5.2.5.6 está em "Testes da API da revogação":
 
 | Verificação | Resultado |
 | --- | --- |
@@ -1125,18 +1185,55 @@ Casos da revogação com prova:
 - a comparação do catálogo no Down inclui `GRANT OPTION` e comentários de tabelas e colunas, mas não os donos nem os
   privilégios do esquema; a conferência das concessões da tabela (E2) não olha `GRANT OPTION`;
 - a herança de `torres_app` foi conferida pelo catálogo, não por uma conexão com esse papel;
+- a API tentando revogar uma autorização consumida ou expirada, e a revogação concorrendo com o consumo no cadastro, não
+  tinham teste nesta execução; foram cobertas na P1.5.2.5.6 (S3 e S9);
 - sem teste:
   - a regra dos 30 s isolada (o passo também precisa ser desta transação) e o comportamento fora de READ COMMITTED;
-  - a API tentando revogar uma autorização consumida ou expirada;
-  - a revogação concorrendo com o consumo da autorização no cadastro, neste esquema;
-  - a exclusão da conta alvo simultânea à revogação. As duas travam autorização e conta em ordens opostas, então um
-    deadlock é possível; o PostgreSQL desfaria uma delas.
+  - a exclusão da conta alvo simultânea a uma revogação feita direto em SQL: sem travar a conta antes, um deadlock é
+    possível, e o PostgreSQL desfaria uma delas. A API e `mfa-bootstrap.ts` travam a conta primeiro (P1.5.2.5.6).
+
+### Testes da API da revogação (P1.5.2.5.6)
+
+- **Sem banco:** `mfa-bootstrap-revocation.test.ts` cobre o serviço, o SQL (texto) e as rotas com o serviço simulado.
+- **PostgreSQL:** 15 casos (S1 a S14, com S9 em duas variantes) em
+  `tests/server/support/bootstrap-revocation-service-cases.ts`, também registrados por
+  `session-elevation.integration.test.ts`. O serviço roda com `torres_runtime` e códigos TOTP reais de segredos
+  fictícios.
+
+**Execução de 2026-12-15, 15:36** (wrapper aprovado, PostgreSQL 17 local, papel `torres_test`, só bancos temporários):
+
+| Verificação | Resultado |
+| --- | --- |
+| Suítes | 23 aprovadas |
+| Testes | **572 aprovados**, 0 falhas, 0 ignorados, incluindo os 15 casos S |
+| Código de saída final do wrapper | 0 |
+| Deadlock (`40P01`) | nenhum observado nos cenários executados |
+| Bancos temporários criados pela execução | removidos |
+| `torres_dev` | não foi alvo dos testes nem recebeu migrations; OID e contadores iguais antes e depois |
+
+| Casos | O que foi validado |
+| --- | --- |
+| S1, S2 | revogação nas duas origens, com a prova da sessão e da autorização e um evento; código errado ou reutilizado recusado |
+| S3 | inexistente, consumida, expirada ou já revogada: recusada sem gastar o código |
+| S4, S5 | autor sem fator ativo ou sem administração, sessão que não nasceu do login com MFA, sessão revogada no meio |
+| S6, S7 | falha antes do COMMIT e prova sem revogação: nada fica gravado |
+| S8, S9 | dois administradores ao mesmo tempo; consumo da autorização em andamento, confirmado ou desfeito |
+| S10 a S12 | exclusão da conta alvo simultânea, nos dois sentidos pela API e com a exclusão primeiro no procedimento administrativo |
+| S13, S14 | listagem com o papel de execução; rotas HTTP com cookie, identidade e N4 |
+
+Limites desta validação:
+
+- as corridas cobrem só esses cenários; não provam ausência de deadlock em geral;
+- a queda de conexão durante o COMMIT (resultado incerto) não foi simulada;
+- em S14, a sessão é criada direto no banco: o login HTTP com MFA seguido da revogação não foi testado em conjunto;
+- os contadores de `torres_dev` partiram de zero nesta execução: o PostgreSQL local havia reiniciado às 14:52 sem
+  encerramento limpo, o que zera essas estatísticas. Por isso não se comparam com os da execução anterior.
 
 ## Próximas etapas
 
 - Pendências da P1.5.2.4:
   - contrato do login com o frontend Torres (`mfaRequired` e a tela do código);
-  - rota HTTP de emissão e revogação do bootstrap (requisitos em "M6") e cadastro HTTP por autorização de
+  - rota HTTP de emissão do bootstrap (requisitos em "M6") e cadastro HTTP por autorização de
     bootstrap;
   - aviso por e-mail no bloqueio;
   - obrigatoriedade das chaves em production;
@@ -1146,7 +1243,6 @@ Casos da revogação com prova:
   - telas de elevação e de sessões no frontend (hoje, sem elas, a exclusão de vistoria por conta com MFA exige
     elevação recente: a do próprio login vale por 10 min);
   - auditoria específica de falha de reautenticação por senha (hoje só no log);
-  - rotas N5;
   - B2: a reautenticação por senha consome o mesmo limite do login; quem tem uma sessão roubada pode bloquear
     temporariamente o login da vítima;
   - B3: a senha é conferida antes da transação e o hash não é reconferido nela; uma troca de senha nesse
