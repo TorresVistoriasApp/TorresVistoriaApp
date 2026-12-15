@@ -12,6 +12,11 @@ import type { TestDatabaseResolution } from "./test-database.ts";
  * P1.5.2.5.4 (etapa 2) — prova de operação N5 (migration create-mfa-operation-proofs) no PostgreSQL REAL, só em
  * bancos TEMPORÁRIOS `torres_selvtest_<aleatório>` (nunca torres_dev), removidos ao final.
  *
+ * Desde require-proof-for-bootstrap-revocation (P1.5.2.5.5), a prova só é confirmada junto com a revogação que ela
+ * autoriza, e só vale com o passo consumido na PRÓPRIA transação. Por isso toda prova confirmada aqui é a operação
+ * inteira (`operate`: passo, prova e revogação). As garantias novas têm casos próprios em
+ * bootstrap-revocation-proof-cases.ts; só o Down de create-mfa-operation-proofs usa o esquema anterior.
+ *
  * Por que um módulo de apoio: o wrapper aprovado executa uma lista FIXA de arquivos. Os casos são registrados por
  * session-elevation.integration.test.ts, que está na lista; um arquivo `.integration.test.ts` novo não rodaria.
  *
@@ -23,22 +28,22 @@ import type { TestDatabaseResolution } from "./test-database.ts";
  * repete a pergunta; sem a espera comprovada no prazo, o teste falha.
  */
 
-type Client = pg.Client;
+export type Client = pg.Client;
 
-interface Outcome {
+export interface Outcome {
   code: string;
   message: string;
   constraint: string | undefined;
 }
-const OK: Outcome = { code: "ok", message: "", constraint: undefined };
+export const OK: Outcome = { code: "ok", message: "", constraint: undefined };
 const outcomeOf = (error: unknown): Outcome => {
   const { code, message, constraint } = error as { code?: string; message?: string; constraint?: string };
   return { code: code ?? "erro", message: message ?? "", constraint };
 };
 /** Resultado de uma instrução: nunca rejeita (a promessa pode ficar pendente enquanto espera uma trava). */
-const attempt = (work: Promise<unknown>): Promise<Outcome> => work.then(() => OK, outcomeOf);
+export const attempt = (work: Promise<unknown>): Promise<Outcome> => work.then(() => OK, outcomeOf);
 /** Transação completa (o COMMIT faz parte: é quando as FKs adiadas são conferidas). */
-async function inTx(client: Client, work: (client: Client) => Promise<unknown>): Promise<Outcome> {
+export async function inTx(client: Client, work: (client: Client) => Promise<unknown>): Promise<Outcome> {
   await client.query("BEGIN");
   try {
     await work(client);
@@ -49,25 +54,28 @@ async function inTx(client: Client, work: (client: Client) => Promise<unknown>):
     return outcomeOf(error);
   }
 }
-const rollback = async (client: Client | undefined) => {
+export const rollback = async (client: Client | undefined) => {
   await client?.query("ROLLBACK").catch(() => undefined);
 };
 
-const TAG = "selv-n5";
-const TIMEOUT_MS = 30_000;
+export const TAG = "selv-n5";
+export const TIMEOUT_MS = 30_000;
 const NEW_MIGRATION = "create-mfa-operation-proofs";
 const PREVIOUS_MIGRATION = "bind-session-mfa-elevation-proofs";
 
 const INSERT_PROOF = `INSERT INTO iam.mfa_operation_proofs (account_id, session_id, factor_id, totp_step, operation, target_id)
   VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`;
+/** Revogação como a API fará: só a autorização ainda aberta. O vínculo com a prova e o evento são do banco. */
+const REVOKE_AUTHORIZATION = `UPDATE iam.mfa_bootstrap_authorizations SET revoked_at = now(), revoked_by_account_id = $2
+  WHERE id = $1 AND revoked_at IS NULL RETURNING revocation_proof_id`;
 const INSERT_TOTP_ELEVATION = `INSERT INTO iam.session_mfa_elevations (session_id, account_id, source, expires_at, factor_id, totp_step)
   VALUES ($1, $2, 'totp', clock_timestamp() + interval '10 minutes', $3, $4)`;
-const INSERT_LOGIN_SESSION = `INSERT INTO iam.sessions
+export const INSERT_LOGIN_SESSION = `INSERT INTO iam.sessions
     (account_id, token_hash, principal_type, idle_expires_at, absolute_expires_at, mfa_verified_at, mfa_challenge_id, mfa_factor_id, mfa_totp_step, mfa_recovery_code_id)
   VALUES ($1, $2, 'PLATFORM_ADMIN', now() + interval '30 minutes', now() + interval '12 hours', now(), $3, $4, $5, $6) RETURNING id`;
 
 /** Avança o passo TOTP do fator ativo (o gatilho carimba last_used_at), como recordTotpStep da API. */
-const recordStep = async (client: Client, accountId: string): Promise<string> =>
+export const recordStep = async (client: Client, accountId: string): Promise<string> =>
   (
     await client.query<{ step: string }>(
       "UPDATE iam.mfa_totp_factors SET last_used_step = last_used_step + 1 WHERE account_id = $1 AND status = 'active' RETURNING last_used_step::text AS step",
@@ -75,7 +83,11 @@ const recordStep = async (client: Client, accountId: string): Promise<string> =>
     )
   ).rows[0]!.step;
 
-const newChallenge = async (client: Client, accountId: string): Promise<string> =>
+/** Grava ESTE passo no fator ativo. Duas transações com o mesmo código disputam a linha: só uma avança. */
+const takeStep = (client: Client, accountId: string, step: string) =>
+  client.query("UPDATE iam.mfa_totp_factors SET last_used_step = $2 WHERE account_id = $1 AND status = 'active'", [accountId, step]);
+
+export const newChallenge = async (client: Client, accountId: string): Promise<string> =>
   (
     await client.query<{ id: string }>("INSERT INTO iam.mfa_challenges (account_id, purpose, token_hash) VALUES ($1, 'login', $2) RETURNING id", [
       accountId,
@@ -83,7 +95,7 @@ const newChallenge = async (client: Client, accountId: string): Promise<string> 
     ])
   ).rows[0]!.id;
 
-const consumedRecoveryCode = async (client: Client, accountId: string, factorId: string): Promise<string> => {
+export const consumedRecoveryCode = async (client: Client, accountId: string, factorId: string): Promise<string> => {
   const id = (
     await client.query<{ id: string }>("INSERT INTO iam.mfa_recovery_codes (account_id, factor_id, code_hash, key_version) VALUES ($1, $2, $3, 1) RETURNING id", [
       accountId,
@@ -95,16 +107,39 @@ const consumedRecoveryCode = async (client: Client, accountId: string, factorId:
   return id;
 };
 
-/** Conta com fator ativo e uma sessão NASCIDA do login com MFA (passo próprio, já consumido; sem elevação). */
-interface Fixture {
+/** Administrador ativo da plataforma: quem pode ser autor de uma revogação (com fator ativo) ou alvo de uma autorização (sem). */
+export async function newAdmin(owner: Client, factor: "active" | "pending" | "none"): Promise<string> {
+  const accountId = await newAccount(owner, { factor, tag: TAG });
+  await owner.query("INSERT INTO iam.platform_admins (account_id, status) VALUES ($1, 'active')", [accountId]);
+  return accountId;
+}
+
+/** Exclusão legítima da conta: a administração da plataforma é ON DELETE RESTRICT e sai antes. */
+export async function deleteAccount(owner: Client, accountId: string): Promise<void> {
+  await owner.query("DELETE FROM iam.platform_admins WHERE account_id = $1", [accountId]);
+  await owner.query("DELETE FROM iam.accounts WHERE id = $1", [accountId]);
+}
+
+/** Autorização de bootstrap aberta para um alvo novo. Sem emissor: origem 'emergency'; com emissor: 'administrator'. */
+export async function openAuthorization(owner: Client, issuerId: string | null = null): Promise<{ authorizationId: string; targetId: string }> {
+  const targetId = await newAdmin(owner, "none");
+  const result = await owner.query<{ id: string }>(
+    "INSERT INTO iam.mfa_bootstrap_authorizations (account_id, token_hash, issued_by_account_id, expires_at) VALUES ($1, $2, $3, now() + interval '1 hour') RETURNING id",
+    [targetId, randomBytes(32), issuerId],
+  );
+  return { authorizationId: result.rows[0]!.id, targetId };
+}
+
+/** Administrador com fator ativo e uma sessão NASCIDA do login com MFA (passo próprio, já consumido; sem elevação). */
+export interface Fixture {
   accountId: string;
   factorId: string;
   sessionId: string;
   loginStep: string;
 }
 
-async function loginFixture(h: SessionDbHarness): Promise<Fixture> {
-  const accountId = await newAccount(h.owner, { factor: "active", tag: TAG });
+export async function loginFixture(h: SessionDbHarness): Promise<Fixture> {
+  const accountId = await newAdmin(h.owner, "active");
   const factorId = (await h.owner.query<{ id: string }>("SELECT id FROM iam.mfa_totp_factors WHERE account_id = $1", [accountId])).rows[0]!.id;
   const challengeId = await newChallenge(h.runtime, accountId);
   let loginStep = "";
@@ -117,28 +152,61 @@ async function loginFixture(h: SessionDbHarness): Promise<Fixture> {
   return { accountId, factorId, sessionId, loginStep };
 }
 
-type ProofOwner = Pick<Fixture, "accountId" | "sessionId" | "factorId">;
+export type ProofOwner = Pick<Fixture, "accountId" | "sessionId" | "factorId">;
 
-const insertProof = (client: Client, f: ProofOwner, step: string, operation = "mfa_bootstrap_revoke") =>
-  client.query<{ id: string }>(INSERT_PROOF, [f.accountId, f.sessionId, f.factorId, step, operation, randomUUID()]);
+/** Só a prova. Sem alvo informado, o alvo não existe: serve a casos recusados ou desfeitos antes do COMMIT. */
+export const insertProof = (client: Client, f: ProofOwner, step: string, options: { operation?: string; targetId?: string } = {}) =>
+  client.query<{ id: string }>(INSERT_PROOF, [f.accountId, f.sessionId, f.factorId, step, options.operation ?? "mfa_bootstrap_revoke", options.targetId ?? randomUUID()]);
 
-/** Operação N5 como a API fará: passo e prova na mesma transação. */
-async function prove(client: Client, f: ProofOwner): Promise<{ proofId: string; step: string }> {
-  let proofId = "";
-  let step = "";
-  const result = await inTx(client, async (c) => {
-    step = await recordStep(c, f.accountId);
-    proofId = (await insertProof(c, f, step)).rows[0]!.id;
-  });
-  if (result.code !== "ok") throw new Error(`Prova válida recusada: ${result.code} ${result.message}`);
-  return { proofId, step };
+/** Revoga a autorização, se ainda aberta. Devolve o vínculo gravado pelo banco; `undefined` = nenhuma linha. */
+export const revoke = async (client: Client, authorizationId: string, authorId: string | null): Promise<{ revocation_proof_id: string | null } | undefined> =>
+  (await client.query<{ revocation_proof_id: string | null }>(REVOKE_AUTHORIZATION, [authorizationId, authorId])).rows[0];
+
+/** A operação N5 inteira, na transação ABERTA de quem chama: passo, prova e revogação. */
+export async function operate(client: Client, f: ProofOwner, authorizationId: string, step?: string): Promise<{ proofId: string; step: string }> {
+  if (step !== undefined) await takeStep(client, f.accountId, step);
+  const used = step ?? (await recordStep(client, f.accountId));
+  const proofId = (await insertProof(client, f, used, { targetId: authorizationId })).rows[0]!.id;
+  const linked = await revoke(client, authorizationId, f.accountId);
+  if (linked && linked.revocation_proof_id !== proofId) throw new Error("A revogação não foi vinculada à prova desta transação.");
+  return { proofId, step: used };
 }
 
-const proofsOf = async (h: SessionDbHarness, accountId: string) =>
+/** Operação N5 confirmada, sobre uma autorização nova. */
+export async function prove(h: SessionDbHarness, f: ProofOwner): Promise<{ proofId: string; step: string; authorizationId: string; targetId: string }> {
+  const authorization = await openAuthorization(h.owner);
+  let done = { proofId: "", step: "" };
+  const result = await inTx(h.runtime, async (c) => {
+    done = await operate(c, f, authorization.authorizationId);
+  });
+  if (result.code !== "ok") throw new Error(`Operação N5 válida recusada: ${result.code} ${result.message}`);
+  return { ...done, ...authorization };
+}
+
+/** Prova confirmada SEM revogação: só existe no esquema anterior a require-proof-for-bootstrap-revocation. */
+export async function proveWithoutRevocation(h: SessionDbHarness, f: ProofOwner): Promise<string> {
+  let proofId = "";
+  const result = await inTx(h.runtime, async (c) => {
+    proofId = (await insertProof(c, f, await recordStep(c, f.accountId))).rows[0]!.id;
+  });
+  if (result.code !== "ok") throw new Error(`Prova isolada recusada: ${result.code} ${result.message}`);
+  return proofId;
+}
+
+/** Eventos de revogação da autorização (lidos pelo dono: a API não lê a trilha). */
+export const revocationEventsOf = async (owner: Client, authorizationId: string) =>
+  (
+    await owner.query<{ account_id: string | null; session_id: string | null; operation_proof_id: string | null; event: string }>(
+      "SELECT account_id, session_id, operation_proof_id, event FROM iam.auth_events WHERE bootstrap_authorization_id = $1",
+      [authorizationId],
+    )
+  ).rows;
+
+export const proofsOf = async (h: SessionDbHarness, accountId: string) =>
   (await h.owner.query<{ id: string; totp_step: string }>("SELECT id, totp_step::text FROM iam.mfa_operation_proofs WHERE account_id = $1", [accountId])).rows;
 
 /** Usos do passo nas TRÊS tabelas. */
-const usesOf = async (h: SessionDbHarness, factorId: string, step: string) =>
+export const usesOf = async (h: SessionDbHarness, factorId: string, step: string) =>
   (
     await h.owner.query<{ login: number; elevation: number; proof: number }>(
       `SELECT (SELECT count(*) FROM iam.sessions WHERE mfa_factor_id = $1 AND mfa_totp_step = $2)::int AS login,
@@ -148,13 +216,13 @@ const usesOf = async (h: SessionDbHarness, factorId: string, step: string) =>
     )
   ).rows[0]!;
 
-const pidOf = async (client: Client) => (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+export const pidOf = async (client: Client) => (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
 
 /**
  * Espera até o SERVIDOR confirmar que `waiter` está bloqueado por `holder` numa linha de `table`. Quem espera uma
  * linha segura, enquanto isso, a trava `tuple` dela: é o que identifica a tabela disputada.
  */
-async function waitUntilBlocked(observer: Client, input: { waiter: number; holder: number; table: string }): Promise<void> {
+export async function waitUntilBlocked(observer: Client, input: { waiter: number; holder: number; table: string }): Promise<void> {
   const deadline = Date.now() + 8_000;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -184,11 +252,15 @@ const rowLocked = async (observer: Client, table: string, id: string): Promise<b
 // ---------------------------------------------------------------------------
 
 type Origin = "login" | "elevation" | "proof";
-type ConsumeInput = ProofOwner & { challengeId: string; step: string };
+/** `authorizationId`: alvo da operação N5 (só a origem `proof` a usa). */
+type ConsumeInput = ProofOwner & { challengeId: string; step: string; authorizationId?: string };
 const consume: Record<Origin, (client: Client, input: ConsumeInput) => Promise<unknown>> = {
   login: (c, r) => c.query(INSERT_LOGIN_SESSION, [r.accountId, randomBytes(32), r.challengeId, r.factorId, r.step, null]),
   elevation: (c, r) => c.query(INSERT_TOTP_ELEVATION, [r.sessionId, r.accountId, r.factorId, r.step]),
-  proof: (c, r) => insertProof(c, r, r.step),
+  proof: async (c, r) => {
+    await insertProof(c, r, r.step, { targetId: r.authorizationId });
+    if (r.authorizationId) await revoke(c, r.authorizationId, r.accountId);
+  },
 };
 /** Mensagem do gatilho de exclusividade de cada tabela (distingue-o do UNIQUE e das outras recusas). */
 const REUSED: Record<Origin, string> = {
@@ -206,10 +278,42 @@ const DIRECTIONS: ReadonlyArray<readonly [Origin, Origin]> = [
   ["proof", "elevation"],
 ];
 
-const expectRefused = (result: Outcome, code: string, message: RegExp) => {
+export const expectRefused = (result: Outcome, code: string, message: RegExp) => {
   expect(result.code, result.message).toBe(code);
   expect(result.message).toMatch(message);
 };
+
+/** Catálogo inteiro do esquema iam: qualquer resíduo (objeto, definição, comentário ou privilégio) aparece na comparação. */
+export async function iamCatalog(owner: Client) {
+  const list = async (text: string) => (await owner.query<{ v: string }>(text)).rows.map((row) => row.v);
+  const ns = "(SELECT oid FROM pg_namespace WHERE nspname = 'iam')";
+  return {
+    relations: await list(`SELECT concat_ws(' ', c.relkind, c.relname, c.relrowsecurity, c.relforcerowsecurity) AS v FROM pg_class c WHERE c.relnamespace = ${ns} ORDER BY 1`),
+    columns: await list(
+      "SELECT concat_ws(' ', table_name, column_name, data_type, is_nullable, column_default) AS v FROM information_schema.columns WHERE table_schema = 'iam' ORDER BY 1",
+    ),
+    constraints: await list(`SELECT concat_ws(' ', conrelid::regclass, conname, pg_get_constraintdef(oid)) AS v FROM pg_constraint WHERE connamespace = ${ns} ORDER BY 1`),
+    indexes: await list("SELECT indexdef AS v FROM pg_indexes WHERE schemaname = 'iam' ORDER BY 1"),
+    triggers: await list(
+      `SELECT concat_ws(' ', pg_get_triggerdef(t.oid), t.tgenabled) AS v FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = ${ns} AND NOT t.tgisinternal ORDER BY 1`,
+    ),
+    functions: await list(`SELECT concat_ws(' ', pg_get_functiondef(p.oid), p.proacl) AS v FROM pg_proc p WHERE p.pronamespace = ${ns} ORDER BY 1`),
+    policies: await list("SELECT concat_ws(' ', tablename, policyname, cmd, roles, qual, with_check) AS v FROM pg_policies WHERE schemaname = 'iam' ORDER BY 1"),
+    comments: await list(
+      `SELECT concat_ws(' ', c.relname, a.attname, d.description) AS v
+         FROM pg_description d JOIN pg_class c ON c.oid = d.objoid LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid AND d.objsubid > 0
+        WHERE d.classoid = 'pg_class'::regclass AND c.relnamespace = ${ns} ORDER BY 1`,
+    ),
+    privileges: await list(
+      `SELECT concat_ws(':', x.relname, x.scope, coalesce(r.rolname::text, 'PUBLIC'), x.privilege_type, x.is_grantable) AS v
+         FROM (
+           SELECT c.relname, '*'::text AS scope, (aclexplode(c.relacl)).* FROM pg_class c WHERE c.relnamespace = ${ns}
+           UNION ALL
+           SELECT c.relname, a.attname::text, (aclexplode(a.attacl)).* FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = ${ns}
+         ) x LEFT JOIN pg_roles r ON r.oid = x.grantee ORDER BY 1`,
+    ),
+  };
+}
 
 /** Registra os casos. Sem banco de teste configurado, tudo é ignorado. */
 export function describeMfaOperationProofs(resolution: TestDatabaseResolution): void {
@@ -253,6 +357,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
         "operation text NO",
         "target_id uuid NO",
         "created_at timestamp with time zone NO",
+        "transaction_id xid8 NO",
       ]);
       expect(
         await list(
@@ -261,15 +366,19 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       ).toEqual([
         "mfa_operation_proofs_account_fkey FOREIGN KEY (account_id) REFERENCES iam.accounts(id) ON DELETE CASCADE",
         "mfa_operation_proofs_factor_fkey FOREIGN KEY (account_id, factor_id) REFERENCES iam.mfa_totp_factors(account_id, id) DEFERRABLE INITIALLY DEFERRED",
+        "mfa_operation_proofs_id_account_id_target_id_key UNIQUE (id, account_id, target_id)",
         "mfa_operation_proofs_pkey PRIMARY KEY (id)",
         "mfa_operation_proofs_session_fkey FOREIGN KEY (session_id, account_id) REFERENCES iam.sessions(id, account_id) DEFERRABLE INITIALLY DEFERRED",
         "mfa_operation_proofs_totp_step_key UNIQUE (factor_id, totp_step)",
+        "mfa_operation_proofs_transaction_operation_target_key UNIQUE (transaction_id, operation, target_id)",
       ]);
       expect(await list("SELECT indexname AS v FROM pg_indexes WHERE schemaname = 'iam' AND tablename = 'mfa_operation_proofs' ORDER BY indexname")).toEqual([
         "mfa_operation_proofs_account_idx",
+        "mfa_operation_proofs_id_account_id_target_id_key",
         "mfa_operation_proofs_pkey",
         "mfa_operation_proofs_session_idx",
         "mfa_operation_proofs_totp_step_key",
+        "mfa_operation_proofs_transaction_operation_target_key",
       ]);
     });
 
@@ -289,7 +398,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       expect(grants.sort()).toEqual(
         [
           ...["account_id", "session_id", "factor_id", "totp_step", "operation", "target_id"].map((column) => `${RUNTIME_GROUP}:${column}:INSERT`),
-          ...["id", "factor_id", "totp_step"].map((column) => `${RUNTIME_GROUP}:${column}:SELECT`),
+          ...["id", "factor_id", "totp_step", "account_id", "session_id", "operation", "target_id", "transaction_id"].map((column) => `${RUNTIME_GROUP}:${column}:SELECT`),
         ].sort(),
       );
     });
@@ -307,9 +416,13 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
           ["id", "SELECT", true],
           ["factor_id", "SELECT", true],
           ["totp_step", "SELECT", true],
-          ["account_id", "SELECT", false],
-          ["session_id", "SELECT", false],
-          ["target_id", "SELECT", false],
+          ["account_id", "SELECT", true],
+          ["session_id", "SELECT", true],
+          ["operation", "SELECT", true],
+          ["target_id", "SELECT", true],
+          ["transaction_id", "SELECT", true],
+          ["transaction_id", "INSERT", false],
+          ["created_at", "SELECT", false],
         ] as const) {
           expect(await yes(`has_column_privilege('${role}', 'iam.mfa_operation_proofs', '${column}', '${privilege}')`), `${role} ${column} ${privilege}`).toBe(expected);
         }
@@ -323,30 +436,32 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     it("E4. operação fora da lista → CHECK (23514); a autorizada passa", async () => {
       const f = await loginFixture(h);
       for (const operation of ["mfa_bootstrap_issue", "outra", ""]) {
-        const result = await inTx(h.runtime, async (c) => insertProof(c, f, await recordStep(c, f.accountId), operation));
+        const result = await inTx(h.runtime, async (c) => insertProof(c, f, await recordStep(c, f.accountId), { operation }));
         expect([result.code, result.constraint], operation).toEqual(["23514", "mfa_operation_proofs_operation_check"]);
       }
       expect(await proofsOf(h, f.accountId)).toEqual([]);
-      await prove(h.runtime, f);
+      await prove(h, f);
     });
 
     // -------------------------------------------------------------------------------------------------------
     // 2. Prova N5
     // -------------------------------------------------------------------------------------------------------
 
-    it("P1. passo consumido e prova na MESMA transação → gravada uma vez; created_at é do banco, mesmo se o dono enviar outro", async () => {
+    it("P1. passo, prova e revogação na MESMA transação → gravada uma vez; created_at é do banco, mesmo se o dono enviar outro", async () => {
       const f = await loginFixture(h);
-      const { proofId, step } = await prove(h.runtime, f);
+      const { proofId, step } = await prove(h, f);
       expect(await proofsOf(h, f.accountId)).toEqual([{ id: proofId, totp_step: step }]);
+      const { authorizationId } = await openAuthorization(h.owner);
       let forged = "";
       const result = await inTx(h.owner, async (c) => {
         const next = await recordStep(c, f.accountId);
         forged = (
           await c.query<{ id: string }>(
             "INSERT INTO iam.mfa_operation_proofs (account_id, session_id, factor_id, totp_step, operation, target_id, created_at) VALUES ($1, $2, $3, $4, 'mfa_bootstrap_revoke', $5, '2020-01-01') RETURNING id",
-            [f.accountId, f.sessionId, f.factorId, next, randomUUID()],
+            [f.accountId, f.sessionId, f.factorId, next, authorizationId],
           )
         ).rows[0]!.id;
+        await revoke(c, authorizationId, f.accountId);
       });
       expect(result).toEqual(OK);
       const stamped = await h.owner.query<{ recent: boolean }>("SELECT created_at > clock_timestamp() - interval '1 minute' AS recent FROM iam.mfa_operation_proofs WHERE id = $1", [forged]);
@@ -441,12 +556,13 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
 
     it("P10. operação desfeita depois da prova → nem prova nem passo ficam, e o MESMO passo volta a servir", async () => {
       const f = await loginFixture(h);
+      const { authorizationId } = await openAuthorization(h.owner);
       await h.runtime.query("BEGIN");
-      const step = await recordStep(h.runtime, f.accountId);
-      await insertProof(h.runtime, f, step);
+      const { step } = await operate(h.runtime, f, authorizationId);
       await h.runtime.query("ROLLBACK");
       expect(await proofsOf(h, f.accountId)).toEqual([]);
-      expect((await prove(h.runtime, f)).step).toBe(step);
+      expect(await revocationEventsOf(h.owner, authorizationId)).toEqual([]);
+      expect(await inTx(h.runtime, (c) => operate(c, f, authorizationId, step))).toEqual(OK); // mesmo passo, mesma autorização
     });
 
     // -------------------------------------------------------------------------------------------------------
@@ -454,9 +570,10 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     // -------------------------------------------------------------------------------------------------------
 
     /**
-     * As duas transações começam ANTES de o passo ser gravado (por uma terceira conexão, já confirmada). Assim as
+     * Só login ↔ elevação. As duas transações começam ANTES de o passo ser gravado (por uma terceira conexão, já confirmada). Assim as
      * duas o veem como último, recente e posterior ao próprio início: nenhuma outra regra as barra, e o que decide
-     * é só a exclusividade. É mais severo que a API, em que cada fluxo grava o próprio passo.
+     * é só a exclusividade. É mais severo que a API, em que cada fluxo grava o próprio passo. A prova N5 não aceita
+     * mais um passo gravado por outra transação: com ela, a corrida é `raceFlows`.
      */
     async function race(first: Origin, second: Origin, options: { concurrent: boolean; end: "COMMIT" | "ROLLBACK" }) {
       const f = await loginFixture(h);
@@ -490,7 +607,133 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     }
     const onlyUse = (origin: Origin) => ({ login: 0, elevation: 0, proof: 0, [origin]: 1 });
 
-    for (const [first, second] of DIRECTIONS) {
+    /**
+     * Com a prova N5: cada transação grava o MESMO passo no fator e então o usa, como na API (dois pedidos com o
+     * mesmo código). A disputa acontece na linha do fator.
+     */
+    async function raceFlows(first: Origin, second: Origin, options: { concurrent: boolean; end: "COMMIT" | "ROLLBACK" }) {
+      const f = await loginFixture(h);
+      const { authorizationId } = await openAuthorization(h.owner);
+      const challengeId = await newChallenge(h.runtime, f.accountId);
+      const step = String(BigInt(f.loginStep) + 1n);
+      const flow = async (client: Client, origin: Origin) => {
+        await takeStep(client, f.accountId, step);
+        await consume[origin](client, { ...f, challengeId, step, authorizationId });
+      };
+      const holder = await pidOf(h.runtime);
+      const waiter = await pidOf(h.runtime2);
+      let pending: Promise<Outcome> | undefined;
+      try {
+        await h.runtime.query("BEGIN");
+        await h.runtime2.query("BEGIN");
+        await flow(h.runtime, first);
+        if (options.concurrent) {
+          pending = attempt(flow(h.runtime2, second));
+          await waitUntilBlocked(h.owner, { waiter, holder, table: "iam.mfa_totp_factors" });
+        }
+        await h.runtime.query(options.end);
+        pending ??= attempt(flow(h.runtime2, second));
+        let result = await pending;
+        // O COMMIT também pode recusar (prova sem revogação): faz parte do resultado.
+        if (result.code === "ok") result = await attempt(h.runtime2.query("COMMIT"));
+        else await h.runtime2.query("ROLLBACK");
+        const challenge = await h.owner.query<{ consumed: boolean }>("SELECT consumed_at IS NOT NULL AS consumed FROM iam.mfa_challenges WHERE id = $1", [challengeId]);
+        return {
+          result,
+          uses: await usesOf(h, f.factorId, step),
+          challengeConsumed: challenge.rows[0]!.consumed,
+          events: (await revocationEventsOf(h.owner, authorizationId)).length,
+        };
+      } finally {
+        await rollback(h.runtime);
+        await pending;
+        await rollback(h.runtime2);
+      }
+    }
+    /** Estado final quando só `origin` usou o passo: um uso, e desafio e revogação só se forem dela. */
+    const onlyFlow = (origin: Origin) => ({ uses: onlyUse(origin), challengeConsumed: origin === "login", events: origin === "proof" ? 1 : 0 });
+
+    for (const [first, second] of DIRECTIONS.filter((pair) => pair.includes("proof"))) {
+      describe(`X. mesmo código TOTP: ${LABEL[first]} → ${LABEL[second]}`, () => {
+        for (const concurrent of [false, true]) {
+          it(
+            concurrent
+              ? "simultâneas: a segunda ESPERA a primeira no fator e, depois do COMMIT, não consegue gravar o passo (23514); fica um uso"
+              : "em sequência: a segunda não consegue gravar o passo (23514); fica um uso",
+            async () => {
+              const { result, ...state } = await raceFlows(first, second, { concurrent, end: "COMMIT" });
+              expectRefused(result, "23514", /último passo TOTP usado só pode avançar/);
+              expect(state).toEqual(onlyFlow(first));
+            },
+            TIMEOUT_MS,
+          );
+        }
+
+        it(
+          "simultâneas, com a primeira DESFEITA: a segunda espera, usa o passo e confirma; nada da primeira fica",
+          async () => {
+            const { result, ...state } = await raceFlows(first, second, { concurrent: true, end: "ROLLBACK" });
+            expect(result).toEqual(OK);
+            expect(state).toEqual(onlyFlow(second));
+          },
+          TIMEOUT_MS,
+        );
+      });
+    }
+
+    describe("X. gatilho de exclusividade com a prova N5 (23505), quando o passo já está gravado no fator", () => {
+      for (const origin of ["login", "elevation"] as const) {
+        it(`${LABEL[origin]} → prova N5, na MESMA transação: a prova é recusada e tudo é desfeito`, async () => {
+          const f = await loginFixture(h);
+          const challengeId = await newChallenge(h.runtime, f.accountId);
+          let step = "";
+          const result = await inTx(h.runtime, async (c) => {
+            step = await recordStep(c, f.accountId);
+            await consume[origin](c, { ...f, challengeId, step });
+            await insertProof(c, f, step);
+          });
+          expect(result).toEqual({ code: "23505", message: REUSED.proof, constraint: undefined });
+          expect(await usesOf(h, f.factorId, step)).toEqual({ login: 0, elevation: 0, proof: 0 });
+        });
+      }
+
+      it("prova N5 → login iniciado antes dela: o passo é recente para o login, mas já é de uma operação", async () => {
+        const f = await loginFixture(h);
+        const challengeId = await newChallenge(h.runtime, f.accountId);
+        await h.runtime2.query("BEGIN"); // o início desta transação é anterior ao consumo
+        const { step } = await prove(h, f);
+        const result = await attempt(consume.login(h.runtime2, { ...f, challengeId, step }));
+        await h.runtime2.query("ROLLBACK");
+        expect(result).toEqual({ code: "23505", message: REUSED.login, constraint: undefined });
+        expect(await usesOf(h, f.factorId, step)).toEqual(onlyUse("proof"));
+      });
+
+      it(
+        "prova N5 → elevação simultânea com o passo alheio: espera no fator e é recusada",
+        async () => {
+          const f = await loginFixture(h);
+          const { authorizationId } = await openAuthorization(h.owner);
+          const holder = await pidOf(h.runtime);
+          const waiter = await pidOf(h.runtime2);
+          let pending: Promise<Outcome> | undefined;
+          try {
+            await h.runtime.query("BEGIN");
+            const { step } = await operate(h.runtime, f, authorizationId);
+            pending = attempt(consume.elevation(h.runtime2, { ...f, challengeId: "", step }));
+            await waitUntilBlocked(h.owner, { waiter, holder, table: "iam.mfa_totp_factors" });
+            await h.runtime.query("COMMIT");
+            expect(await pending).toEqual({ code: "23505", message: REUSED.elevation, constraint: undefined });
+            expect(await usesOf(h, f.factorId, step)).toEqual(onlyUse("proof"));
+          } finally {
+            await rollback(h.runtime);
+            await pending;
+          }
+        },
+        TIMEOUT_MS,
+      );
+    });
+
+    for (const [first, second] of DIRECTIONS.filter((pair) => !pair.includes("proof"))) {
       describe(`X. mesmo passo TOTP: ${LABEL[first]} → ${LABEL[second]}`, () => {
         it(
           "em sequência: a segunda é recusada pelo gatilho de exclusividade; fica um uso",
@@ -536,6 +779,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     async function stopAt(origin: Origin, blocked: "factor" | "session" | "challenge") {
       const f = await loginFixture(h);
       const challengeId = await newChallenge(h.runtime, f.accountId);
+      const { authorizationId } = await openAuthorization(h.owner);
       const holder = await pidOf(h.runtime);
       const waiter = await pidOf(h.runtime2);
       const rows = {
@@ -546,10 +790,11 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       let pending: Promise<Outcome> | undefined;
       try {
         await h.runtime2.query("BEGIN");
-        const step = await recordStep(h.owner, f.accountId);
+        // A prova só aceita o passo gravado na própria transação; login e elevação usam o gravado pelo dono.
+        const step = origin === "proof" ? null : await recordStep(h.owner, f.accountId);
         await h.runtime.query("BEGIN");
         await h.runtime.query(`SELECT id FROM ${rows[blocked][0]} WHERE id = $1 FOR NO KEY UPDATE`, [rows[blocked][1]]);
-        pending = attempt(consume[origin](h.runtime2, { ...f, challengeId, step }));
+        pending = attempt(step === null ? operate(h.runtime2, f, authorizationId) : consume[origin](h.runtime2, { ...f, challengeId, step }));
         await waitUntilBlocked(h.owner, { waiter, holder, table: rows[blocked][0] });
         const alreadyLocked: string[] = [];
         for (const name of ["factor", "session", "challenge"] as const) {
@@ -574,7 +819,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     );
 
     it(
-      "O2. prova N5: fator ANTES da sessão",
+      "O2. operação N5 (passo, prova e revogação): fator ANTES da sessão",
       async () => {
         expect(await stopAt("proof", "factor")).toEqual({ alreadyLocked: [], result: OK });
         expect(await stopAt("proof", "session")).toEqual({ alreadyLocked: ["factor"], result: OK });
@@ -592,7 +837,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     );
 
     it("O4. fluxos normais na mesma conta: login + elevação da MESMA prova, elevação TOTP, prova N5, e elevação e login por código de recuperação", async () => {
-      const accountId = await newAccount(h.owner, { factor: "active", tag: TAG });
+      const accountId = await newAdmin(h.owner, "active");
       const factorId = (await h.owner.query<{ id: string }>("SELECT id FROM iam.mfa_totp_factors WHERE account_id = $1", [accountId])).rows[0]!.id;
       const login = async (kind: "totp" | "recovery") => {
         const loginChallengeId = await newChallenge(h.runtime, accountId);
@@ -621,7 +866,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
         }),
       );
       expect(totp).toEqual(OK);
-      await prove(h.runtime, { accountId, factorId, sessionId });
+      await prove(h, { accountId, factorId, sessionId });
       const recovery = await inTx(h.runtime, async (c) =>
         insertMfaElevation(c as never, {
           sessionId,
@@ -643,10 +888,11 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
 
         // Prova primeiro: a revogação espera o COMMIT e conclui; a prova fica.
         const a = await loginFixture(h);
+        const ofA = await openAuthorization(h.owner);
         let revoking: Promise<Outcome> | undefined;
         try {
           await h.runtime.query("BEGIN");
-          await insertProof(h.runtime, a, await recordStep(h.runtime, a.accountId));
+          await operate(h.runtime, a, ofA.authorizationId);
           revoking = attempt(h.runtime2.query(REVOKE, [a.sessionId]));
           await waitUntilBlocked(h.owner, { waiter: pid2, holder: pid1, table: "iam.sessions" });
           await h.runtime.query("COMMIT");
@@ -659,11 +905,12 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
 
         // Revogação primeiro: a prova espera na sessão e é recusada.
         const b = await loginFixture(h);
+        const ofB = await openAuthorization(h.owner);
         let proving: Promise<Outcome> | undefined;
         try {
           await h.runtime2.query("BEGIN");
           await h.runtime2.query(REVOKE, [b.sessionId]);
-          proving = inTx(h.runtime, async (c) => insertProof(c, b, await recordStep(c, b.accountId)));
+          proving = inTx(h.runtime, (c) => operate(c, b, ofB.authorizationId));
           await waitUntilBlocked(h.owner, { waiter: pid1, holder: pid2, table: "iam.sessions" });
           await h.runtime2.query("COMMIT");
         } finally {
@@ -677,24 +924,28 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     );
 
     it(
-      "O6. fator desativado durante a espera: a prova espera no fator e é recusada",
+      "O6. fator desativado durante a espera: o consumo espera no fator e não encontra fator ativo; a prova é recusada",
       async () => {
         const f = await loginFixture(h);
         const holder = await pidOf(h.runtime);
         const waiter = await pidOf(h.runtime2);
-        let proving: Promise<Outcome> | undefined;
+        const step = String(BigInt(f.loginStep) + 1n);
+        let taking: Promise<number | string> | undefined;
         try {
-          await h.runtime2.query("BEGIN");
-          const step = await recordStep(h.owner, f.accountId);
           await h.runtime.query("BEGIN");
           await h.runtime.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
-          proving = attempt(insertProof(h.runtime2, f, step));
+          await h.runtime2.query("BEGIN");
+          taking = takeStep(h.runtime2, f.accountId, step).then(
+            (result) => result.rowCount ?? -1,
+            (error: unknown) => outcomeOf(error).code,
+          );
           await waitUntilBlocked(h.owner, { waiter, holder, table: "iam.mfa_totp_factors" });
           await h.runtime.query("COMMIT");
-          expectRefused(await proving, "23514", /fator TOTP ATIVO/);
+          expect(await taking).toBe(0);
+          expectRefused(await attempt(insertProof(h.runtime2, f, step)), "23514", /fator TOTP ATIVO/);
         } finally {
           await rollback(h.runtime);
-          await proving;
+          await taking;
           await rollback(h.runtime2);
         }
       },
@@ -714,7 +965,7 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
         expect(role.rows[0]).toEqual({ role: RUNTIME_GROUP, super: false, owner: false });
       }
       const f = await loginFixture(h);
-      const { proofId, step } = await prove(h.runtime, f);
+      const { proofId, step } = await prove(h, f);
       for (const [table, id] of [
         ["iam.mfa_totp_factors", f.factorId],
         ["iam.sessions", f.sessionId],
@@ -727,18 +978,17 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       expect(read.rows).toEqual([{ id: proofId, factor_id: f.factorId, totp_step: step }]);
     });
 
-    it("R2. recusado por PRIVILÉGIO (42501): UPDATE, DELETE, TRUNCATE, travar a prova, ler as demais colunas e informar id ou created_at", async () => {
+    it("R2. recusado por PRIVILÉGIO (42501): UPDATE, DELETE, TRUNCATE, travar a prova, ler created_at e informar id, created_at ou transaction_id", async () => {
       const f = await loginFixture(h);
-      const { proofId } = await prove(h.runtime, f);
+      const { proofId } = await prove(h, f);
       const id = randomUUID();
       for (const [text, values] of [
         ["UPDATE iam.mfa_operation_proofs SET target_id = $2 WHERE id = $1", [proofId, id]],
         ["DELETE FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
         ["TRUNCATE iam.mfa_operation_proofs", []],
         ["SELECT id FROM iam.mfa_operation_proofs WHERE id = $1 FOR SHARE", [proofId]],
-        ["SELECT account_id FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
-        ["SELECT session_id FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
-        ["SELECT operation, target_id, created_at FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
+        ["SELECT created_at FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
+        ["INSERT INTO iam.mfa_operation_proofs (account_id, session_id, factor_id, totp_step, operation, target_id, transaction_id) VALUES ($1, $1, $1, 1, 'mfa_bootstrap_revoke', $1, '1'::xid8)", [id]],
         ["INSERT INTO iam.mfa_operation_proofs (id, account_id, session_id, factor_id, totp_step, operation, target_id) VALUES ($1, $1, $1, $1, 1, 'mfa_bootstrap_revoke', $1)", [id]],
         ["INSERT INTO iam.mfa_operation_proofs (account_id, session_id, factor_id, totp_step, operation, target_id, created_at) VALUES ($1, $1, $1, 1, 'mfa_bootstrap_revoke', $1, now())", [id]],
       ] as Array<[string, unknown[]]>) {
@@ -766,23 +1016,24 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
     // 6. Imutabilidade e cascata
     // -------------------------------------------------------------------------------------------------------
 
-    it("I1. recusado pelo GATILHO, até para o dono (que tem o privilégio): UPDATE, DELETE e TRUNCATE", async () => {
+    it("I1. recusado até para o dono (que tem o privilégio): UPDATE, DELETE e TRUNCATE CASCADE pelo gatilho; TRUNCATE simples, já pela FK da autorização", async () => {
       const f = await loginFixture(h);
-      const { proofId } = await prove(h.runtime, f);
+      const { proofId } = await prove(h, f);
       for (const [verb, text, values] of [
         ["UPDATE", "UPDATE iam.mfa_operation_proofs SET target_id = $2 WHERE id = $1", [proofId, randomUUID()]],
         ["DELETE", "DELETE FROM iam.mfa_operation_proofs WHERE id = $1", [proofId]],
-        ["TRUNCATE", "TRUNCATE iam.mfa_operation_proofs", []],
+        ["TRUNCATE", "TRUNCATE iam.mfa_operation_proofs CASCADE", []],
       ] as Array<[string, string, unknown[]]>) {
         const result = await inTx(h.owner, (c) => c.query(text, values));
         expect([result.code, result.message]).toEqual(["23514", `Prova de operação é só acréscimo: ${verb} não é permitido.`]);
       }
+      expect((await inTx(h.owner, (c) => c.query("TRUNCATE iam.mfa_operation_proofs"))).code).toBe("0A000");
       expect(await proofsOf(h, f.accountId)).toHaveLength(1);
     });
 
     it("I2. excluir SÓ a sessão da prova: para o dono, o DELETE passa e o COMMIT falha (23503); o papel de execução nem tem DELETE (42501)", async () => {
       const f = await loginFixture(h);
-      await prove(h.runtime, f);
+      await prove(h, f);
       expect((await attempt(h.runtime.query("DELETE FROM iam.sessions WHERE id = $1", [f.sessionId]))).code).toBe("42501");
       await h.owner.query("BEGIN");
       expect((await h.owner.query("DELETE FROM iam.sessions WHERE id = $1", [f.sessionId])).rowCount).toBe(1);
@@ -792,23 +1043,28 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       expect(await proofsOf(h, f.accountId)).toHaveLength(1);
     });
 
-    it("I3. excluir a CONTA remove a prova em cascata, com sessão, fator, elevação e desafio; a prova de outra conta fica", async () => {
+    it("I3. excluir a CONTA do autor remove a prova em cascata, com sessão, fator, elevação e desafio; a revogação e o evento ficam, e a prova de outra conta também", async () => {
       const f = await loginFixture(h);
       const other = await loginFixture(h);
-      await prove(h.runtime, f);
-      await prove(h.runtime, other);
+      const { proofId, authorizationId, targetId } = await prove(h, f);
+      await prove(h, other);
       expect(await inTx(h.runtime, async (c) => consume.elevation(c, { ...f, challengeId: "", step: await recordStep(c, f.accountId) }))).toEqual(OK);
       expect((await attempt(h.runtime.query("DELETE FROM iam.accounts WHERE id = $1", [f.accountId]))).code).toBe("42501");
-      expect(await inTx(h.owner, (c) => c.query("DELETE FROM iam.accounts WHERE id = $1", [f.accountId]))).toEqual(OK);
+      expect(await inTx(h.owner, (c) => deleteAccount(c, f.accountId))).toEqual(OK);
       for (const table of ["mfa_operation_proofs", "sessions", "mfa_totp_factors", "session_mfa_elevations", "mfa_challenges"]) {
         expect((await h.owner.query(`SELECT 1 FROM iam.${table} WHERE account_id = $1`, [f.accountId])).rowCount, table).toBe(0);
       }
+      const left = await h.owner.query("SELECT revoked_at IS NOT NULL AS revoked, revoked_by_account_id, revocation_proof_id FROM iam.mfa_bootstrap_authorizations WHERE id = $1", [authorizationId]);
+      expect(left.rows).toEqual([{ revoked: true, revoked_by_account_id: null, revocation_proof_id: proofId }]);
+      expect(await revocationEventsOf(h.owner, authorizationId)).toEqual([
+        { account_id: targetId, session_id: f.sessionId, operation_proof_id: proofId, event: "mfa_bootstrap_revoked" },
+      ]);
       expect(await proofsOf(h, other.accountId)).toHaveLength(1);
     });
 
     it("I4. LIMITE da proteção: o dono pode desligar o gatilho e apagar (aqui, desfeito no fim); o papel de execução não pode", async () => {
       const f = await loginFixture(h);
-      const { proofId } = await prove(h.runtime, f);
+      const { proofId } = await prove(h, f);
       const disable = "ALTER TABLE iam.mfa_operation_proofs DISABLE TRIGGER mfa_operation_proofs_append_only";
       expect((await attempt(h.runtime.query(disable))).code).toBe("42501");
       await h.owner.query("BEGIN");
@@ -846,43 +1102,15 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       }
     }, 60_000);
 
-    /** Catálogo inteiro do esquema iam: qualquer resíduo (objeto, definição ou privilégio) aparece na comparação. */
-    const snapshot = async () => {
-      const list = async (text: string) => (await h.owner.query<{ v: string }>(text)).rows.map((row) => row.v);
-      const ns = "(SELECT oid FROM pg_namespace WHERE nspname = 'iam')";
-      return {
-        relations: await list(
-          `SELECT concat_ws(' ', c.relkind, c.relname, c.relrowsecurity, c.relforcerowsecurity) AS v FROM pg_class c WHERE c.relnamespace = ${ns} ORDER BY 1`,
-        ),
-        columns: await list(
-          "SELECT concat_ws(' ', table_name, column_name, data_type, is_nullable, column_default) AS v FROM information_schema.columns WHERE table_schema = 'iam' ORDER BY 1",
-        ),
-        constraints: await list(`SELECT concat_ws(' ', conrelid::regclass, conname, pg_get_constraintdef(oid)) AS v FROM pg_constraint WHERE connamespace = ${ns} ORDER BY 1`),
-        indexes: await list("SELECT indexdef AS v FROM pg_indexes WHERE schemaname = 'iam' ORDER BY 1"),
-        triggers: await list(
-          `SELECT concat_ws(' ', pg_get_triggerdef(t.oid), t.tgenabled) AS v FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = ${ns} AND NOT t.tgisinternal ORDER BY 1`,
-        ),
-        functions: await list(`SELECT concat_ws(' ', pg_get_functiondef(p.oid), p.proacl) AS v FROM pg_proc p WHERE p.pronamespace = ${ns} ORDER BY 1`),
-        policies: await list("SELECT concat_ws(' ', tablename, policyname, cmd, roles, qual, with_check) AS v FROM pg_policies WHERE schemaname = 'iam' ORDER BY 1"),
-        privileges: await list(
-          `SELECT concat_ws(':', x.relname, x.scope, coalesce(r.rolname::text, 'PUBLIC'), x.privilege_type) AS v
-             FROM (
-               SELECT c.relname, '*'::text AS scope, (aclexplode(c.relacl)).* FROM pg_class c WHERE c.relnamespace = ${ns}
-               UNION ALL
-               SELECT c.relname, a.attname::text, (aclexplode(a.attacl)).* FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = ${ns}
-             ) x LEFT JOIN pg_roles r ON r.oid = x.grantee ORDER BY 1`,
-        ),
-      };
-    };
+    const snapshot = () => iamCatalog(h.owner);
     const lastApplied = async () => (await h.owner.query<{ name: string }>("SELECT name FROM public.pgmigrations ORDER BY id DESC LIMIT 1")).rows[0]!.name;
     const up = () => runMigrations({ config: h.config.database, direction: "up", logger: migrationsLogger, dir: after!.dir });
     const down = () => runMigrations({ config: h.config.database, direction: "down", count: 1, logger: migrationsLogger, dir: after!.dir });
-    const deleteAccount = (accountId: string) => h.owner.query("DELETE FROM iam.accounts WHERE id = $1", [accountId]);
     /** Elevação TOTP com o passo do login da própria sessão: recusada só enquanto os gatilhos novos existem. */
     const elevateWithLoginStep = async () => {
       const f = await loginFixture(h);
       const result = await inTx(h.runtime, (c) => consume.elevation(c, { ...f, challengeId: "", step: f.loginStep }));
-      await deleteAccount(f.accountId);
+      await deleteAccount(h.owner, f.accountId);
       return result;
     };
 
@@ -902,14 +1130,14 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
 
         // Com uma prova gravada: recusa, e catálogo, histórico e a própria prova ficam intactos.
         const f = await loginFixture(h);
-        const { proofId } = await prove(h.runtime, f);
+        const proofId = await proveWithoutRevocation(h, f);
         await expect(down()).rejects.toThrow(/Rollback de create-mfa-operation-proofs interrompido/);
         expect(await snapshot()).toEqual(applied);
         expect(await lastApplied()).toMatch(/_create-mfa-operation-proofs$/);
         expect((await proofsOf(h, f.accountId)).map((row) => row.id)).toEqual([proofId]);
 
         // Sem provas (a conta sai em cascata): remove tudo o que criou, sem resíduo.
-        await deleteAccount(f.accountId);
+        await deleteAccount(h.owner, f.accountId);
         await down();
         expect(await snapshot()).toEqual(original);
         expect(await lastApplied()).toMatch(/_bind-session-mfa-elevation-proofs$/);

@@ -23,12 +23,13 @@ import { generateSessionToken, hashSessionToken, type RandomSource } from "../se
  *   pelo banco na emissão. Excluir a conta emissora anula o emissor, mas a autorização continua
  *   administrativa e a revogação continua exigindo autor.
  *
- * `db` precisa ser a conexão do papel de MIGRATIONS: a API não tem INSERT nem UPDATE (revoked_at) nessa
- * tabela (42501). A conferência prévia abaixo só dá o motivo claro; a garantia é o gatilho.
+ * `db` precisa ser a conexão do papel de MIGRATIONS: a API não tem INSERT nessa tabela (42501) e só revoga com a
+ * prova N5 (require-proof-for-bootstrap-revocation), que estas funções não criam. A conferência prévia abaixo só
+ * dá o motivo claro; a garantia é o gatilho.
  *
  * O token (256 bits) sai UMA vez, em `Secret`, para entrega fora de banda ao administrador; o banco guarda só
- * o SHA-256. Uso único, prazo de 5 min a 24 h, uma aberta por conta, revogável. Emissão e revogação são
- * auditadas (`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`) na mesma instrução.
+ * o SHA-256. Uso único, prazo de 5 min a 24 h, uma aberta por conta, revogável. A emissão grava
+ * `mfa_bootstrap_issued` na mesma instrução; na revogação, quem grava `mfa_bootstrap_revoked` é o banco (gatilho).
  */
 
 export const MFA_BOOTSTRAP_DEFAULT_TTL_MS = 60 * 60_000;
@@ -85,18 +86,18 @@ export const ISSUE_BOOTSTRAP_SQL = `WITH issued AS (
   )
   SELECT i.expires_at, (SELECT count(*) FROM audit)::int AS audit_count FROM issued i`;
 
+/**
+ * Não grava o evento: o gatilho mfa_bootstrap_authorizations_revocation_event grava exatamente um por revogação.
+ * O RETURNING de revocation_proof_id é proposital: num banco sem aquela migration (logo, sem o gatilho) a coluna não
+ * existe e a instrução falha, em vez de revogar sem auditoria.
+ */
 export const REVOKE_BOOTSTRAP_SQL = `WITH revoked AS (
     UPDATE iam.mfa_bootstrap_authorizations AS b
        SET revoked_at = now(), revoked_by_account_id = $2
      WHERE b.account_id = $1 AND b.consumed_at IS NULL AND b.revoked_at IS NULL
-    RETURNING b.account_id
-  ),
-  audit AS (
-    INSERT INTO iam.auth_events (account_id, event)
-    SELECT r.account_id, 'mfa_bootstrap_revoked' FROM revoked r
-    RETURNING id
+    RETURNING b.id, b.revocation_proof_id
   )
-  SELECT (SELECT count(*) FROM revoked)::int AS revoked, (SELECT count(*) FROM audit)::int AS audit_count`;
+  SELECT count(*)::int AS revoked FROM revoked`;
 
 export interface IssueMfaBootstrapOptions {
   /** Conexão do papel de MIGRATIONS (nunca a da API). */
@@ -155,7 +156,7 @@ export async function issueMfaBootstrapAuthorization(options: IssueMfaBootstrapO
 }
 
 /**
- * Revoga a autorização aberta da conta (se houver), auditando, e registra quem revogou. Devolve quantas foram
+ * Revoga a autorização aberta da conta (se houver) e registra quem revogou; o banco grava o evento. Devolve quantas foram
  * revogadas (0 ou 1). `revokedByAccountId` é obrigatório: administrador ativo da plataforma com MFA ativo,
  * nunca a conta alvo. `null` explícito = procedimento emergencial, aceito no banco SÓ para autorização
  * emitida sem emissor.
@@ -190,8 +191,8 @@ function revokeInTransaction(options: { db: Pick<Database, "transaction">; accou
       const authorized = (await tx.query<{ authorized: boolean }>(BOOTSTRAP_ISSUER_SQL, [revoker])).rows[0]?.authorized === true;
       if (!authorized) throw new MfaBootstrapError("revoker_not_authorized");
     }
-    const row = (await tx.query<{ revoked: number; audit_count: number }>(REVOKE_BOOTSTRAP_SQL, [options.accountId, revoker])).rows[0];
-    if (!row || row.revoked !== row.audit_count) throw new Error("revokeMfaBootstrapAuthorization: auditoria não gravada.");
+    const row = (await tx.query<{ revoked: number }>(REVOKE_BOOTSTRAP_SQL, [options.accountId, revoker])).rows[0];
+    if (!row) throw new Error("revokeMfaBootstrapAuthorization: resultado ausente.");
     return row.revoked;
   });
 }

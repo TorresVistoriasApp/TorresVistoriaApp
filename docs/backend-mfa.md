@@ -489,10 +489,15 @@ inclusive o dono.
   ainda elegível. Uso único, prazo (até 24 h), uma aberta por conta e isolamento por conta continuam nos
   gatilhos da P1.5.2.2. Expirada, consumida ou revogada não gera desafio novo nem é consumida.
 
-Emissão e revogação ficam em `mfa-bootstrap.ts`, com a conexão do papel de migrations; o papel de execução
-recebe 42501. O token sai uma vez, em `Secret`, para entrega fora de banda. Emissões simultâneas são
-resolvidas pelo índice único. Tudo é auditado (`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem
-emitiu e quem revogou ficam na própria linha. O cadastro HTTP por bootstrap ainda não existe.
+Emissão e revogação ficam em `mfa-bootstrap.ts`, com a conexão do papel de migrations. O token sai uma vez, em
+`Secret`, para entrega fora de banda. Emissões simultâneas são resolvidas pelo índice único. Tudo é auditado
+(`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem emitiu e quem revogou ficam na própria linha. O cadastro
+HTTP por bootstrap ainda não existe.
+
+Papel de execução (`torres_runtime`):
+- **emitir:** sempre 42501, por falta de privilégio;
+- **revogar:** 42501 num banco sem a migration `require-proof-for-bootstrap-revocation`. Com ela, o privilégio de
+  coluna existe, e quem recusa a revogação sem prova N5 é o gatilho (23514). Ver "Revogação de bootstrap com prova".
 
 **Procedimento emergencial (bootstrap inicial):**
 - é usado só quando nenhum administrador da plataforma tem MFA;
@@ -929,9 +934,10 @@ Limites da validação:
 
 ## Prova de operação crítica (N5, P1.5.2.5.4) — em preparação
 
-> **Estado:** só a estrutura no banco está pronta (migration `create-mfa-operation-proofs`), validada no
-> PostgreSQL **em bancos temporários** (ver "Testes") e **não aplicada em nenhum banco persistente**. Não existe
-> serviço, política de rota, endpoint nem operação N5.
+> **Estado:** só a parte do banco está pronta: a prova (migration `create-mfa-operation-proofs`) e a ligação dela com
+> a primeira operação (`require-proof-for-bootstrap-revocation`). As duas foram validadas no PostgreSQL **em bancos
+> temporários** (ver "Testes") e **não foram aplicadas em nenhum banco persistente**. Não existe serviço, política de
+> rota nem endpoint N5.
 
 ### Decisões aprovadas
 
@@ -947,81 +953,184 @@ Limites da validação:
 
 ### Estrutura (`iam.mfa_operation_proofs`)
 
+Descreve o esquema com as duas migrations. O que veio da segunda está indicado.
+
 - Uma linha por operação concluída: `account_id`, `session_id`, `factor_id`, `totp_step`, `operation`,
-  `target_id` e `created_at` (relógio do banco).
+  `target_id`, `created_at` (relógio do banco) e, desde a segunda migration, `transaction_id` (a transação que criou a
+  prova, gravada pelo gatilho).
 - **Na criação, o banco exige:**
   - fator ativo da mesma conta;
   - passo igual ao último gravado no fator, depois do início da transação e há no máximo 30 s;
+  - passo consumido **nesta** transação (segunda migration);
   - sessão ativa da mesma conta, **nascida** do login com MFA;
   - passo ainda não usado em login, elevação ou outra operação.
 - **Um passo TOTP, um uso, em qualquer ordem:** o mesmo par fator + passo não serve a mais de um entre login,
-  elevação e operação (23505).
+  elevação e operação. Onde ocorre a recusa:
+  - **ao gravar o passo no fator (23514):** é o caso de dois pedidos com o mesmo código. `last_used_step` só avança,
+    então a segunda transação nem chega a criar a sessão, a elevação ou a prova.
+    O SQL da API filtra antes (`last_used_step < passo`) e não encontra linha; sem esse filtro, o gatilho recusa;
+  - **ao registrar o uso (23505):** quando o passo já está gravado no fator e outra tabela já o usou, recusa o gatilho
+    de exclusividade; dentro da mesma tabela, o `UNIQUE`.
   - Além do `UNIQUE` de cada tabela, `iam.sessions` e `iam.session_mfa_elevations` ganham um gatilho novo cada.
     As funções antigas não mudam, e o Down só remove os gatilhos novos.
   - A elevação `login` com o passo da própria sessão continua aceita: é a mesma prova.
   - Para valer sob concorrência, os três gatilhos travam a linha do fator antes de conferir: operação e sessão
     FOR NO KEY UPDATE, elevação FOR SHARE.
-  - Só contam os usos gravados nessas três tabelas. O passo do cadastro é barrado por outra regra: precisa ter sido
-    gravado depois do início da transação.
+  - Só contam os usos gravados nessas três tabelas. O passo do cadastro é barrado por outra regra: não recebe o
+    carimbo de transação que a prova exige.
 - **Ordem de travas:** desafio → fator → sessão → elevação → prova, a mesma dos demais fluxos. Ela depende dos
   **nomes** dos gatilhos, que disparam em ordem alfabética.
-- **Só acréscimo:** gatilhos recusam UPDATE, DELETE e TRUNCATE, inclusive do dono. A exceção é a cascata da exclusão
-  da conta. Excluir só a sessão de uma prova falha no COMMIT. Isso protege contra erro e contra a API, **não**
-  contra quem administra o banco: o dono ou um superusuário pode desligar os gatilhos ou apagar a tabela.
-- **Papel de execução:** `INSERT` nas seis colunas da prova e `SELECT (id, factor_id, totp_step)`. As duas últimas
-  são lidas pelos gatilhos de sessão e elevação, que rodam com o papel de quem insere.
+- **Só acréscimo:** UPDATE, DELETE e TRUNCATE são recusados. A exceção é a cascata da exclusão da conta.
+  - **API:** 42501, por falta de privilégio.
+  - **Dono:** UPDATE e DELETE são recusados pelo gatilho (23514). O `TRUNCATE` simples é recusado antes dele, porque a
+    autorização de bootstrap referencia a tabela (0A000); o `TRUNCATE ... CASCADE` passa dessa checagem e é recusado
+    pelo gatilho (23514).
+  - Excluir só a sessão de uma prova falha no COMMIT (23503).
+  - Isso protege contra erro e contra a API, **não** contra quem administra o banco: o dono ou um superusuário pode
+    desligar os gatilhos ou apagar a tabela.
+- **Papel de execução:**
+  - `INSERT` em seis colunas: `account_id`, `session_id`, `factor_id`, `totp_step`, `operation` e `target_id`.
+    `transaction_id` e `created_at` são só do banco;
+  - `SELECT (id, factor_id, totp_step)`; as duas últimas são lidas pelos gatilhos de sessão e elevação;
+  - desde a segunda migration, também `SELECT (account_id, session_id, operation, target_id, transaction_id)`, lidas
+    pelos gatilhos e pela política da revogação. Gatilhos e políticas rodam com o papel de quem executa.
+    `created_at` continua sem leitura.
 
 ### Limites conhecidos
 
 - Sessão sucessora de rotação ou de troca de empresa não guarda a prova do login, então é recusada. O
   administrador da plataforma não troca de empresa, e a rotação não é usada por rotas hoje.
 - O banco não confere a elevação recente (N4) ao gravar a prova; isso fica para a aplicação, na mesma transação.
-- O banco ainda não recusa a revogação **sem** prova. Essa ligação e os privilégios da revogação são da etapa
-  da operação.
+- A ligação entre a revogação e a prova está na migration da seção seguinte, validada em bancos temporários e não
+  aplicada em banco persistente.
+
+### Revogação de bootstrap com prova (P1.5.2.5.5, etapa 1)
+
+> **Estado:** migration `require-proof-for-bootstrap-revocation` validada no PostgreSQL 17 **em bancos temporários** (ver
+> "Testes") e **não aplicada em nenhum banco persistente**. Não existe serviço, rota nem listagem.
+
+Consumo do TOTP, prova, revogação e evento ficam presos à **mesma transação**, comparada pelo identificador dela
+(`pg_current_xact_id()`, 64 bits), nunca pelo relógio. Dentro de um savepoint vale o identificador da transação
+principal.
+
+| Garantia | Como o banco impõe |
+| --- | --- |
+| Prova só serve à transação que a criou | `transaction_id` na prova, sempre sobrescrito pelo gatilho; único por transação, operação e alvo |
+| Passo consumido nesta transação | `last_used_transaction_id` no fator, gravado só quando `last_used_step` muda; a prova exige o valor atual |
+| Passo da ativação e fator antigo não servem | o carimbo fica `NULL` até o próximo uso do fator |
+| Nenhuma prova sem revogação | gatilho de restrição adiado: o COMMIT falha (23514) |
+| Vínculo confiável | `revocation_proof_id` é gravado só pelo gatilho; ninguém o informa, nem o dono |
+| Um evento por revogação | o gatilho da revogação grava `mfa_bootstrap_revoked`; índice único pela autorização |
+
+- **API (`torres_runtime`):** revoga só com a prova `mfa_bootstrap_revoke` do mesmo autor, para aquela autorização,
+  nesta transação. Vale igual para origem `administrator` e `emergency`. As recusas:
+  - 23514, do gatilho: revogar sem prova, com prova de outra transação, de outro alvo ou de outro autor;
+  - 42501, de privilégio: emitir, informar `revocation_proof_id` ou alterar qualquer coluna além de `consumed_at`,
+    `revoked_at` e `revoked_by_account_id`.
+- **Dono do banco:** continua revogando sem prova, pelas regras de "M6". É o procedimento administrativo, fora da API.
+- **Evento:** `account_id` é a conta alvo; `bootstrap_authorization_id`, a autorização; `operation_proof_id` e
+  `session_id`, a prova e a sessão do autor (os dois `NULL` no procedimento administrativo).
+  - Gravar o evento diretamente é recusado (23514) para qualquer papel, inclusive o dono, e mesmo com os dados de uma
+    revogação real. Vale também para uma CTE que revogue e grave o evento na mesma instrução.
+  - Nenhum outro evento pode usar os dois identificadores (CHECK, 23514).
+  - Eventos anteriores à migration ficam sem os identificadores.
+- **Exclusão de contas:** a da conta alvo continua possível depois da revogação, e o evento permanece.
+- **Código errado:** grava só a falha e `mfa_failed`, como hoje.
+- **Para o serviço:** a falta da operação só aparece no COMMIT, que precisa ter o erro tratado. Se a revogação não
+  encontrar a autorização aberta (0 linhas), a transação deve ser desfeita.
+- **Aplicação:** com a API parada, e recusada se já houver provas. `REVOKE_BOOTSTRAP_SQL` (`mfa-bootstrap.ts`) não
+  grava mais o evento e falha num banco sem esta migration, em vez de revogar sem auditoria.
+- **Down:** recusado com qualquer prova, revogação vinculada ou evento identificado. Na prática, depois da primeira
+  revogação não há volta automática. O código precisa voltar junto.
+
+Limites:
+
+- o banco não confere o código TOTP nem a elevação N4; isso é da aplicação;
+- a elevação N4 ainda aceita um passo gravado por outra transação há até 30 s, se ninguém o usou;
+- o dono ou um superusuário pode desligar gatilhos;
+- criar a prova, revogar e excluir a conta alvo na mesma transação falha no COMMIT.
+
+**Pendente:** serviço e rota; listagem mínima das autorizações abertas, só para `PLATFORM_ADMIN` (sem ela não há como
+obter o id).
 
 ### Testes
 
-- **Sem banco:** `mfa-operation-proofs-migration.test.ts` confere só o **texto** da migration.
-- **PostgreSQL:** 46 casos em `tests/server/support/mfa-operation-proofs-cases.ts`, registrados por
-  `session-elevation.integration.test.ts` (a lista de arquivos do wrapper é fixa).
+- **Sem banco:** `mfa-operation-proofs-migration.test.ts` e `bootstrap-revocation-proof-migration.test.ts` conferem só o
+  **texto** das migrations.
+- **PostgreSQL:** registrados por `session-elevation.integration.test.ts` (a lista de arquivos do wrapper é fixa):
+  - 50 casos da prova N5, em `tests/server/support/mfa-operation-proofs-cases.ts`;
+  - 47 casos da revogação com prova, em `tests/server/support/bootstrap-revocation-proof-cases.ts`.
 
-**Execução de 2026-12-15** (wrapper aprovado, PostgreSQL local, bancos temporários): **506 testes aprovados, 0
-falhas, 0 ignorados, em 23 suítes**, incluindo os 46 casos.
+**Execução de 2026-12-15, 14:28** (wrapper aprovado, PostgreSQL 17 local, bancos temporários):
+
+| Verificação | Resultado |
+| --- | --- |
+| Testes | **557 aprovados**, 0 falhas, 0 ignorados, em 23 suítes |
+| Código de saída do Vitest | 0 |
+| Código de saída do runner e do wrapper | **5**: a conferência de `torres_dev` acusou divergência (ver "Bancos") |
+
+Casos da prova N5:
 
 | Casos | O que foi validado |
 | --- | --- |
 | E | estrutura, CHECK da operação, concessões exatas e herança por `torres_app` |
-| P | prova válida, cada recusa, e rollback que devolve o passo |
+| P | operação válida (passo, prova e revogação), cada recusa da prova, e rollback que devolve o passo |
 | X | exclusividade do passo nas seis direções entre login, elevação e prova (abaixo) |
 | O | ordem real dos gatilhos, fluxos normais, e prova concorrendo com revogação da sessão e desativação do fator |
 | R | travas, leitura e gravação como `torres_runtime`; recusas por privilégio (42501) |
-| I | UPDATE, DELETE e TRUNCATE recusados por privilégio e, para o dono, por gatilho; cascata da conta; exclusão só da sessão falha no COMMIT |
-| D | Up; Down recusado com prova e executado sem prova; reaplicação |
+| I | UPDATE, DELETE e TRUNCATE recusados por privilégio e, para o dono, por gatilho ou FK; cascata da conta; exclusão só da sessão falha no COMMIT |
+| D | Up e Down de `create-mfa-operation-proofs`, no esquema anterior à revogação: Down recusado com prova e executado sem prova; reaplicação |
 
-- **Exclusividade (X, 18 casos):** cada direção foi testada em sequência, simultânea e com a primeira transação
-  desfeita.
-  - **Espera real:** o teste só avança quando o servidor confirma (`pg_blocking_pids`, `pg_locks`) que a segunda
-    conexão espera a primeira na linha do fator.
-  - **Visibilidade do COMMIT:** a segunda é recusada pelo gatilho de exclusividade, que só dispara se ela enxergar o
-    uso confirmado pela primeira. Fica um único uso do passo.
+Casos da revogação com prova:
+
+| Casos | O que foi validado |
+| --- | --- |
+| A (9) | prova presa à transação: outra transação aberta ou confirmada, valor forjado, unicidade, rollback, savepoints, alvo ou autor trocado |
+| B (7) | carimbo do passo, ativação, fator com `NULL`, passo de outra transação, rollback, recifragem, valor forjado |
+| C (7) | prova órfã recusada no COMMIT, `SET CONSTRAINTS`, savepoint, exclusão do alvo e do autor |
+| D (8) | evento automático e único pela API e pelo dono; gravação direta, CTE e outro tipo de evento recusados; índice e RLS isolados |
+| E (5) | concessões exatas, recusas por privilégio, API sem prova, vínculo forjado pelo dono, ausência de `SECURITY DEFINER` |
+| K (6) | concorrência: mesma autorização, mesmo código, e API contra o dono nos dois sentidos |
+| F (5) | Up/Down/Up, recusas do Up e do Down por motivo isolado, dados antigos, SQL de produção em banco sem a migration |
+
+- **Exclusividade (X, 22 casos):** as seis direções foram testadas em sequência, simultâneas e com a primeira
+  transação desfeita (18 casos). Os outros 4 exercitam só o gatilho de exclusividade com a prova.
+  - **Espera real:** nos casos simultâneos, o teste só avança quando o servidor confirma (`pg_blocking_pids`,
+    `pg_locks`) que a segunda conexão espera a primeira na linha do fator.
+  - **Com a prova N5:** cada transação grava o próprio passo, como na API, e a segunda é recusada já nessa gravação
+    (23514).
+  - **Entre login e elevação:** o passo é gravado antes por uma terceira conexão, e a segunda é recusada pelo gatilho
+    de exclusividade (23505), que só dispara se ela enxergar o uso confirmado pela primeira.
+  - Nos dois casos fica um único uso do passo.
 - **Deadlock:** nenhum `40P01` observado nos cenários executados. Isso **não** prova ausência de deadlock em geral.
-  Os 18 casos X nem poderiam produzir um: a primeira transação já tem todas as travas e só confirma ou desfaz. O que
+  As corridas X nem poderiam produzir um: a primeira transação já tem todas as travas e só confirma ou desfaz. O que
   sustenta a análise é a ordem de travas medida em O1 a O3.
 - **Rollback:** o Down foi validado em banco **temporário**, nunca em ambiente persistente.
 - **Bancos:**
   - nenhum temporário criado pela execução permaneceu;
   - o antigo `torres_pwtest_f5de3ae30a1d` já existia antes e não foi removido;
-  - `torres_dev` ficou igual antes e depois desta execução: OID 16384, 1082 inserções, 366 atualizações e 78
-    exclusões. Entre validações anteriores, o contador de atualizações subiu 7 a cada intervalo; a origem **não foi
-    identificada**.
+  - `torres_dev`: o contador de atualizações subiu de **366 para 373** durante a execução. OID (16384), inserções
+    (1082) e exclusões (78) não mudaram.
+- **Origem das 7 atualizações: inconclusiva.** Uma consulta posterior, só de leitura, às estatísticas mostrou que:
+  - as atualizações acumuladas estão quase todas em tabelas internas do PostgreSQL, sobretudo `pg_statistic` (262);
+  - entre as tabelas da aplicação, só `iam.sessions` tem atualizações: 7 no total acumulado, sem data;
+  - a hipótese **provável** é o autovacuum: criar e remover bancos temporários altera catálogos compartilhados, que
+    ele reanalisa a partir de qualquer banco. Os aumentos registrados foram sempre de 7 ou 25, o número de colunas de
+    `pg_shdepend` (7) e o dela somado ao de `pg_database` (18);
+  - isso **não foi comprovado**: o servidor não registra conexões, e só o último autoanalyze de cada tabela fica
+    gravado, sem dizer em qual banco rodou.
 
 **Limites da validação:**
 
-- a comparação do catálogo no Down não inclui `GRANT OPTION`, donos, comentários nem privilégios do esquema; a
-  conferência das concessões da tabela (E2) também não olha `GRANT OPTION`;
+- a comparação do catálogo no Down inclui `GRANT OPTION` e comentários de tabelas e colunas, mas não os donos nem os
+  privilégios do esquema; a conferência das concessões da tabela (E2) não olha `GRANT OPTION`;
 - a herança de `torres_app` foi conferida pelo catálogo, não por uma conexão com esse papel;
-- sem teste: a regra dos 30 s isolada (o passo também precisa ser posterior ao início da transação) e o
-  comportamento fora de READ COMMITTED.
+- sem teste:
+  - a regra dos 30 s isolada (o passo também precisa ser desta transação) e o comportamento fora de READ COMMITTED;
+  - a API tentando revogar uma autorização consumida ou expirada;
+  - a revogação concorrendo com o consumo da autorização no cadastro, neste esquema;
+  - a exclusão da conta alvo simultânea à revogação. As duas travam autorização e conta em ordens opostas, então um
+    deadlock é possível; o PostgreSQL desfaria uma delas.
 
 ## Próximas etapas
 

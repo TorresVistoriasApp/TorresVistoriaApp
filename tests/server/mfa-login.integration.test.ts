@@ -272,6 +272,14 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
   const eventsOf = async (accountId: string) =>
     (await harness.owner.query<{ event: string; session_id: string | null }>("SELECT event, session_id FROM iam.auth_events WHERE account_id = $1 ORDER BY id", [accountId]))
       .rows;
+  /** Trilha da revogação de bootstrap do alvo, com a operação que cada evento identifica. */
+  const revocationEventsOf = async (accountId: string) =>
+    (
+      await harness.owner.query<{ bootstrap_authorization_id: string | null; operation_proof_id: string | null; session_id: string | null }>(
+        "SELECT bootstrap_authorization_id, operation_proof_id, session_id FROM iam.auth_events WHERE account_id = $1 AND event = 'mfa_bootstrap_revoked'",
+        [accountId],
+      )
+    ).rows;
   const mfaSessionsOf = async (accountId: string) =>
     (
       await harness.owner.query<{ id: string }>(
@@ -675,8 +683,10 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
     /**
      * Os eventos do CHECK e o resultado esperado para o papel de execução ("ok" = a API grava). A P1.5.2.5.2
      * (allow-session-management-events) acrescentou mfa_elevated e liberou session_revoked e logout_all.
+     * mfa_bootstrap_revoked (P1.5.2.5.5) é gravado só pelo gatilho da revogação: gravá-lo direto é recusado pelo
+     * gatilho de iam.auth_events (23514), que roda ANTES da política e vale também para o dono.
      */
-    const MATRIX: Array<[event: string, runtime: "ok" | "42501"]> = [
+    const MATRIX: Array<[event: string, runtime: "ok" | "42501" | "23514"]> = [
       ["login_succeeded", "ok"],
       ["login_failed", "ok"],
       ["logout", "ok"],
@@ -702,7 +712,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       ["mfa_recovery_regenerated", "42501"],
       ["mfa_bootstrap_issued", "42501"],
       ["mfa_bootstrap_consumed", "42501"],
-      ["mfa_bootstrap_revoked", "42501"],
+      ["mfa_bootstrap_revoked", "23514"],
     ];
 
     /** Linha válida pelos CHECKs: `tenant_switched` exige sessão, sessão anterior e empresa; os demais, sem empresa. */
@@ -735,10 +745,10 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       expect(allowed).toHaveLength(14);
     });
 
-    it.each(MATRIX)("evento %s: torres_runtime → %s; o dono grava sempre (RLS sem FORCE)", async (event, expected) => {
+    it.each(MATRIX)("evento %s: torres_runtime → %s; o dono grava (RLS sem FORCE), menos o que só o banco grava", async (event, expected) => {
       const acc = await account();
       expect(await insertEvent(harness.runtime, event, acc.accountId)).toBe(expected);
-      expect(await insertEvent(harness.owner, event, acc.accountId)).toBe("ok");
+      expect(await insertEvent(harness.owner, event, acc.accountId)).toBe(event === "mfa_bootstrap_revoked" ? "23514" : "ok");
     });
 
     it("CHECKs valem para todos: evento fora da lista, tenant_switched sem os campos, empresa em evento comum, IP malformado → 23514 (dono)", async () => {
@@ -758,7 +768,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       }
     });
 
-    it("RLS ligada sem FORCE; exatamente as duas políticas, permissivas, só para torres_runtime", async () => {
+    it("RLS ligada sem FORCE; exatamente as três políticas, permissivas, só para torres_runtime", async () => {
       const table = await harness.owner.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
         "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'iam.auth_events'::regclass",
       );
@@ -767,6 +777,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
         "SELECT policyname, cmd, roles::text[] AS roles, permissive FROM pg_policies WHERE schemaname = 'iam' AND tablename = 'auth_events' ORDER BY policyname",
       );
       expect(policies.rows).toEqual([
+        { policyname: "auth_events_runtime_bootstrap_revoked", cmd: "INSERT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
         { policyname: "auth_events_runtime_insert", cmd: "INSERT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
         { policyname: "auth_events_runtime_returning", cmd: "SELECT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
       ]);
@@ -775,7 +786,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
     it("torres_runtime: INSERT na tabela e SELECT só de id; sem UPDATE, DELETE, TRUNCATE nem leitura de outra coluna", async () => {
       expect(await priv("has_table_privilege('torres_runtime', 'iam.auth_events', 'INSERT')")).toBe(true);
       expect(await priv("has_column_privilege('torres_runtime', 'iam.auth_events', 'id', 'SELECT')")).toBe(true);
-      for (const column of ["event", "account_id", "ip_hash", "session_id", "tenant_id", "created_at"]) {
+      for (const column of ["event", "account_id", "ip_hash", "session_id", "tenant_id", "created_at", "bootstrap_authorization_id", "operation_proof_id"]) {
         expect(await priv(`has_column_privilege('torres_runtime', 'iam.auth_events', '${column}', 'SELECT')`), column).toBe(false);
       }
       for (const mode of ["UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) {
@@ -814,7 +825,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       const policyRoles = await harness.owner.query<{ roles: string[] }>(
         "SELECT roles::text[] AS roles FROM pg_policies WHERE schemaname = 'iam' AND tablename = 'auth_events'",
       );
-      expect(policyRoles.rows.flatMap((r) => r.roles)).toEqual([RUNTIME_GROUP, RUNTIME_GROUP]);
+      expect(policyRoles.rows.flatMap((r) => r.roles)).toEqual([RUNTIME_GROUP, RUNTIME_GROUP, RUNTIME_GROUP]);
     });
   });
 
@@ -916,19 +927,27 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId, issuedByAccountId: withTotp.accountId }))).toBe("ok");
     });
 
-    it("emissor NULO só pelo procedimento emergencial de banco (dono); o papel de execução não emite, não revoga e não grava autor (42501)", async () => {
+    it("emissor NULO só pelo procedimento emergencial de banco (dono); o papel de execução não emite (42501) e, sem a prova N5, não revoga nem grava autor (gatilhos)", async () => {
       const target = await account("SUPER_ADMIN");
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId }))).toBe("PG_42501");
       expect(await directInsert(target.accountId, null, harness.runtime)).toBe("42501");
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId }))).toBe("ok");
       expect((await latestOf(target.accountId)).issued_by_account_id).toBeNull();
-      expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: null }))).toBe("PG_42501");
+      // O privilégio de coluna existe (P1.5.2.5.5); quem recusa é o banco, por falta da prova: 23514 → revoker_not_authorized.
+      const admin = await mfaAdmin();
+      for (const author of [null, admin.accountId]) {
+        expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: author }))).toBe(
+          "revoker_not_authorized",
+        );
+      }
       expect(
         await sqlState(harness.runtime, "UPDATE iam.mfa_bootstrap_authorizations SET revoked_by_account_id = $2 WHERE account_id = $1", [
           target.accountId,
-          randomUUID(),
+          admin.accountId,
         ]),
-      ).toBe("42501");
+      ).toBe("23514");
+      expect(await latestOf(target.accountId)).toMatchObject({ revoked_at: null, revoked_by_account_id: null });
+      expect(await revocationEventsOf(target.accountId)).toEqual([]);
     });
 
     it("revogação registra o autor (administrador com TOTP); autor sem TOTP, SUPER_ADMIN de empresa, a conta alvo ou ausente → recusado; sem autor só no emergencial", async () => {
@@ -960,7 +979,8 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
 
       expect(await revokeMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId, revokedByAccountId: revoker.accountId })).toBe(1);
       expect(await latestOf(target.accountId)).toMatchObject({ revoked_by_account_id: revoker.accountId });
-      expect((await eventsOf(target.accountId)).filter((e) => e.event === "mfa_bootstrap_revoked")).toHaveLength(1);
+      // Um evento, gravado pelo banco: identifica a autorização; sem prova nem sessão (procedimento administrativo).
+      expect(await revocationEventsOf(target.accountId)).toEqual([{ bootstrap_authorization_id: id, operation_proof_id: null, session_id: null }]);
 
       // Emergencial: emitida sem emissor → pode ser revogada sem autor.
       const emergency = await account("SUPER_ADMIN");
@@ -969,6 +989,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       const revokedEmergency = await latestOf(emergency.accountId);
       expect(revokedEmergency.revoked_by_account_id).toBeNull();
       expect(revokedEmergency.revoked_at).not.toBeNull();
+      expect(await revocationEventsOf(emergency.accountId)).toEqual([{ bootstrap_authorization_id: revokedEmergency.id, operation_proof_id: null, session_id: null }]);
     });
 
     it("autor da revogação é imutável: não existe sem revogação, não muda, não é apagado à mão e não nasce preenchido", async () => {
@@ -1079,15 +1100,15 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       expect(await insert(b.accountId, null, "emergency")).toBe("ok");
     });
 
-    it("origem emergencial continua revogável sem autor; o papel de execução não lê nem altera a origem e não emite nem revoga (42501)", async () => {
+    it("origem emergencial continua revogável sem autor; o papel de execução não lê nem altera a origem, não emite (42501) e não revoga sem prova (23514)", async () => {
       const target = await account("SUPER_ADMIN");
       await issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId });
       const id = (await latestOf(target.accountId)).id;
       expect(await sqlState(harness.runtime, "SELECT origin FROM iam.mfa_bootstrap_authorizations WHERE id = $1", [id])).toBe("42501");
       expect(await sqlState(harness.runtime, "UPDATE iam.mfa_bootstrap_authorizations SET origin = 'administrator' WHERE id = $1", [id])).toBe("42501");
-      expect(await sqlState(harness.runtime, "UPDATE iam.mfa_bootstrap_authorizations SET revoked_at = now() WHERE id = $1", [id])).toBe("42501");
+      expect(await sqlState(harness.runtime, "UPDATE iam.mfa_bootstrap_authorizations SET revoked_at = now() WHERE id = $1", [id])).toBe("23514");
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: (await account("SUPER_ADMIN")).accountId }))).toBe("PG_42501");
-      expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: null }))).toBe("PG_42501");
+      expect(await reasonOf(revokeMfaBootstrapAuthorization({ db: harness.runtimeDb, accountId: target.accountId, revokedByAccountId: null }))).toBe("revoker_not_authorized");
       expect(await revokeMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: target.accountId, revokedByAccountId: null })).toBe(1);
       expect(await latestOf(target.accountId)).toMatchObject({ origin: "emergency", revoked_by_account_id: null });
       const priv = await harness.owner.query<{ select: boolean; update: boolean; insert: boolean }>(
@@ -1105,6 +1126,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: acc.accountId }))).toBe("already_open");
       expect(await revokeMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: acc.accountId, revokedByAccountId: admin.accountId })).toBe(1);
       expect(await revokeMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: acc.accountId, revokedByAccountId: admin.accountId })).toBe(0);
+      expect(await revocationEventsOf(acc.accountId)).toHaveLength(1); // a segunda chamada não revogou nem auditou
       expect(await reasonOf(issueMfaBootstrapAuthorization({ db: harness.ownerDb, accountId: acc.accountId }))).toBe("ok");
 
       const raced = await account("SUPER_ADMIN");
