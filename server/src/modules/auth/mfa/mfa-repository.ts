@@ -80,7 +80,9 @@ export type MfaAuditEvent =
   | "mfa_disabled"
   | "mfa_recovery_used"
   /** P1.5.2.4: bloqueio progressivo acionado no login com MFA (alerta). */
-  | "mfa_lockout";
+  | "mfa_lockout"
+  /** P1.5.2.5.3: elevação MFA recente concedida à sessão (login com MFA ou elevação posterior). */
+  | "mfa_elevated";
 
 export interface MfaAttemptCount {
   scope: "mfa_account" | "mfa_ip";

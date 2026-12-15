@@ -210,7 +210,7 @@ describe("rotas de produto sem política explícita (P1.3.4E.1.1)", () => {
   it("política pública normalizada e congelada", () => {
     const policy = validate("/api/v1/vistoria/login", { public: PUBLIC });
     expect(Object.isFrozen(policy)).toBe(true);
-    expect(policy).toEqual({ product: "vistoria", session: false, allow: null, roles: null, csrfExempt: false, access: "public" });
+    expect(policy).toEqual({ product: "vistoria", session: false, allow: null, roles: null, csrfExempt: false, access: "public", recentMfa: false });
   });
 
   it("pela aplicação: rota de produto sem config.auth impede a inicialização", async () => {
@@ -295,7 +295,7 @@ describe("papéis empresariais na configuração (P1.3.5.1)", () => {
     ["os dois papéis, outra ordem", ["INSPECTOR", "SUPER_ADMIN"]],
   ])("TENANT_MEMBER com %s → aceita; papéis copiados e congelados na ordem declarada", (_label, roles) => {
     const policy = validate(member(roles));
-    expect(policy).toEqual({ product: "vistoria", session: true, allow: ["TENANT_MEMBER"], roles, csrfExempt: false, access: "principal" });
+    expect(policy).toEqual({ product: "vistoria", session: true, allow: ["TENANT_MEMBER"], roles, csrfExempt: false, access: "principal", recentMfa: false });
     expect(Object.isFrozen(policy.roles)).toBe(true);
   });
 

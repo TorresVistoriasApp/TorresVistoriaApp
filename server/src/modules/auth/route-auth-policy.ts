@@ -36,6 +36,9 @@ import { PRINCIPAL_TYPES, isPrincipalAllowedForProduct, productFromPath, type Au
  * - `public: { reason }` (P1.3.4E.1.1): rota de produto acessível sem sessão,
  *   com justificativa. `public: true` não é aceito.
  * - `csrfExempt: { reason }`: somente NODE_ENV=test, sem produto nem sessão.
+ * - `recentMfa: true` (P1.5.2.5.3, nível N4): além da política declarada (que precisa exigir sessão:
+ *   `requirePrincipal` ou `requireSession`), exige elevação MFA recente desta sessão (session/recent-mfa.ts).
+ *   Só `true` é aceito; ausente = `false`.
  *
  * Rota sob `/api/v1/vistoria` ou `/api/v1/consulta` declara EXATAMENTE UMA
  * política: `requirePrincipal`, `requireSession` ou `public`. Sem
@@ -72,6 +75,8 @@ export interface RouteAuthConfig {
   public?: { reason: string };
   /** Somente NODE_ENV=test. */
   csrfExempt?: { reason: string };
+  /** N4 (P1.5.2.5.3): elevação MFA recente; só com requirePrincipal ou requireSession. */
+  recentMfa?: true;
 }
 
 /**
@@ -97,6 +102,8 @@ export interface RouteAuthPolicy {
   readonly roles: readonly TenantRole[] | null;
   readonly csrfExempt: boolean;
   readonly access: RouteAccess;
+  /** N4: exige elevação MFA recente da sessão (P1.5.2.5.3). */
+  readonly recentMfa: boolean;
 }
 
 export interface RouteValidationOptions {
@@ -113,6 +120,7 @@ export interface ValidatedRoute {
   /** Mesmas listas congeladas da política (`null` quando não se aplicam). */
   readonly allow: readonly AuthoritativePrincipalType[] | null;
   readonly roles: readonly TenantRole[] | null;
+  readonly recentMfa: boolean;
 }
 
 declare module "fastify" {
@@ -129,7 +137,7 @@ declare module "fastify" {
 
 const AUTH_PATH_SEGMENT = /(^|\/)auth(\/|$)/i;
 const MIN_REASON_LENGTH = 10;
-const AUTH_KEYS = new Set(["product", "requireSession", "requirePrincipal", "public", "csrfExempt"]);
+const AUTH_KEYS = new Set(["product", "requireSession", "requirePrincipal", "public", "csrfExempt", "recentMfa"]);
 
 /** Produtos cujos principais têm fonte autoritativa no banco independente (P1.3.4D). */
 const PRODUCTS_WITH_AUTHORITATIVE_PRINCIPALS: ReadonlySet<AuthProduct> = new Set<AuthProduct>(["vistoria"]);
@@ -312,6 +320,15 @@ export function validateRouteAuthConfig(
     if (AUTH_PATH_SEGMENT.test(route.url)) fail("rotas de autenticação não podem ser isentas de CSRF.");
   }
 
+  // N4 (P1.5.2.5.3): só sobre uma política que já exige sessão.
+  const recentMfa = config.recentMfa;
+  if (recentMfa !== undefined) {
+    if (recentMfa !== true) fail("recentMfa só aceita true.");
+    if (requireSession === undefined && config.requirePrincipal === undefined) {
+      fail("recentMfa exige requirePrincipal ou requireSession (a elevação é da sessão).");
+    }
+  }
+
   if (methodsOf(route).some(isMutatingMethod) && !product && csrfExempt === undefined) {
     fail("rota mutável precisa ficar sob /api/v1/<produto> (CSRF).");
   }
@@ -323,6 +340,7 @@ export function validateRouteAuthConfig(
     roles: roles ? Object.freeze([...roles]) : null,
     csrfExempt: csrfExempt !== undefined,
     access: !product ? "unscoped" : allow !== null ? "principal" : requireSession !== undefined ? "session" : "public",
+    recentMfa: recentMfa === true,
   });
   validatedPolicies.add(policy);
   return policy;
@@ -356,6 +374,7 @@ export function registerRouteAuthValidation(app: FastifyInstance, options: { env
           access: policy.access,
           allow: policy.allow,
           roles: policy.roles,
+          recentMfa: policy.recentMfa,
         }),
       );
     }

@@ -1,5 +1,6 @@
 import type { Database } from "../../../infra/database/postgres.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
+import { confirmRecentMfa, type RecentMfaGrant } from "../../auth/session/recent-mfa.ts";
 import type { TenantScope } from "../../auth/tenant-scope.ts";
 import { withTenantTransaction } from "../../auth/tenant-transaction.ts";
 import {
@@ -54,7 +55,11 @@ export interface InspectionService {
   archive(scope: TenantScope, id: string, rowVersion: number): Promise<InspectionView>;
   unarchive(scope: TenantScope, id: string, rowVersion: number): Promise<InspectionView>;
   /** Exclusão lógica (somente SUPER_ADMIN). */
-  remove(scope: TenantScope, id: string, rowVersion: number): Promise<void>;
+  /**
+   * Exclusão lógica: N4 (P1.5.2.5.3). `recentMfa` é o direito verificado pelo plugin (`requireRecentMfa`);
+   * ele é RECONFERIDO na transação, antes de travar a vistoria (FOR SHARE na sessão e depois na elevação).
+   */
+  remove(scope: TenantScope, id: string, rowVersion: number, recentMfa: RecentMfaGrant): Promise<void>;
 }
 
 /** Tipo informado que não é um tipo ATIVO da empresa da sessão (inexistente, de outra empresa ou inativo). */
@@ -222,10 +227,15 @@ export function createInspectionService(options: { db: Pick<Database, "transacti
       });
     },
 
-    async remove(scope, id, rowVersion) {
+    async remove(scope, id, rowVersion, recentMfa) {
       // A rota já exige SUPER_ADMIN; esta verificação é a segunda barreira.
       if (scope.role !== "SUPER_ADMIN") throw forbidden();
+      // O direito N4 precisa ser da MESMA conta do escopo (sessão desta requisição).
+      if (recentMfa?.accountId !== scope.accountId) throw forbidden();
       await withTenantTransaction(options.db, scope, async (tx) => {
+        // N4 dentro da transação (anti-TOCTOU): sessão e elevação travadas FOR SHARE (nesta ordem) até o COMMIT; revogação
+        // concorrente espera ou já venceu (403 e rollback). Antes de qualquer trava/escrita da vistoria.
+        await confirmRecentMfa(tx, recentMfa);
         const locked = assertLockedAndCurrent(await lockInspection(tx, id), rowVersion);
         const deletable =
           locked.view.status === "DRAFT" || (locked.view.status === "ARCHIVED" && locked.statusBeforeArchive === "DRAFT");

@@ -19,12 +19,17 @@ import { registerAuth } from "./modules/auth/auth-plugin.ts";
 import { createAttemptKeys, ephemeralAttemptKey } from "./modules/auth/login/attempt-keys.ts";
 import { authRoutes } from "./modules/auth/login/auth.routes.ts";
 import { createLoginService, type LoginService } from "./modules/auth/login/login-service.ts";
+import { createPasswordReauthenticator } from "./modules/auth/login/password-reauth.ts";
+import { createMfaElevationService, type MfaElevationService } from "./modules/auth/mfa/mfa-elevation-service.ts";
 import { createMfaLoginService, type MfaLoginService } from "./modules/auth/mfa/mfa-login-service.ts";
 import { createPasswordHasher } from "./modules/auth/password/password-hasher.ts";
 import { corsOptionsFor, hasCorsOrigins } from "./modules/auth/http/cors-policy.ts";
 import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/principal/load-principal.ts";
 import { registerRouteAuthValidation } from "./modules/auth/route-auth-policy.ts";
 import { activeTenantRoutes } from "./modules/auth/session/active-tenant.routes.ts";
+import { createRecentMfaService, type RecentMfaService } from "./modules/auth/session/recent-mfa.ts";
+import { createSessionManagementService, type SessionManagementService } from "./modules/auth/session/session-management-service.ts";
+import { sessionManagementRoutes } from "./modules/auth/session/session-management.routes.ts";
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
 import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
@@ -45,6 +50,12 @@ export interface BuildAppOptions {
   login?: LoginService | null;
   /** Segundo fator do login injetado (testes, P1.5.2.4). Ausente: criado sobre `app.db` (ou nenhum, sem banco). */
   mfaLogin?: MfaLoginService | null;
+  /** N4 (P1.5.2.5.3) injetado (testes). Ausente: criado sobre `app.db` (ou nenhum, sem banco). */
+  recentMfa?: RecentMfaService | null;
+  /** Gerenciamento de sessões injetado (testes, P1.5.2.5.3). Ausente: criado sobre `app.db`. */
+  sessionManagement?: SessionManagementService | null;
+  /** Elevação MFA injetada (testes, P1.5.2.5.3). Ausente: criada sobre `app.db`. */
+  mfaElevation?: MfaElevationService | null;
 }
 
 /**
@@ -61,6 +72,9 @@ export async function buildApp({
   principals,
   login,
   mfaLogin,
+  recentMfa,
+  sessionManagement,
+  mfaElevation,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -141,15 +155,20 @@ export async function buildApp({
   // Regra de MFA de PLATFORM_ADMIN conforme o ambiente (P1.4.1, D2).
   const principalLoader =
     principals !== undefined ? principals : app.db ? createPrincipalLoader({ db: app.db, environment: config.env }) : null;
+  // N4 (P1.5.2.5.3): elevação MFA recente, conferida pelo plugin e reconferida na transação da operação.
+  const recentMfaService = recentMfa !== undefined ? recentMfa : app.db ? createRecentMfaService({ db: app.db }) : null;
   registerAuth(app, {
     config: config.session,
     environment: config.env,
     sessions: sessionService,
     principals: principalLoader,
+    recentMfa: recentMfaService,
   });
 
-  // Login, logout e sessão atual do Vistoria (P1.4.1); segundo fator do login (P1.5.2.4).
-  const defaults = app.db && (login === undefined || mfaLogin === undefined) ? createDefaultAuthServices(app, config) : null;
+  // Login, logout e sessão atual do Vistoria (P1.4.1); segundo fator do login (P1.5.2.4); gerenciamento de
+  // sessões e elevação MFA (P1.5.2.5.3).
+  const needsDefaults = [login, mfaLogin, sessionManagement, mfaElevation].some((service) => service === undefined);
+  const defaults = app.db && needsDefaults ? createDefaultAuthServices(app, config) : null;
   const loginService = login !== undefined ? login : (defaults?.login ?? null);
   const mfaLoginService = mfaLogin !== undefined ? mfaLogin : (defaults?.mfa ?? null);
   void app.register(authRoutes, {
@@ -162,6 +181,12 @@ export async function buildApp({
 
   // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
   void app.register(activeTenantRoutes, { sessions: sessionService, sessionConfig: config.session });
+
+  // Sessões da própria conta e elevação MFA (P1.5.2.5.3): sob /api/v1/vistoria/session.
+  void app.register(sessionManagementRoutes, {
+    management: sessionManagement !== undefined ? sessionManagement : (defaults?.sessionManagement ?? null),
+    elevation: mfaElevation !== undefined ? mfaElevation : (defaults?.mfaElevation ?? null),
+  });
 
   // Catálogo de tipos de vistoria (P1.4.4.2): primeira rota de negócio, sempre no escopo da empresa da sessão.
   void app.register(inspectionTypeRoutes, { service: app.db ? createInspectionTypeService({ db: app.db }) : null });
@@ -185,7 +210,10 @@ export async function buildApp({
  * limites. Sem `AUTH_RATE_LIMIT_HMAC_KEY` (só fora de production: a
  * configuração recusa a ausência em production), chave aleatória do processo.
  */
-function createDefaultAuthServices(app: FastifyInstance, config: ApiConfig): { login: LoginService; mfa: MfaLoginService } {
+function createDefaultAuthServices(
+  app: FastifyInstance,
+  config: ApiConfig,
+): { login: LoginService; mfa: MfaLoginService; sessionManagement: SessionManagementService; mfaElevation: MfaElevationService } {
   if (!app.db) throw new Error("createDefaultAuthServices exige banco.");
   const key = config.login.rateLimitHmacKey;
   if (!key && config.env === "production") throw new Error("AUTH_RATE_LIMIT_HMAC_KEY é obrigatória em production.");
@@ -195,9 +223,11 @@ function createDefaultAuthServices(app: FastifyInstance, config: ApiConfig): { l
   const keys = createAttemptKeys(key ?? ephemeralAttemptKey());
   // Sem chaves do MFA: conta com MFA ativo não entra (503), nunca entra sem o segundo fator.
   const mfa = createMfaLoginService({ db: app.db, keys: config.mfa, attemptKeys: keys, sessionConfig: config.session, logger });
+  // Um hasher por processo (o semáforo do Argon2id vale para login e reautenticação juntos).
+  const hasher = createPasswordHasher({ config: config.passwordHashing, logger });
   const login = createLoginService({
     db: app.db,
-    hasher: createPasswordHasher({ config: config.passwordHashing, logger }),
+    hasher,
     keys,
     sessionConfig: config.session,
     limits: config.login,
@@ -205,5 +235,9 @@ function createDefaultAuthServices(app: FastifyInstance, config: ApiConfig): { l
     logger,
     mfa,
   });
-  return { login, mfa };
+  // P1.5.2.5.3: reautenticação com os MESMOS limites do login; elevação com os mesmos limites do MFA.
+  const passwords = createPasswordReauthenticator({ db: app.db, hasher, keys, limits: config.login });
+  const sessionManagement = createSessionManagementService({ db: app.db, passwords, attemptKeys: keys });
+  const mfaElevation = createMfaElevationService({ db: app.db, keys: config.mfa, attemptKeys: keys, logger });
+  return { login, mfa, sessionManagement, mfaElevation };
 }

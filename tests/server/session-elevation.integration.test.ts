@@ -1,11 +1,33 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Secret } from "../../server/src/config/secret.ts";
+import { createAttemptKeys } from "../../server/src/modules/auth/login/attempt-keys.ts";
 import { DELETE_EXPIRED_CHALLENGES_SQL } from "../../server/src/modules/auth/mfa/mfa-challenge-repository.ts";
+import { ACTIVATE_FACTOR_SQL, LOCK_MFA_ACCOUNT_SQL } from "../../server/src/modules/auth/mfa/mfa-repository.ts";
+import { switchActiveTenant } from "../../server/src/modules/auth/session/active-tenant-repository.ts";
+import { authorizeRecentMfa, confirmRecentMfa, createRecentMfaService } from "../../server/src/modules/auth/session/recent-mfa.ts";
+import {
+  insertMfaElevation,
+  lockActiveSession,
+  lockElevationOfLockedSession,
+  lockRecentMfaElevation,
+  MFA_ELEVATION_TTL_MS,
+  readRecentMfaState,
+} from "../../server/src/modules/auth/session/session-elevation-repository.ts";
+import {
+  listAccountSessions,
+  lockManagingAccount,
+  revokeAccountSession,
+  revokeOtherAccountSessions,
+} from "../../server/src/modules/auth/session/session-management-repository.ts";
+import { createSessionManagementService, type SessionRevocationTarget } from "../../server/src/modules/auth/session/session-management-service.ts";
+import { rotateSession } from "../../server/src/modules/auth/session/session-repository.ts";
+import type { SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { newAccount, newSession, openSessionDbHarness, sqlState, waitForLockWaiters, type SessionDbHarness } from "./support/session-db.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
 
 /**
- * P1.5.2.5.2 — elevação MFA (iam.session_mfa_elevations), a prova vinculada a ela e a prova gravada na sessão
+ * P1.5.2.5.2/P1.5.2.5.3 — elevação MFA (iam.session_mfa_elevations), a prova vinculada a ela e a prova gravada na sessão
  * nascida do login com MFA (iam.sessions.mfa_*), no PostgreSQL REAL, só em
  * bancos TEMPORÁRIOS `torres_selvtest_<aleatório>` (nunca torres_dev), removidos ao final.
  *
@@ -864,5 +886,509 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     const [a, b] = await Promise.all([elevationState(sessionId, accountId, totp), elevationState(sessionId, accountId, recovery, 600, h.runtime2)]);
     expect([a, b]).toEqual(["ok", "ok"]);
     expect(await active(sessionId, accountId)).toBe(2);
+  });
+
+  // ===========================================================================================================
+  // P1.5.2.5.3 — repositórios da API sobre o esquema real (papel de execução): elevação de login e posterior,
+  // N4 com FOR SHARE (anti-TOCTOU), gerenciamento de sessões e client_label na rotação/troca de empresa.
+  // ===========================================================================================================
+
+  const rt = () => h.runtime as never;
+  const rt2 = () => h.runtime2 as never;
+  const PRODUCT_TYPES = ["PLATFORM_ADMIN", "TENANT_MEMBER", "PENDING_INSPECTOR"] as const;
+  const eventsOf = async (accountId: string, event: string) =>
+    (await h.owner.query<{ session_id: string | null }>("SELECT session_id FROM iam.auth_events WHERE account_id = $1 AND event = $2 ORDER BY id", [accountId, event])).rows;
+  const sessionRow = async (id: string) =>
+    (
+      await h.owner.query<{ revoked_reason: string | null; client_label: string | null; mfa_verified_at: Date | null; mfa_challenge_id: string | null; mfa_factor_id: string | null }>(
+        "SELECT revoked_reason, client_label, mfa_verified_at, mfa_challenge_id, mfa_factor_id FROM iam.sessions WHERE id = $1",
+        [id],
+      )
+    ).rows[0];
+  const elevationsOf = async (sessionId: string) =>
+    (await h.owner.query<{ revoked_at: Date | null }>("SELECT revoked_at FROM iam.session_mfa_elevations WHERE session_id = $1", [sessionId])).rows;
+
+  /** Direito N4 pelo caminho real (estado lido do banco; `strict` do ambiente). */
+  const grantFor = async (session: { sessionId: string; accountId: string }, environment: "production" | "test" = "production") => {
+    const { grant } = await authorizeRecentMfa({ service: createRecentMfaService({ db: rt() }), environment, session });
+    if (!grant) throw new Error("pré-condição: sessão sem direito N4");
+    return grant;
+  };
+
+  it("N1. elevação de login (repositório da API) na MESMA transação da sessão: prova igual à da sessão, 10 min; prova divergente → 23514 e ROLLBACK de tudo", async () => {
+    const { accountId, factorId } = await fixture();
+    // Sucesso: passo, sessão (consome o desafio) e elevação numa transação.
+    const login = await loginSession(accountId, factorId, "totp");
+    const ok = await insertMfaElevation(rt(), {
+      sessionId: login.sessionId,
+      accountId,
+      ttlMs: MFA_ELEVATION_TTL_MS,
+      proof: { source: "login", factorId, loginChallengeId: login.challengeId, totpStep: Number(login.totpStep), recoveryCodeId: null },
+    });
+    expect(ok.expiresAt.getTime() - ok.createdAt.getTime()).toBeGreaterThan(MFA_ELEVATION_TTL_MS - 2_000);
+    expect(ok.expiresAt.getTime() - ok.createdAt.getTime()).toBeLessThanOrEqual(MFA_ELEVATION_TTL_MS);
+    expect(await lockRecentMfaElevation(rt(), { sessionId: login.sessionId, accountId })).not.toBeNull();
+
+    // Falha: prova da elevação diferente da sessão → tudo desfeito (desafio não consumido, passo não avança, sem sessão).
+    const challengeId = await newLoginChallenge(accountId, false);
+    const stepBefore = (await h.owner.query<{ s: string }>("SELECT last_used_step::text AS s FROM iam.mfa_totp_factors WHERE id = $1", [factorId])).rows[0]!.s;
+    const state = await txState(h.runtime, async (c) => {
+      const step = await recordStep(accountId, c);
+      const sessionId = (await c.query<{ id: string }>(INSERT_LOGIN_SESSION_SQL, [accountId, randomBytes(32), true, challengeId, factorId, step, null])).rows[0]!.id;
+      await insertMfaElevation(c as never, {
+        sessionId,
+        accountId,
+        ttlMs: MFA_ELEVATION_TTL_MS,
+        proof: { source: "login", factorId, loginChallengeId: challengeId, totpStep: Number(step) - 1, recoveryCodeId: null },
+      });
+    });
+    expect(state).toBe("23514");
+    expect((await h.owner.query("SELECT 1 FROM iam.sessions WHERE mfa_challenge_id = $1", [challengeId])).rowCount).toBe(0);
+    expect((await h.owner.query("SELECT consumed_at FROM iam.mfa_challenges WHERE id = $1", [challengeId])).rows[0]).toEqual({ consumed_at: null });
+    expect((await h.owner.query<{ s: string }>("SELECT last_used_step::text AS s FROM iam.mfa_totp_factors WHERE id = $1", [factorId])).rows[0]!.s).toBe(stepBefore);
+  });
+
+  it("N2. elevação de login por código de recuperação: mesmo código da sessão; reuso do código noutra elevação → 23505", async () => {
+    const { accountId, factorId } = await fixture();
+    const login = await loginSession(accountId, factorId, "recovery_code");
+    const proof = { source: "login" as const, factorId, loginChallengeId: login.challengeId, totpStep: null, recoveryCodeId: login.recoveryCodeId };
+    await insertMfaElevation(rt(), { sessionId: login.sessionId, accountId, ttlMs: MFA_ELEVATION_TTL_MS, proof });
+    const again = await txState(h.runtime, (c) =>
+      insertMfaElevation(c as never, {
+        sessionId: login.sessionId,
+        accountId,
+        ttlMs: MFA_ELEVATION_TTL_MS,
+        proof: { source: "recovery_code", factorId, recoveryCodeId: login.recoveryCodeId! },
+      }),
+    );
+    expect(["23505", "23514"]).toContain(again);
+  });
+
+  it("N3. elevação posterior TOTP e código: N4 vale só para a sessão e a conta dela; estado de leitura coerente", async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const otherSessionOfA = await newSession(h.owner, a.accountId);
+    const step = Number(await recordStep(a.accountId));
+    await insertMfaElevation(rt(), { sessionId: a.sessionId, accountId: a.accountId, ttlMs: MFA_ELEVATION_TTL_MS, proof: { source: "totp", factorId: a.factorId, totpStep: step } });
+    expect(await lockRecentMfaElevation(rt(), { sessionId: a.sessionId, accountId: a.accountId })).not.toBeNull();
+    // Outra sessão da mesma conta, outra conta, conta trocada: nada.
+    expect(await lockRecentMfaElevation(rt(), { sessionId: otherSessionOfA, accountId: a.accountId })).toBeNull();
+    expect(await lockRecentMfaElevation(rt(), { sessionId: a.sessionId, accountId: b.accountId })).toBeNull();
+    expect(await lockRecentMfaElevation(rt(), { sessionId: b.sessionId, accountId: b.accountId })).toBeNull();
+    expect(await readRecentMfaState(rt(), { sessionId: a.sessionId, accountId: a.accountId })).toMatchObject({ factorActive: true, elevatedUntil: expect.any(Date) });
+    expect(await readRecentMfaState(rt(), { sessionId: otherSessionOfA, accountId: a.accountId })).toEqual({ factorActive: true, elevatedUntil: null });
+    // Código de recuperação consumido → elevação.
+    const codeId = await newRecoveryCode(b.accountId, b.factorId);
+    await insertMfaElevation(rt(), { sessionId: b.sessionId, accountId: b.accountId, ttlMs: MFA_ELEVATION_TTL_MS, proof: { source: "recovery_code", factorId: b.factorId, recoveryCodeId: codeId } });
+    expect(await lockRecentMfaElevation(rt(), { sessionId: b.sessionId, accountId: b.accountId })).not.toBeNull();
+    // Mesma prova outra vez → 23505.
+    const replay = await txState(h.runtime, (c) =>
+      insertMfaElevation(c as never, { sessionId: b.sessionId, accountId: b.accountId, ttlMs: MFA_ELEVATION_TTL_MS, proof: { source: "recovery_code", factorId: b.factorId, recoveryCodeId: codeId } }),
+    );
+    expect(replay).toBe("23505");
+  });
+
+  it("N4. elevação expirada ou revogada não vale; fator desativado depois também não", async () => {
+    const { accountId, sessionId, factorId } = await fixture();
+    await elevate(h.runtime, sessionId, accountId, factorId, 1);
+    await h.owner.query("SELECT pg_sleep(1.2)");
+    expect(await lockRecentMfaElevation(rt(), { sessionId, accountId })).toBeNull();
+    const fresh = await elevate(h.runtime, sessionId, accountId, factorId);
+    expect(await lockRecentMfaElevation(rt(), { sessionId, accountId })).not.toBeNull();
+    await h.runtime.query("UPDATE iam.session_mfa_elevations SET revoked_at = now() WHERE id = $1", [fresh.id]);
+    expect(await lockRecentMfaElevation(rt(), { sessionId, accountId })).toBeNull();
+    await elevate(h.runtime, sessionId, accountId, factorId);
+    await h.owner.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [factorId]);
+    expect(await lockRecentMfaElevation(rt(), { sessionId, accountId })).toBeNull();
+  });
+
+  it("N5. fora de production, conta sem fator: a reconferência trava a sessão ativa; com fator ativo ou sessão revogada → 403", async () => {
+    const plain = await fixture("none");
+    const grant = await grantFor(plain, "test");
+    expect(await txState(h.runtime, (c) => confirmRecentMfa(c as never, grant))).toBe("ok");
+    expect((await authorizeRecentMfa({ service: createRecentMfaService({ db: rt() }), environment: "production", session: plain })).grant).toBeNull();
+    await h.runtime.query("UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'logout' WHERE id = $1", [plain.sessionId]);
+    expect(await txState(h.runtime, (c) => confirmRecentMfa(c as never, grant))).toBe("MFA_ELEVATION_REQUIRED");
+    // Direito emitido sem fator; o fator é ativado antes da operação → exige elevação.
+    const pending = await fixture("pending");
+    const early = await grantFor(pending, "test");
+    await h.runtime.query(ACTIVATE_FACTOR_SQL, [pending.factorId, pending.accountId, 1]);
+    expect(await txState(h.runtime, (c) => confirmRecentMfa(c as never, early))).toBe("MFA_ELEVATION_REQUIRED");
+  });
+
+  it("N6. anti-TOCTOU: operação N4 em andamento (FOR SHARE) × revogação da sessão → a revogação ESPERA o COMMIT e então revoga a elevação", async () => {
+    const { accountId, sessionId, factorId } = await fixture();
+    await elevate(h.runtime, sessionId, accountId, factorId);
+    await h.runtime.query("BEGIN");
+    try {
+      expect(await lockRecentMfaElevation(rt(), { sessionId, accountId })).not.toBeNull();
+      const revoking = h.runtime2.query("UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE id = $1", [sessionId]);
+      await waitForLockWaiters(h.owner, 1);
+      await h.runtime.query("COMMIT");
+      await revoking;
+    } catch (error) {
+      await h.runtime.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+    expect(await active(sessionId, accountId)).toBe(0);
+    expect((await elevationsOf(sessionId)).every((e) => e.revoked_at !== null)).toBe(true);
+  });
+
+  it("N7. anti-TOCTOU: revogação em andamento × reconferência N4 → a reconferência ESPERA e, vendo a sessão revogada, recusa", async () => {
+    const { accountId, sessionId, factorId } = await fixture();
+    await elevate(h.runtime, sessionId, accountId, factorId);
+    await h.runtime2.query("BEGIN");
+    await h.runtime2.query("UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE id = $1", [sessionId]);
+    const confirming = (async () => {
+      await h.runtime.query("BEGIN");
+      try {
+        return await lockRecentMfaElevation(rt(), { sessionId, accountId });
+      } finally {
+        await h.runtime.query("COMMIT");
+      }
+    })();
+    await waitForLockWaiters(h.owner, 1);
+    await h.runtime2.query("COMMIT");
+    expect(await confirming).toBeNull();
+  });
+
+  it("G1. revogar as demais: só as OUTRAS sessões ativas da conta (user_revoked), elevações delas revogadas; outra conta intocada; UM logout_all", async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const others = [await newSession(h.owner, a.accountId), await newSession(h.owner, a.accountId)];
+    await elevate(h.runtime, others[0]!, a.accountId, a.factorId);
+    const ipHash = randomBytes(32);
+    expect(await revokeOtherAccountSessions(rt(), { accountId: a.accountId, currentSessionId: a.sessionId, principalTypes: PRODUCT_TYPES, ipHash })).toBe(2);
+    for (const id of others) expect((await sessionRow(id))!.revoked_reason).toBe("user_revoked");
+    expect((await sessionRow(a.sessionId))!.revoked_reason).toBeNull();
+    expect((await sessionRow(b.sessionId))!.revoked_reason).toBeNull();
+    expect((await elevationsOf(others[0]!)).every((e) => e.revoked_at !== null)).toBe(true);
+    expect(await eventsOf(a.accountId, "logout_all")).toEqual([{ session_id: a.sessionId }]);
+    // Idempotente: nada mais a revogar, nenhuma auditoria nova.
+    expect(await revokeOtherAccountSessions(rt(), { accountId: a.accountId, currentSessionId: a.sessionId, principalTypes: PRODUCT_TYPES, ipHash })).toBe(0);
+    expect(await eventsOf(a.accountId, "logout_all")).toHaveLength(1);
+  });
+
+  it("G2. revogar uma sessão: da própria conta → session_revoked; de OUTRA conta → not_found sem efeito; já revogada → idempotente", async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const target = await newSession(h.owner, a.accountId);
+    const ipHash = randomBytes(32);
+    const input = { accountId: a.accountId, currentSessionId: a.sessionId, principalTypes: PRODUCT_TYPES, ipHash };
+    expect(await revokeAccountSession(rt(), { ...input, targetSessionId: b.sessionId })).toBe("not_found");
+    expect((await sessionRow(b.sessionId))!.revoked_reason).toBeNull();
+    expect(await revokeAccountSession(rt(), { ...input, targetSessionId: target })).toBe("revoked");
+    expect(await revokeAccountSession(rt(), { ...input, targetSessionId: target })).toBe("already_inactive");
+    expect(await eventsOf(a.accountId, "session_revoked")).toEqual([{ session_id: target }]);
+    expect(await eventsOf(b.accountId, "session_revoked")).toEqual([]);
+    await expect(revokeAccountSession(rt(), { ...input, targetSessionId: a.sessionId })).rejects.toThrow(RangeError);
+  });
+
+  it("G3. listagem: só sessões ATIVAS da própria conta, atual primeiro, com rótulo; nada de outra conta", async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const labeled = await newSession(h.owner, a.accountId, { clientLabel: "Chrome · Windows" });
+    const revoked = await newSession(h.owner, a.accountId);
+    await h.runtime.query("UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'logout' WHERE id = $1", [revoked]);
+    const list = await listAccountSessions(rt(), { accountId: a.accountId, currentSessionId: a.sessionId, principalTypes: PRODUCT_TYPES });
+    expect(list.map((s) => s.id).sort()).toEqual([a.sessionId, labeled].sort());
+    expect(list[0]).toMatchObject({ id: a.sessionId, current: true });
+    expect(list.find((s) => s.id === labeled)).toMatchObject({ clientLabel: "Chrome · Windows", current: false, mfaVerified: false });
+    expect(list.map((s) => s.id)).not.toContain(b.sessionId);
+  });
+
+  it("G4. revogações da mesma conta em série: a segunda ESPERA a trava da conta e conclui depois do COMMIT da primeira", async () => {
+    const { accountId } = await fixture();
+    await h.runtime.query("BEGIN");
+    try {
+      expect(await lockManagingAccount(rt(), accountId)).toEqual({ factorActive: true });
+      const second = (async () => {
+        await h.runtime2.query("BEGIN");
+        try {
+          return await lockManagingAccount(rt2(), accountId);
+        } finally {
+          await h.runtime2.query("COMMIT");
+        }
+      })();
+      await waitForLockWaiters(h.owner, 1);
+      await h.runtime.query("COMMIT");
+      expect(await second).toEqual({ factorActive: true });
+    } catch (error) {
+      await h.runtime.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+    const plain = await fixture("none");
+    expect(await lockManagingAccount(rt(), plain.accountId)).toEqual({ factorActive: false });
+  });
+
+  it("L1. rotação: client_label copiado da anterior; mfa_verified_at mantido SEM a prova do login; elevação NÃO herdada", async () => {
+    const { accountId, factorId } = await fixture();
+    const login = await loginSession(accountId, factorId, "totp", { elevate: true });
+    await h.owner.query("UPDATE iam.sessions SET client_label = 'Firefox · Linux' WHERE id = $1", [login.sessionId]);
+    const rotated = await rotateSession(rt(), login.sessionId, randomBytes(32), 30 * 60_000);
+    expect(rotated).not.toBeNull();
+    expect(await sessionRow(rotated!.id)).toMatchObject({ client_label: "Firefox · Linux", mfa_verified_at: expect.any(Date), mfa_challenge_id: null, mfa_factor_id: null });
+    expect(await elevationsOf(rotated!.id)).toEqual([]);
+    expect((await elevationsOf(login.sessionId)).every((e) => e.revoked_at !== null)).toBe(true);
+    expect(await lockRecentMfaElevation(rt(), { sessionId: rotated!.id, accountId })).toBeNull();
+  });
+
+  it("L2. troca de empresa: client_label copiado; a elevação anterior é revogada e a nova sessão nasce sem elevação", async () => {
+    const { accountId, factorId } = await fixture();
+    const tenantId = randomUUID();
+    await h.owner.query("INSERT INTO tenancy.tenants (id, status) VALUES ($1, 'active')", [tenantId]);
+    await h.owner.query("INSERT INTO iam.memberships (account_id, tenant_id, role, status) VALUES ($1, $2, 'INSPECTOR', 'active')", [accountId, tenantId]);
+    const sessionId = (
+      await h.owner.query<{ id: string }>(
+        `INSERT INTO iam.sessions (account_id, token_hash, principal_type, idle_expires_at, absolute_expires_at, client_label)
+         VALUES ($1, $2, 'TENANT_MEMBER', now() + interval '30 minutes', now() + interval '12 hours', 'Safari · iOS') RETURNING id`,
+        [accountId, randomBytes(32)],
+      )
+    ).rows[0]!.id;
+    await elevate(h.runtime, sessionId, accountId, factorId);
+    const switched = await switchActiveTenant(rt(), { sessionId, tenantId, newTokenHash: randomBytes(32), idleTimeoutMs: 30 * 60_000, superAdminRequiresMfa: false });
+    expect(switched).not.toBeNull();
+    expect(await sessionRow(switched!.id)).toMatchObject({ client_label: "Safari · iOS", mfa_challenge_id: null });
+    expect(await elevationsOf(switched!.id)).toEqual([]);
+    expect((await elevationsOf(sessionId)).every((e) => e.revoked_at !== null)).toBe(true);
+    expect(await lockRecentMfaElevation(rt(), { sessionId: switched!.id, accountId })).toBeNull();
+  });
+
+  it("A1. auditoria pelo papel de execução: mfa_elevated, session_revoked e logout_all aceitos pela política de INSERT (RLS)", async () => {
+    const { accountId, sessionId } = await fixture();
+    for (const event of ["mfa_elevated", "session_revoked", "logout_all"]) {
+      expect(await sqlState(h.runtime, "INSERT INTO iam.auth_events (account_id, event, session_id) VALUES ($1, $2, $3)", [accountId, event, sessionId]), event).toBe("ok");
+    }
+  });
+
+  // -----------------------------------------------------------------------------------------------------------
+  // M1 — ordem sessão → elevação. A revogação é pausada ENTRE as duas travas dela (o UPDATE real as obtém
+  // numa instrução só), o ponto em que a ordem inversa do N4 fecharia o ciclo e daria 40P01.
+  // -----------------------------------------------------------------------------------------------------------
+
+  const REVOKE_SQL = "UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE id = $1";
+
+  const elevated = async () => {
+    const f = await fixture();
+    const elevation = await elevate(h.runtime, f.sessionId, f.accountId, f.factorId);
+    return { ...f, elevationId: elevation.id, grant: await grantFor(f) };
+  };
+  /** Segura a transação de `client` aberta durante `work`; COMMIT no fim, ROLLBACK em erro. */
+  const holding = async (client: Client, work: () => Promise<void>) => {
+    await client.query("BEGIN");
+    try {
+      await work();
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+  };
+
+  it("M1a. revogação primeiro, com a sessão travada e a elevação ainda não: N4 espera na SESSÃO sem segurar a elevação; sem 40P01; N4 recusada", async () => {
+    const f = await elevated();
+    let operation!: Promise<string>;
+    await holding(h.runtime2, async () => {
+      await h.runtime2.query("SELECT 1 FROM iam.sessions WHERE id = $1 FOR NO KEY UPDATE", [f.sessionId]);
+      operation = txState(h.runtime, (c) => confirmRecentMfa(c as never, f.grant));
+      await waitForLockWaiters(h.owner, 1);
+      await h.runtime2.query(REVOKE_SQL, [f.sessionId]); // o gatilho trava a elevação: com a ordem antiga, 40P01
+    });
+    expect(await operation).toBe("MFA_ELEVATION_REQUIRED");
+    expect((await row(f.elevationId))!.revoked_at).not.toBeNull();
+  });
+
+  it("M1b. N4 primeiro, com a sessão travada e a elevação ainda não: a revogação espera; N4 obtém a elevação e conclui; depois a revogação conclui", async () => {
+    const f = await elevated();
+    let revocation!: Promise<string>;
+    await holding(h.runtime, async () => {
+      expect(await lockActiveSession(rt(), f)).toBe(true);
+      revocation = sqlState(h.runtime2, REVOKE_SQL, [f.sessionId]);
+      await waitForLockWaiters(h.owner, 1);
+      expect(await lockElevationOfLockedSession(rt(), f)).not.toBeNull();
+      expect((await row(f.elevationId))!.revoked_at).toBeNull(); // válida durante a operação
+    });
+    expect(await revocation).toBe("ok");
+    expect((await row(f.elevationId))!.revoked_at).not.toBeNull();
+  });
+
+  it("M1c. revogação só da ELEVAÇÃO: com a N4 em andamento, espera; iniciada primeiro, a N4 espera e é recusada; desfeita, a N4 conclui", async () => {
+    const REVOKE_ELEVATION = "UPDATE iam.session_mfa_elevations SET revoked_at = now() WHERE id = $1";
+    const first = await elevated();
+    let revocation!: Promise<string>;
+    await holding(h.runtime, async () => {
+      await confirmRecentMfa(rt(), first.grant);
+      revocation = sqlState(h.runtime2, REVOKE_ELEVATION, [first.elevationId]);
+      await waitForLockWaiters(h.owner, 1);
+      expect((await row(first.elevationId))!.revoked_at).toBeNull();
+    });
+    expect(await revocation).toBe("ok");
+
+    for (const [end, expected] of [
+      ["COMMIT", "MFA_ELEVATION_REQUIRED"],
+      ["ROLLBACK", "ok"],
+    ] as const) {
+      const f = await elevated();
+      await h.runtime2.query("BEGIN");
+      await h.runtime2.query(REVOKE_ELEVATION, [f.elevationId]);
+      const operation = txState(h.runtime, (c) => confirmRecentMfa(c as never, f.grant));
+      try {
+        await waitForLockWaiters(h.owner, 1);
+      } finally {
+        await h.runtime2.query(end);
+      }
+      expect(await operation, end).toBe(expected);
+    }
+  });
+
+  it("M1d. duas operações N4 com a MESMA elevação não se bloqueiam; a revogação espera as duas", async () => {
+    const f = await elevated();
+    let revocation!: Promise<unknown>;
+    await holding(h.runtime, async () => {
+      await confirmRecentMfa(rt(), f.grant);
+      await holding(h.runtime2, async () => {
+        await confirmRecentMfa(rt2(), f.grant);
+        revocation = h.owner.query(REVOKE_SQL, [f.sessionId]);
+      });
+      expect((await h.runtime2.query("SELECT 1 FROM iam.sessions WHERE id = $1 AND revoked_at IS NULL", [f.sessionId])).rowCount).toBe(1);
+    });
+    await revocation;
+    expect((await row(f.elevationId))!.revoked_at).not.toBeNull();
+  });
+
+  // -----------------------------------------------------------------------------------------------------------
+  // A1 — sucessoras × revogação, pelo serviço real (senha já conferida: a verificação é um duplo).
+  // -----------------------------------------------------------------------------------------------------------
+
+  const managementOn = (client: Client) =>
+    createSessionManagementService({
+      db: {
+        query: (text: string, values?: unknown[]) => client.query(text, values),
+        transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+          await client.query("BEGIN");
+          try {
+            const result = await work(client);
+            await client.query("COMMIT");
+            return result;
+          } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+          }
+        },
+      } as never,
+      passwords: { verify: async () => ({ ok: true }) },
+      attemptKeys: createAttemptKeys(new Secret(Buffer.from("chave-ficticia-de-teste-p15253-integracao-01"))),
+    });
+  const revokeAs = (client: Client, session: { sessionId: string; accountId: string }, target: SessionRevocationTarget) =>
+    managementOn(client).revoke({ ...session, product: "vistoria" } as SessionPrincipal, target, { password: "senha-ficticia", ip: undefined });
+
+  /** Conta sem MFA: sessão atual (C) e outra sessão (X) de TENANT_MEMBER, com uma empresa selecionável. */
+  const successorFixture = async () => {
+    const current = await fixture("none");
+    const tenantId = randomUUID();
+    await h.owner.query("INSERT INTO tenancy.tenants (id, status) VALUES ($1, 'active')", [tenantId]);
+    await h.owner.query("INSERT INTO iam.memberships (account_id, tenant_id, role, status) VALUES ($1, $2, 'INSPECTOR', 'active')", [current.accountId, tenantId]);
+    const x = (
+      await h.owner.query<{ id: string }>(
+        `INSERT INTO iam.sessions (account_id, token_hash, principal_type, idle_expires_at, absolute_expires_at)
+         VALUES ($1, $2, 'TENANT_MEMBER', now() + interval '30 minutes', now() + interval '12 hours') RETURNING id`,
+        [current.accountId, randomBytes(32)],
+      )
+    ).rows[0]!.id;
+    return { current, tenantId, x };
+  };
+  type SuccessorFixture = Awaited<ReturnType<typeof successorFixture>>;
+  const replaceBy = {
+    "troca de empresa": (client: Client, f: SuccessorFixture) =>
+      switchActiveTenant(client as never, { sessionId: f.x, tenantId: f.tenantId, newTokenHash: randomBytes(32), idleTimeoutMs: 1_800_000, superAdminRequiresMfa: false }),
+    rotação: (client: Client, f: SuccessorFixture) => rotateSession(client as never, f.x, randomBytes(32), 1_800_000),
+  };
+  const activeIds = async (accountId: string) =>
+    (await h.owner.query<{ id: string }>("SELECT id FROM iam.sessions WHERE account_id = $1 AND revoked_at IS NULL", [accountId])).rows.map((r) => r.id);
+
+  describe.each(Object.entries(replaceBy))("A1 — %s", (_label, replace) => {
+    it("listar X, substituir por X′ e revogar X → X′ é revogada (session_revoked aponta X′); repetir é idempotente", async () => {
+      const f = await successorFixture();
+      const successor = (await replace(h.runtime, f))!;
+      const target = { kind: "one", sessionId: f.x } as const;
+      expect(await revokeAs(h.runtime, f.current, target)).toEqual({ ok: true, kind: "one", outcome: "revoked" });
+      expect((await sessionRow(successor.id))!.revoked_reason).toBe("user_revoked");
+      expect(await activeIds(f.current.accountId)).toEqual([f.current.sessionId]);
+      expect(await eventsOf(f.current.accountId, "session_revoked")).toEqual([{ session_id: successor.id }]);
+      expect(await revokeAs(h.runtime, f.current, target)).toEqual({ ok: true, kind: "one", outcome: "already_inactive" });
+    });
+
+    it.each([["others"], ["one"]] as const)("substituição em andamento × revogação (%s): a revogação ESPERA a conta e alcança X′", async (kind) => {
+      const f = await successorFixture();
+      let revoking!: ReturnType<typeof revokeAs>;
+      await holding(h.runtime, async () => {
+        expect(await replace(h.runtime, f)).not.toBeNull();
+        revoking = revokeAs(h.runtime2, f.current, kind === "one" ? { kind, sessionId: f.x } : { kind });
+        await waitForLockWaiters(h.owner, 1);
+      });
+      expect(await revoking).toMatchObject({ ok: true });
+      expect(await activeIds(f.current.accountId)).toEqual([f.current.sessionId]);
+    });
+
+    it("revogação em andamento (só a conta travada) × substituição: a substituição ESPERA e não cria sucessora", async () => {
+      const f = await successorFixture();
+      let replacing!: ReturnType<typeof replace>;
+      await holding(h.runtime, async () => {
+        await lockManagingAccount(rt(), f.current.accountId);
+        replacing = replace(h.runtime2, f);
+        await waitForLockWaiters(h.owner, 1);
+        const revoked = await revokeOtherAccountSessions(rt(), {
+          accountId: f.current.accountId,
+          currentSessionId: f.current.sessionId,
+          principalTypes: PRODUCT_TYPES,
+          ipHash: randomBytes(32),
+        });
+        expect(revoked).toBe(1);
+      });
+      expect(await replacing).toBeNull();
+      expect(await activeIds(f.current.accountId)).toEqual([f.current.sessionId]);
+    });
+
+    it("família da sessão atual preservada: de X′, revogar a antecessora X → current_session; de outra conta → not_found", async () => {
+      const f = await successorFixture();
+      const successor = (await replace(h.runtime, f))!;
+      const asSuccessor = { sessionId: successor.id, accountId: f.current.accountId };
+      expect(await revokeAs(h.runtime, asSuccessor, { kind: "one", sessionId: f.x })).toEqual({ ok: false, kind: "current_session" });
+      const stranger = await fixture("none");
+      expect(await revokeAs(h.runtime, stranger, { kind: "one", sessionId: f.x })).toEqual({ ok: false, kind: "not_found" });
+      expect((await activeIds(f.current.accountId)).sort()).toEqual([f.current.sessionId, successor.id].sort());
+    });
+  });
+
+  // -----------------------------------------------------------------------------------------------------------
+  // M2 — o fator é lido DEPOIS da espera pela conta
+  // -----------------------------------------------------------------------------------------------------------
+
+  it("M2a. MFA ativado enquanto a revogação espera a conta: ela vê o fator e exige elevação (a senha não basta)", async () => {
+    const f = await fixture("pending");
+    const other = await newSession(h.owner, f.accountId);
+    let revoking!: ReturnType<typeof revokeAs>;
+    await holding(h.runtime, async () => {
+      await h.runtime.query(LOCK_MFA_ACCOUNT_SQL, [f.accountId]);
+      expect((await h.runtime.query(ACTIVATE_FACTOR_SQL, [f.factorId, f.accountId, 1])).rowCount).toBe(1);
+      revoking = revokeAs(h.runtime2, f, { kind: "others" });
+      await waitForLockWaiters(h.owner, 1);
+    });
+    expect(await revoking).toEqual({ ok: false, kind: "mfa_elevation_required" });
+    expect((await sessionRow(other))!.revoked_reason).toBeNull();
+  });
+
+  it("M2b. MFA desativado enquanto a revogação espera a conta: a elevação não vale mais e a senha, não conferida, é exigida", async () => {
+    const f = await elevated();
+    const other = await newSession(h.owner, f.accountId);
+    let revoking!: ReturnType<typeof revokeAs>;
+    await holding(h.runtime, async () => {
+      await h.runtime.query(LOCK_MFA_ACCOUNT_SQL, [f.accountId]);
+      await h.runtime.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
+      revoking = revokeAs(h.runtime2, f, { kind: "others" });
+      await waitForLockWaiters(h.owner, 1);
+    });
+    expect(await revoking).toMatchObject({ ok: false, kind: "reauthentication_required" });
+    expect((await sessionRow(other))!.revoked_reason).toBeNull();
   });
 });

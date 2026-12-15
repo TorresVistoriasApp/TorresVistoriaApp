@@ -4,7 +4,10 @@ import { buildApp } from "../../server/src/app.ts";
 import { loadConfig } from "../../server/src/config/env.ts";
 import { DatabaseQueryError, type Database, type DatabaseTransaction } from "../../server/src/infra/database/postgres.ts";
 import { inspectStatement } from "../../server/src/infra/database/sql-guard.ts";
+import { HAS_ACTIVE_FACTOR_SQL } from "../../server/src/modules/auth/mfa/mfa-repository.ts";
 import type { PrincipalLoader, PrincipalResolution } from "../../server/src/modules/auth/principal/load-principal.ts";
+import type { RecentMfaService } from "../../server/src/modules/auth/session/recent-mfa.ts";
+import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, type RecentMfaState } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
 import { createSessionService, type IssuedSession, type SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
 import { parseUpdateInspection } from "../../server/src/modules/vistoria/inspections/inspection-input.ts";
@@ -89,7 +92,14 @@ const CONTENT_COLUMNS = [
 ] as const;
 
 /** Banco falso: só `transaction`; responde por instrução a partir da linha "bloqueada". */
-function fakeDatabase(options: { locked?: ReturnType<typeof row> | null; typeActive?: boolean; failOn?: string } = {}) {
+/**
+ * `elevation` (P1.5.2.5.3): resposta da reconferência N4 na transação — `true` (padrão) há elevação válida
+ * travada; `false` não há (revogada/expirada entre a pré-verificação e a transação). `withoutFactor`: conta
+ * sem fator ativo (só fora de production).
+ */
+function fakeDatabase(
+  options: { locked?: ReturnType<typeof row> | null; typeActive?: boolean; failOn?: string; elevation?: boolean; withoutFactor?: boolean; sessionActive?: boolean } = {},
+) {
   const transactions: Logged[][] = [];
   const locked = options.locked === undefined ? row() : options.locked;
   const db: Database = {
@@ -105,6 +115,11 @@ function fakeDatabase(options: { locked?: ReturnType<typeof row> | null; typeAct
           if (text === options.failOn) throw new DatabaseQueryError("23514");
           const result = (rows: unknown[]) => ({ rows, rowCount: rows.length }) as never;
           if (text === SET_TENANT_CONTEXT_SQL) return result([{ set_config: values?.[0] }]);
+          if (text === LOCK_RECENT_MFA_ELEVATION_SQL) {
+            return result(options.elevation === false ? [] : [{ id: "00000000-0000-4000-8000-0000000000e1", expires_at: new Date(Date.now() + 60_000) }]);
+          }
+          if (text === LOCK_ACTIVE_SESSION_SQL) return result(options.sessionActive === false ? [] : [{ id: values?.[0] }]);
+          if (text === HAS_ACTIVE_FACTOR_SQL) return result([{ has_active: !options.withoutFactor }]);
           if (text === LOCK_INSPECTION_SQL) return result(locked ? [locked] : []);
           if (text === ACTIVE_TYPE_EXISTS_SQL) return result(options.typeActive === false ? [] : [{ "?column?": 1 }]);
           const next = { ...locked!, row_version: locked!.row_version + 1 };
@@ -144,7 +159,10 @@ const member = (session: SessionPrincipal, role: "SUPER_ADMIN" | "INSPECTOR"): P
   },
 });
 
-async function setup(database: Database) {
+/** Estado N4 lido pelo plugin (P1.5.2.5.3). Padrão: conta com fator e elevação válida. */
+const ELEVATED: RecentMfaState = { factorActive: true, elevatedUntil: new Date(Date.now() + 10 * 60_000) };
+
+async function setup(database: Database, recentState: RecentMfaState = ELEVATED) {
   // Log em nível info capturado: distingue a ORIGEM de um 403 (CSRF_REJECTED × ROLE_NOT_ALLOWED).
   const config = loadConfig({ ...ENV, API_LOG_LEVEL: "info" });
   const fake = createFakeSessionDb(Date.now());
@@ -153,7 +171,9 @@ async function setup(database: Database) {
   const loadPrincipal = vi.fn(async (): Promise<PrincipalResolution> => answers.shift() ?? { ok: false, reason: "membership_not_found" });
   const principals: PrincipalLoader = { loadPrincipal };
   const lines: string[] = [];
-  const app = await buildApp({ config, sessions, principals, database, logDestination: { write: (chunk) => void lines.push(chunk) } });
+  const readState = vi.fn(async (): Promise<RecentMfaState> => recentState);
+  const recentMfa: RecentMfaService = { readState };
+  const app = await buildApp({ config, sessions, principals, database, recentMfa, logDestination: { write: (chunk) => void lines.push(chunk) } });
   apps.push(app);
   const as = async (role: "SUPER_ADMIN" | "INSPECTOR") => {
     const issued = (await sessions.createSession({ product: "vistoria", accountId: fake.addAccount().id, principalType: "TENANT_MEMBER" })) as IssuedSession;
@@ -166,7 +186,7 @@ async function setup(database: Database) {
       .split("\n")
       .filter((line) => line.includes(`"code":"${code}"`))
       .map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { app, as, loadPrincipal, logEntries };
+  return { app, as, loadPrincipal, logEntries, readState };
 }
 
 /**
@@ -178,14 +198,15 @@ async function call(
   role: "SUPER_ADMIN" | "INSPECTOR",
   request: { method: "PATCH" | "POST" | "DELETE"; url: string; payload?: unknown; withoutContentType?: true },
   dbOptions: Parameters<typeof fakeDatabase>[0] = {},
+  recentState?: RecentMfaState,
 ) {
   const fake = fakeDatabase(dbOptions);
-  const { app, as, loadPrincipal, logEntries } = await setup(fake.db);
+  const { app, as, loadPrincipal, logEntries, readState } = await setup(fake.db, recentState);
   const { cookie, accountId } = await as(role);
   const { withoutContentType, ...injected } = request;
   const headers = withoutContentType ? { origin: ORIGIN, "x-torres-request": "1", cookie } : { ...writeHeaders, cookie };
   const response = await app.inject({ ...injected, headers } as never);
-  return { response, fake, accountId, loadPrincipal, logEntries };
+  return { response, fake, accountId, loadPrincipal, logEntries, readState };
 }
 
 const patch = (role: "SUPER_ADMIN" | "INSPECTOR", payload: unknown, dbOptions?: Parameters<typeof fakeDatabase>[0]) =>
@@ -475,14 +496,16 @@ describe("POST /:id/archive e /:id/unarchive", () => {
 
 describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
   // Contrato: rowVersion na querystring; corpo `{}` com Content-Type: application/json (exigido pelo CSRF).
-  const remove = (role: "SUPER_ADMIN" | "INSPECTOR", query: string, dbOptions?: Parameters<typeof fakeDatabase>[0]) =>
-    call(role, { method: "DELETE", url: `${URL_ONE}${query}`, payload: {} }, dbOptions);
+  const remove = (role: "SUPER_ADMIN" | "INSPECTOR", query: string, dbOptions?: Parameters<typeof fakeDatabase>[0], recentState?: RecentMfaState) =>
+    call(role, { method: "DELETE", url: `${URL_ONE}${query}`, payload: {} }, dbOptions, recentState);
 
   it("SUPER_ADMIN, DRAFT: 204; exclusão LÓGICA pela conta da sessão; evento deleted DRAFT→DRAFT; nenhum DELETE físico", async () => {
     const { response, fake, accountId } = await remove("SUPER_ADMIN", "?rowVersion=1");
     expect(response.statusCode).toBe(204);
     expect(response.body).toBe("");
-    const [, lock, update, event] = fake.transactions[0]!;
+    const [, session, recent, lock, update, event] = fake.transactions[0]!;
+    // N4 reconferido NA transação, antes de travar a vistoria (P1.5.2.5.3).
+    expect([session!.text, recent!.text]).toEqual([LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL]);
     expect(lock!.values).toEqual([TENANT_A, ID, null]);
     expect(update).toEqual({ text: SOFT_DELETE_INSPECTION_SQL, values: [TENANT_A, ID, 1, accountId, null] });
     expect(event).toEqual({ text: INSERT_INSPECTION_EVENT_SQL, values: [TENANT_A, ID, accountId, "deleted", "DRAFT", "DRAFT", [], 2] });
@@ -492,7 +515,7 @@ describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
   it("ARCHIVED vinda de DRAFT: 204, status continua ARCHIVED no evento", async () => {
     const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=2", { locked: row({ status: "ARCHIVED", status_before_archive: "DRAFT", row_version: 2 }) });
     expect(response.statusCode).toBe(204);
-    expect(fake.transactions[0]![3]!.values!.slice(3, 6)).toEqual(["deleted", "ARCHIVED", "ARCHIVED"]);
+    expect(fake.transactions[0]![5]!.values!.slice(3, 6)).toEqual(["deleted", "ARCHIVED", "ARCHIVED"]);
   });
 
   it.each([
@@ -502,7 +525,50 @@ describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
     const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { locked: row({ status, status_before_archive: before }) });
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ error: { code: "INSPECTION_INVALID_STATE" } });
-    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_INSPECTION_SQL]);
+    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, LOCK_INSPECTION_SQL]);
+  });
+
+  // ---- N4 (P1.5.2.5.3) ----
+
+  it("N4: conta com fator e SEM elevação → 403 MFA_ELEVATION_REQUIRED antes do handler; nenhuma transação", async () => {
+    const { response, fake, readState, logEntries } = await remove("SUPER_ADMIN", "?rowVersion=1", {}, { factorActive: true, elevatedUntil: null });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ error: { code: "MFA_ELEVATION_REQUIRED" } });
+    expect(readState).toHaveBeenCalledTimes(1);
+    expect(logEntries("MFA_ELEVATION_REQUIRED")).toContainEqual(expect.objectContaining({ factorActive: true, method: "DELETE", product: "vistoria" }));
+    expect(fake.transactions).toEqual([]);
+  });
+
+  it("N4: a pré-verificação recebe a sessão e a conta DA SESSÃO (nada do cliente)", async () => {
+    const { response, readState, accountId } = await remove("SUPER_ADMIN", "?rowVersion=1");
+    expect(response.statusCode).toBe(204);
+    expect(readState).toHaveBeenCalledWith({ sessionId: expect.any(String), accountId });
+  });
+
+  it("N4 anti-TOCTOU: elevação válida na pré-verificação, revogada/expirada antes da transação → 403 e rollback, vistoria intocada", async () => {
+    const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { elevation: false });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ error: { code: "MFA_ELEVATION_REQUIRED" } });
+    // Reconferência falhou: só a trava N4 (e a alternativa sem fator, também recusada); nada da vistoria.
+    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, HAS_ACTIVE_FACTOR_SQL]);
+  });
+
+  it("N4: sessão revogada antes da transação → 403 sem chegar à elevação nem à vistoria", async () => {
+    const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { sessionActive: false });
+    expect(response.statusCode).toBe(403);
+    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL]);
+  });
+
+  it("N4 fora de production: conta SEM fator ativo passa com N2; a transação confirma sessão ativa e ausência de fator", async () => {
+    const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { elevation: false, withoutFactor: true }, { factorActive: false, elevatedUntil: null });
+    expect(response.statusCode).toBe(204);
+    expect(fake.texts().slice(0, 5)).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, HAS_ACTIVE_FACTOR_SQL, LOCK_INSPECTION_SQL]);
+  });
+
+  it("N4 fora de production: conta sem fator que ativou fator antes da transação → 403 (falha fechada)", async () => {
+    const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { elevation: false, withoutFactor: false }, { factorActive: false, elevatedUntil: null });
+    expect(response.statusCode).toBe(403);
+    expect(fake.texts()).not.toContain(LOCK_INSPECTION_SQL);
   });
 
   it("INSPECTOR com CSRF válido → 403 pela POLÍTICA (ROLE_NOT_ALLOWED), não pelo CSRF; sem abrir transação", async () => {

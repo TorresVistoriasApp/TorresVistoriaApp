@@ -406,3 +406,46 @@ export async function logoutSession(
   if (!row || row.revoked !== row.audit_count) throw new Error("logoutSession: auditoria do logout não gravada.");
   return row.revoked === 1;
 }
+
+// ---------------------------------------------------------------------------
+// Reautenticação por senha (P1.5.2.5.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Fatos da conta da SESSÃO para conferir a senha atual (conta sem MFA que gerencia as próprias sessões).
+ * A conta vem da sessão validada, nunca do cliente. O e-mail só serve para a chave HMAC do limite
+ * `login_email` (o mesmo orçamento de tentativas do login: a reautenticação não abre outro caminho de
+ * adivinhação de senha).
+ */
+export const FIND_REAUTH_ACCOUNT_SQL = `SELECT a.email, a.password_hash, a.password_algo, a.status AS account_status,
+       (a.locked_until IS NOT NULL AND a.locked_until > now()) AS locked
+  FROM iam.accounts a
+ WHERE a.id = $1`;
+
+export interface ReauthAccountFacts {
+  email: string;
+  passwordHash: string | null;
+  passwordAlgorithm: string | null;
+  accountStatus: string;
+  locked: boolean;
+}
+
+export async function findReauthAccount(db: LoginDb, accountId: string): Promise<ReauthAccountFacts | null> {
+  const result = await db.query<{
+    email: string;
+    password_hash: string | null;
+    password_algo: string | null;
+    account_status: string;
+    locked: boolean;
+    [column: string]: unknown;
+  }>(FIND_REAUTH_ACCOUNT_SQL, [accountId]);
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    email: row.email,
+    passwordHash: row.password_hash,
+    passwordAlgorithm: row.password_algo,
+    accountStatus: row.account_status,
+    locked: row.locked === true,
+  };
+}

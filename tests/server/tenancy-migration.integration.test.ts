@@ -25,6 +25,9 @@ import {
  *
  * Os casos de restrição rodam numa transação com SAVEPOINT por caso e ROLLBACK
  * final; os casos de Down usam dados confirmados no banco temporário.
+ *
+ * O SQL de PRODUÇÃO acompanha o esquema mais recente, não o desta migration: o caso da rotação roda num banco
+ * próprio com TODAS as migrations do repositório (segundo describe), sem citar nenhuma migration posterior.
  */
 const resolution = resolveTestDatabaseUrl(process.env.TORRES_TEST_DATABASE_URL);
 
@@ -419,19 +422,6 @@ describe.skipIf(resolution.status === "absent")("tenants, memberships e platform
     });
   });
 
-  it("rotação (SQL de produção) preserva a empresa da sessão sob a FK", async () => {
-    await inRolledBackTransaction(async (client) => {
-      const account = await insertAccount(client);
-      const tenant = await insertTenant(client);
-      await insertMembership(client, account, tenant, "INSPECTOR", "active");
-      const sessionId = await insertSession(client, account, "TENANT_MEMBER", tenant);
-      const successor = await rotateSessionRow(asSessionDb(client), sessionId, randomBytes(32), IDLE_MS);
-      expect(successor).not.toBeNull();
-      expect(successor!.activeTenantId).toBe(tenant);
-      expect(successor!.accountId).toBe(account);
-    });
-  });
-
   // -------------------------------------------------------------------------
   // 4. Exclusão: RESTRICT, nada apagado em silêncio
   // -------------------------------------------------------------------------
@@ -561,5 +551,47 @@ describe.skipIf(resolution.status === "absent")("tenants, memberships e platform
     expect(await structure()).toEqual(ALL_PRESENT);
     for (const table of ["tenancy.tenants", "iam.memberships", "iam.platform_admins"]) expect(await count(table), table).toBe(0);
     expect(await history()).toEqual(subset.names);
+  });
+});
+
+describe.skipIf(resolution.status === "absent")("rotação (SQL de produção) sob a FK de memberships, no esquema completo (integração)", () => {
+  let temp: TemporaryDatabase | undefined;
+  let client: pg.Client | undefined;
+
+  beforeAll(async () => {
+    temp = await createTemporaryDatabase(requireTestTarget(resolution), "ten");
+    const config = loadConfig({ NODE_ENV: "test", DATABASE_URL: temp.url, DATABASE_TLS: "disable" }).database!;
+    await runMigrations({ config, direction: "up", logger });
+    client = new pg.Client(temp.clientConfig);
+    await client.connect();
+  });
+
+  afterAll(async () => {
+    try {
+      await client?.end();
+    } finally {
+      await temp?.drop();
+    }
+  });
+
+  it("preserva a empresa da sessão, e a FK continua valendo para a sucessora", async () => {
+    const db = client!;
+    const [account, tenant] = [randomUUID(), randomUUID()];
+    await db.query("INSERT INTO iam.accounts (id, email) VALUES ($1, $2)", [account, `ten-${account.slice(0, 8)}@exemplo.test`]);
+    await db.query("INSERT INTO tenancy.tenants (id, status) VALUES ($1, 'active')", [tenant]);
+    await db.query("INSERT INTO iam.memberships (account_id, tenant_id, role, status) VALUES ($1, $2, 'INSPECTOR', 'active')", [account, tenant]);
+    const session = await db.query<{ id: string }>(
+      `INSERT INTO iam.sessions (account_id, token_hash, principal_type, active_tenant_id, idle_expires_at, absolute_expires_at)
+       VALUES ($1, $2, 'TENANT_MEMBER', $3, now() + interval '30 minutes', now() + interval '12 hours') RETURNING id`,
+      [account, randomBytes(32), tenant],
+    );
+    const successor = await rotateSessionRow(asSessionDb(db), session.rows[0]!.id, randomBytes(32), IDLE_MS);
+    expect(successor).not.toBeNull();
+    expect(successor!.activeTenantId).toBe(tenant);
+    expect(successor!.accountId).toBe(account);
+    await expect(db.query("UPDATE iam.sessions SET active_tenant_id = $2 WHERE id = $1", [successor!.id, randomUUID()])).rejects.toMatchObject({
+      code: "23503",
+      constraint: "sessions_active_membership_fkey",
+    });
   });
 });

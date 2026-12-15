@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { errorResponseRef } from "../../../http/error-response.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
+import { requireRecentMfa } from "../../auth/auth-plugin.ts";
 import { tenantScopeOf } from "../../auth/tenant-scope.ts";
 import {
   CREATE_FIELDS,
@@ -33,7 +34,8 @@ import type { InspectionService } from "./inspection-service.ts";
  * - PATCH /:id (SUPER_ADMIN, INSPECTOR no seu escopo): campos de conteúdo + `rowVersion`;
  * - POST /:id/archive e /:id/unarchive (idem): corpo só `{ rowVersion }` — o destino do
  *   desarquivamento é o status guardado pelo banco, nunca um valor do cliente;
- * - DELETE /:id?rowVersion=n: exclusão LÓGICA, somente SUPER_ADMIN (INSPECTOR → 403).
+ * - DELETE /:id?rowVersion=n: exclusão LÓGICA, somente SUPER_ADMIN (INSPECTOR → 403), nível N4
+ *   (P1.5.2.5.3): elevação MFA recente da sessão (`recentMfa: true`), reconferida na transação.
  * - 404 fora do escopo ou excluída; 409 versão desatualizada ou estado incompatível.
  */
 
@@ -48,8 +50,11 @@ export interface InspectionRouteOptions {
 }
 
 const MEMBER_POLICY = { requirePrincipal: { allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN", "INSPECTOR"] } } as const;
-/** Exclusão lógica: só SUPER_ADMIN (INSPECTOR → 403 pela política, antes de qualquer consulta). */
-const ADMIN_POLICY = { requirePrincipal: { allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN"] } } as const;
+/**
+ * Exclusão lógica: só SUPER_ADMIN (INSPECTOR → 403 pela política, antes de qualquer consulta) e N4
+ * (P1.5.2.5.3): sem elevação MFA recente → 403 MFA_ELEVATION_REQUIRED. Única rota N4 nesta etapa.
+ */
+const ADMIN_POLICY = { requirePrincipal: { allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN"] }, recentMfa: true } as const;
 
 const nullableString = (maxLength: number) => ({ type: ["string", "null"], maxLength }) as const;
 const nullableInteger = { type: ["integer", "null"] } as const;
@@ -407,7 +412,7 @@ export const inspectionRoutes: FastifyPluginAsync<InspectionRouteOptions> = asyn
     async (request, reply) => {
       const scope = tenantScopeOf(request);
       if (!options.service) throw unavailable();
-      await options.service.remove(scope, request.params.id, parseRowVersionQuery(request.query));
+      await options.service.remove(scope, request.params.id, parseRowVersionQuery(request.query), requireRecentMfa(request));
       return reply.code(204).send();
     },
   );

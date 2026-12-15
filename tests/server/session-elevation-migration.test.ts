@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS_DIR, listMigrationFiles } from "../../server/src/infra/database/migrations.ts";
+import { SESSION_REVOKED_REASONS } from "../../server/src/modules/auth/session/session-repository.ts";
 
 /**
  * P1.5.2.5.2 — migrations da elevação MFA e do gerenciamento de sessões, pelo TEXTO (sem banco):
@@ -221,6 +222,12 @@ describe("migration B — allow-session-management-events (texto)", () => {
     const at = text.indexOf("ADD CONSTRAINT sessions_revoked_reason_check");
     return quoted(text.slice(at, text.indexOf("));", at)));
   };
+
+  it("B4: SESSION_REVOKED_REASONS tem exatamente os motivos do CHECK vigente (última migration que o define)", async () => {
+    const ups = (await listMigrationFiles()).map((file) => executable(readFileSync(path.join(MIGRATIONS_DIR, `${file}.sql`), "utf8").split(/^\s*--[\s-]*down\s+migration/im)[0]!));
+    const latest = ups.filter((up) => up.includes("ADD CONSTRAINT sessions_revoked_reason_check")).at(-1)!;
+    expect([...SESSION_REVOKED_REASONS].sort()).toEqual(reasonsOf(latest).sort());
+  });
 
   it("CHECK e política são superconjuntos do M5; Down restaura exatamente os anteriores", async () => {
     const { up, down } = await migration("allow-session-management-events");

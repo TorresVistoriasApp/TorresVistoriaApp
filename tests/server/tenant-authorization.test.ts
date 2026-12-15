@@ -329,7 +329,7 @@ describe("helpers sobre requisição montada (unidade)", () => {
     const url = "/api/v1/vistoria/x";
     const authPolicy = validateRouteAuthConfig({ method: "GET", url, config: { auth } as never }, { allowCsrfExemptions: false });
     const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
-    const context: RequestAuthContext = { product: "vistoria", session: null, principal };
+    const context: RequestAuthContext = { product: "vistoria", session: null, principal, recentMfa: null };
     const request = { method: "GET", routeOptions: { url, config: { authPolicy } }, auth: context, log } as unknown as FastifyRequest;
     return { request, log };
   }

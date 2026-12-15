@@ -1,5 +1,5 @@
 import type { TenantRole } from "../principal/load-principal.ts";
-import { MS, SESSION_COLUMNS, toRecord, type SessionDb, type SessionRecord, type SessionRow } from "./session-repository.ts";
+import { LOCKED_SESSION_ACCOUNT_SQL, MS, SESSION_COLUMNS, toRecord, type SessionDb, type SessionRecord, type SessionRow } from "./session-repository.ts";
 
 /**
  * Seleção e troca da empresa ativa (P1.3.6.1). Só repositório: sem rotas.
@@ -91,6 +91,10 @@ export async function listSelectableTenants(db: SessionDb, input: ListSelectable
  *    (só o hash), mesma família, mesmo MFA, mesma expiração ABSOLUTA, nova
  *    inatividade limitada pela absoluta, e a nova empresa ativa (a FK
  *    `sessions_active_membership_fkey` ainda confere o par conta/empresa).
+ *    P1.5.2.5.3: copia `client_label` da sessão anterior (no banco, nunca do
+ *    cliente); NÃO copia a prova do login com MFA nem herda elevação: a revogação
+ *    da anterior (`tenant_changed`) revoga as elevações dela no mesmo instante
+ *    (gatilho sessions_revoke_mfa_elevations) e a sucessora nasce sem nenhuma.
  * 3. `audit`: grava `tenant_switched` com sessão anterior/nova e empresa
  *    anterior/nova. Só identificadores; nada de token.
  *
@@ -100,11 +104,15 @@ export async function listSelectableTenants(db: SessionDb, input: ListSelectable
  * Concorrência: duas trocas com a mesma sessão disputam o lock da linha; a
  * segunda reavalia `revoked_at IS NULL`, não encontra nada, não cria sucessora
  * nem auditoria. Resultado: no máximo uma sucessora.
+ *
+ * Com o gerenciamento de sessões (A1 da P1.5.2.5.3): a conta é travada FOR SHARE
+ * ANTES da sessão (LOCKED_SESSION_ACCOUNT_SQL), em série com a revogação, que a
+ * trava FOR NO KEY UPDATE. A sucessora não escapa de uma revogação concorrente.
  */
 export const SWITCH_ACTIVE_TENANT_SQL = `WITH previous AS (
     UPDATE iam.sessions AS s
        SET revoked_at = now(), revoked_reason = 'tenant_changed'
-      FROM iam.accounts a
+      FROM ${LOCKED_SESSION_ACCOUNT_SQL}
      WHERE s.id = $1
        AND a.id = s.account_id
        AND a.status = 'active'
@@ -129,14 +137,14 @@ export const SWITCH_ACTIVE_TENANT_SQL = `WITH previous AS (
            )
     RETURNING s.id AS previous_session_id, s.account_id, s.family_id, s.principal_type,
               s.active_tenant_id AS previous_tenant_id, s.mfa_verified_at, s.absolute_expires_at,
-              s.user_agent_hash, s.ip_hash
+              s.user_agent_hash, s.ip_hash, s.client_label
   ),
   successor AS (
     INSERT INTO iam.sessions AS s
       (account_id, family_id, token_hash, principal_type, active_tenant_id, mfa_verified_at,
-       idle_expires_at, absolute_expires_at, user_agent_hash, ip_hash)
+       idle_expires_at, absolute_expires_at, user_agent_hash, ip_hash, client_label)
     SELECT account_id, family_id, $3, principal_type, $2::uuid, mfa_verified_at,
-           LEAST(now() + ${MS("$4")}, absolute_expires_at), absolute_expires_at, user_agent_hash, ip_hash
+           LEAST(now() + ${MS("$4")}, absolute_expires_at), absolute_expires_at, user_agent_hash, ip_hash, client_label
       FROM previous
     RETURNING ${SESSION_COLUMNS}
   ),

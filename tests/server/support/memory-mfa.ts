@@ -21,6 +21,9 @@ import type {
  * - Métodos que travam ou alteram dados exigem ser chamados DENTRO da transação ativa.
  * - `calls`: ordem das chamadas (para conferir a ordem de travas).
  * - `setHook`: executa antes de cada método (injeção de falhas e pausas).
+ * - `setSqlHandler` (P1.5.2.5.3): responde ao SQL DIRETO de outros repositórios (desafio, sessão, elevação)
+ *   na mesma conexão e transação; sem manipulador, SQL direto continua recusado. O manipulador recebe se a
+ *   instrução veio da transação ativa.
  */
 
 export interface MemoryAccount {
@@ -87,6 +90,9 @@ interface State {
 
 export type MemoryHook = (method: keyof MfaRepository) => void | Promise<void>;
 
+/** Resposta do teste ao SQL direto (P1.5.2.5.3). */
+export type MemorySqlHandler = (text: string, values: unknown[], inTransaction: boolean) => Promise<{ rows: unknown[] }> | { rows: unknown[] };
+
 /** Erro com SQLSTATE simulado (o que o gatilho/restrição do banco faria). */
 export class SimulatedDatabaseError extends Error {
   readonly sqlState: string;
@@ -121,13 +127,21 @@ export function createMemoryMfa(initialNowMs = Date.UTC(2026, 11, 11, 15, 0, 7))
   const calls: Array<keyof MfaRepository> = [];
   const stats = { committed: 0, rolledBack: 0 };
   let hook: MemoryHook | null = null;
+  let sqlHandler: MemorySqlHandler | null = null;
+
+  const sql = (inTransaction: boolean) =>
+    async function <Row extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<Row>> {
+      if (!sqlHandler) return sqlNotSupported<Row>();
+      const result = await sqlHandler(text, values ?? [], inTransaction);
+      return { rows: result.rows, rowCount: result.rows.length } as unknown as QueryResult<Row>;
+    };
 
   const db: Pick<Database, "query" | "transaction"> = {
-    query: sqlNotSupported,
+    query: sql(false),
     async transaction<T>(work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
       if (activeTx) throw new Error("memory-mfa: transação aninhada.");
       const snapshot = cloneState(state);
-      const tx: DatabaseTransaction = { query: sqlNotSupported };
+      const tx: DatabaseTransaction = { query: sql(true) };
       activeTx = tx;
       try {
         const result = await work(tx);
@@ -466,6 +480,9 @@ export function createMemoryMfa(initialNowMs = Date.UTC(2026, 11, 11, 15, 0, 7))
     },
     setHook(next: MemoryHook | null) {
       hook = next;
+    },
+    setSqlHandler(next: MemorySqlHandler | null) {
+      sqlHandler = next;
     },
     addAccount(input: Partial<Omit<MemoryAccount, "id">> = {}): string {
       const id = randomUUID();

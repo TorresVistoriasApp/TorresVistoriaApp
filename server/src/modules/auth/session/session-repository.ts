@@ -19,26 +19,32 @@ import type { PrincipalType } from "../products.ts";
 
 export type SessionDb = Pick<Database, "query">;
 
-export type SessionRevokedReason =
-  | "logout"
-  | "logout_all"
-  | "password_changed"
-  | "password_reset"
-  | "account_disabled"
-  | "account_deleted"
-  | "role_changed"
-  | "tenant_changed"
-  | "mfa_elevated"
-  | "rotated"
-  | "admin"
+/** Os MESMOS motivos do CHECK `sessions_revoked_reason_check` (um teste compara com a migration vigente). */
+export const SESSION_REVOKED_REASONS = [
+  "logout",
+  "logout_all",
+  "password_changed",
+  "password_reset",
+  "account_disabled",
+  "account_deleted",
+  "role_changed",
+  "tenant_changed",
+  "mfa_elevated",
+  "rotated",
+  "admin",
   /**
    * Permitido pelo CHECK (migration add-session-family), mas sem gravação
    * automática desde a P1.3.3B.2. Reservado a uma revogação manual/administrativa
    * de família (`revokeSessionFamily`) decidida fora do fluxo de requisição.
    */
-  | "token_reuse"
+  "token_reuse",
   /** MFA da conta alterado (ativado ou desativado): revoga as OUTRAS sessões (D13, P1.5.2.3; CHECK de create-iam-mfa). */
-  | "mfa_changed";
+  "mfa_changed",
+  /** A própria conta revogou esta sessão a partir de outra (P1.5.2.5.3; CHECK de allow-session-management-events). */
+  "user_revoked",
+] as const;
+
+export type SessionRevokedReason = (typeof SESSION_REVOKED_REASONS)[number];
 
 export interface SessionRecord {
   id: string;
@@ -243,10 +249,29 @@ export async function touchSession(
 // Rotação
 // ---------------------------------------------------------------------------
 
+/**
+ * Conta da sessão `$1`, ativa e travada FOR SHARE, para a cláusula FROM do UPDATE que substitui a sessão
+ * (rotação e troca de empresa; A1 da P1.5.2.5.3).
+ *
+ * Por que: a FK da sucessora só toma KEY SHARE na conta, que NÃO conflita com a trava do gerenciamento de
+ * sessões (FOR NO KEY UPDATE). Sem esta trava, a sucessora criada durante uma revogação escaparia dela.
+ * A linha da sessão só chega ao UPDATE pelo join com a conta já travada, então a ordem é conta → sessão:
+ * - substituição primeiro: a revogação espera a conta; as instruções seguintes dela já veem a sucessora;
+ * - revogação primeiro: a substituição espera a conta e, ao atualizar a sessão, relê `revoked_at` e não
+ *   encontra nada (nenhuma sucessora é criada).
+ */
+export const LOCKED_SESSION_ACCOUNT_SQL = `(
+             SELECT acc.id, acc.status
+               FROM iam.accounts acc
+              WHERE acc.id = (SELECT own.account_id FROM iam.sessions own WHERE own.id = $1)
+                AND acc.status = 'active'
+                FOR SHARE OF acc
+           ) AS a`;
+
 export const ROTATE_SESSION_SQL = `WITH previous AS (
     UPDATE iam.sessions AS s
        SET revoked_at = now(), revoked_reason = 'rotated'
-      FROM iam.accounts a
+      FROM ${LOCKED_SESSION_ACCOUNT_SQL}
      WHERE s.id = $1
        AND a.id = s.account_id
        AND a.status = 'active'
@@ -254,20 +279,26 @@ export const ROTATE_SESSION_SQL = `WITH previous AS (
        AND s.idle_expires_at > now()
        AND s.absolute_expires_at > now()
     RETURNING s.account_id, s.family_id, s.principal_type, s.active_tenant_id, s.mfa_verified_at,
-              s.absolute_expires_at, s.user_agent_hash, s.ip_hash
+              s.absolute_expires_at, s.user_agent_hash, s.ip_hash, s.client_label
   )
   INSERT INTO iam.sessions AS s
     (account_id, family_id, token_hash, principal_type, active_tenant_id, mfa_verified_at,
-     idle_expires_at, absolute_expires_at, user_agent_hash, ip_hash)
+     idle_expires_at, absolute_expires_at, user_agent_hash, ip_hash, client_label)
   SELECT account_id, family_id, $2, principal_type, active_tenant_id, mfa_verified_at,
-         LEAST(now() + ${MS("$3")}, absolute_expires_at), absolute_expires_at, user_agent_hash, ip_hash
+         LEAST(now() + ${MS("$3")}, absolute_expires_at), absolute_expires_at, user_agent_hash, ip_hash, client_label
     FROM previous
   RETURNING ${SESSION_COLUMNS}`;
 
 /**
  * Revoga a sessão atual (`rotated`) e cria a sucessora com novo token, numa
- * única instrução. A sucessora herda família, principal, empresa, MFA e a
- * expiração ABSOLUTA (rotacionar não prolonga a vida da sessão).
+ * única instrução. A sucessora herda família, principal, empresa, MFA, o rótulo
+ * do dispositivo (`client_label`, copiado da sessão anterior no banco, nunca do
+ * cliente) e a expiração ABSOLUTA (rotacionar não prolonga a vida da sessão).
+ *
+ * P1.5.2.5.3: a sucessora NÃO copia a prova do login com MFA (`mfa_challenge_id`,
+ * `mfa_factor_id`, `mfa_totp_step`, `mfa_recovery_code_id`: o CHECK do banco aceita
+ * os quatro nulos com `mfa_verified_at` preenchido) nem elevações: revogar a anterior
+ * revoga as elevações dela (gatilho sessions_revoke_mfa_elevations).
  *
  * Concorrência: duas rotações da mesma sessão disputam o lock da linha; a
  * segunda reavalia `revoked_at IS NULL`, não encontra nada e não insere.

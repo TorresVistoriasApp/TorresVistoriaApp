@@ -17,6 +17,7 @@ import {
   type TenantRole,
 } from "./principal/load-principal.ts";
 import { routeAuthPolicyOf, type RouteAuthPolicy } from "./route-auth-policy.ts";
+import { authorizeRecentMfa, mfaElevationRequired, type RecentMfaGrant, type RecentMfaService } from "./session/recent-mfa.ts";
 import type { IssuedSession, SessionPrincipal, SessionService } from "./session/session-service.ts";
 
 /**
@@ -34,7 +35,8 @@ import type { IssuedSession, SessionPrincipal, SessionService } from "./session/
  *   1. CSRF (métodos mutáveis);
  *   2. sessão (rotas com `requireSession` ou `requirePrincipal`);
  *   3. identidade no banco (`loadPrincipal`, rotas com `requirePrincipal`);
- *   4. allowlist: tipo validado fora de `allow` → 403 FORBIDDEN.
+ *   4. allowlist: tipo validado fora de `allow` → 403 FORBIDDEN;
+ *   5. N4 (`recentMfa`, P1.5.2.5.3): elevação MFA recente da sessão → senão 403 MFA_ELEVATION_REQUIRED.
  * Nenhuma decisão usa o tipo declarado na sessão antes da validação no banco.
  *
  * Métodos: só GET, HEAD e OPTIONS são seguros; qualquer outro (inclusive
@@ -55,6 +57,8 @@ export interface RequestAuthContext {
   session: SessionPrincipal | null;
   /** Identidade validada no banco E aceita pela allowlist da rota. Só em rotas com `requirePrincipal`. */
   principal: AuthenticatedPrincipal | null;
+  /** Direito N4 da requisição (rotas com `recentMfa: true`); reconferido na transação da operação. */
+  recentMfa: RecentMfaGrant | null;
 }
 
 declare module "fastify" {
@@ -71,6 +75,8 @@ export interface AuthPluginOptions {
   sessions: SessionService | null;
   /** `null` sem banco: rotas com `requirePrincipal` respondem 503. */
   principals: PrincipalLoader | null;
+  /** N4 (P1.5.2.5.3). `null`/ausente sem banco: rotas com `recentMfa` respondem 503. */
+  recentMfa?: RecentMfaService | null;
 }
 
 const unauthenticated = () => new HttpError(401, "UNAUTHORIZED", "Autenticação necessária.");
@@ -102,6 +108,7 @@ function setCookieName(header: string): string {
 
 export function registerAuth(app: FastifyInstance, options: AuthPluginOptions): void {
   const { config, sessions, principals } = options;
+  const recentMfaService = options.recentMfa ?? null;
   const allowCsrfExemptions = options.environment === "test";
   const cookieProducts = new Map<string, AuthProduct>(
     AUTH_PRODUCTS.map((product) => [config.products[product].cookieName.toLowerCase(), product]),
@@ -117,7 +124,7 @@ export function registerAuth(app: FastifyInstance, options: AuthPluginOptions): 
 
   app.addHook("onRequest", async (request, reply) => {
     const product = routeProduct(request);
-    request.auth = { product, session: null, principal: null };
+    request.auth = { product, session: null, principal: null, recentMfa: null };
 
     // Rota inexistente: segue para o 404 (nenhuma regra de sessão/CSRF se aplica).
     if (request.is404) return;
@@ -154,7 +161,25 @@ export function registerAuth(app: FastifyInstance, options: AuthPluginOptions): 
     if (policy.allow) {
       request.auth.principal = await resolveAllowedPrincipal(request, request.auth.session, policy);
     }
+    if (policy.recentMfa) request.auth.recentMfa = await resolveRecentMfa(request, request.auth.session);
   });
+
+  /**
+   * N4: só DEPOIS da sessão (e da identidade, quando a rota a exige). Leitura sem trava; a operação reconfere
+   * na própria transação (`confirmRecentMfa`). Recusa → 403 genérico; o motivo vai só para o log.
+   */
+  async function resolveRecentMfa(request: FastifyRequest, session: SessionPrincipal): Promise<RecentMfaGrant> {
+    if (!recentMfaService) throw new HttpError(503, "SERVICE_UNAVAILABLE", "Serviço temporariamente indisponível.");
+    const { grant, state } = await authorizeRecentMfa({ service: recentMfaService, environment: options.environment, session });
+    if (!grant) {
+      request.log.info(
+        { code: "MFA_ELEVATION_REQUIRED", factorActive: state.factorActive, method: request.method, route: request.routeOptions.url, product: session.product },
+        "recent mfa elevation required",
+      );
+      throw mfaElevationRequired();
+    }
+    return grant;
+  }
 
   // Barreira final: `Set-Cookie` de sessão só sai de rota não isenta do mesmo produto,
   // mesmo que o handler escreva o cabeçalho diretamente (sem os helpers).
@@ -270,6 +295,17 @@ export function requirePrincipal(request: FastifyRequest): AuthenticatedPrincipa
   const principal = request.auth?.principal;
   if (!principal) throw unauthenticated();
   return principal;
+}
+
+/**
+ * Direito N4 JÁ verificado nesta requisição (rota com `recentMfa: true`), para a reconferência na transação
+ * da operação (`confirmRecentMfa`). Rota sem `recentMfa` → RouteAuthorizationConfigError (500); sem direito → 403.
+ */
+export function requireRecentMfa(request: FastifyRequest): RecentMfaGrant {
+  if (!routeAuthPolicyOf(request)?.recentMfa) misconfigured(request, "requireRecentMfa", "a política da rota não declara recentMfa: true");
+  const grant = request.auth?.recentMfa;
+  if (!grant) throw mfaElevationRequired();
+  return grant;
 }
 
 /** Principal restrito a um tipo (o TypeScript enxerga os campos daquele tipo). */

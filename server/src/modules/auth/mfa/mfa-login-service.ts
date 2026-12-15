@@ -4,6 +4,7 @@ import type { AttemptKeys } from "../login/attempt-keys.ts";
 import { createLoginSession, findLoginAccountById, type CreatedLoginSession, type LoginAccountFacts, type LoginMfaProof } from "../login/login-repository.ts";
 import { decideLoginIdentity, type LoginIdentity, type LoginMfaChallenges } from "../login/login-service.ts";
 import type { AuthProduct } from "../products.ts";
+import { insertMfaElevation, MFA_ELEVATION_TTL_MS } from "../session/session-elevation-repository.ts";
 import type { IssuedSession, SessionPrincipal } from "../session/session-service.ts";
 import { generateSessionToken, hashSessionToken, isWellFormedSessionToken, type RandomSource } from "../session/session-token.ts";
 import {
@@ -31,8 +32,11 @@ import { createMfaVerifier } from "./mfa-verification.ts";
  *    Na MESMA transação: trava o desafio → trava o fator → confere TOTP (bloqueio de reuso) ou consome um
  *    código de recuperação → refaz a identidade pelos fatos do banco → cria a sessão com `mfa_verified_at`
  *    e a prova (desafio, fator, passo ou código); a criação CONSOME o desafio no banco (gatilho
- *    sessions_mfa_proof, P1.5.2.5.2) → revoga a sessão anterior do cookie, se for da mesma conta → audita.
- *    Qualquer erro no meio desfaz tudo (nenhum código gasto, nenhum desafio consumido, nenhuma sessão).
+ *    sessions_mfa_proof, P1.5.2.5.2) → revoga a sessão anterior do cookie, se for da mesma conta → ELEVAÇÃO
+ *    inicial de 10 min (`source = 'login'`, com a MESMA prova gravada na sessão; P1.5.2.5.3) → audita
+ *    (`mfa_verified`/`mfa_recovery_used` e `mfa_elevated`).
+ *    Qualquer erro no meio desfaz tudo (nenhum código gasto, nenhum desafio consumido, nenhuma sessão, nenhuma
+ *    elevação).
  *    Código errado ou reutilizado: a transação grava SÓ a tentativa no desafio, a falha da conta e
  *    `mfa_failed` (e `mfa_lockout` na 5ª falha da janela).
  *
@@ -231,12 +235,28 @@ export function createMfaLoginService(options: MfaLoginServiceOptions): MfaLogin
             throw error;
           });
           if (!created) throw new LoginAbort("account_not_eligible");
+          // 6. elevação inicial (P1.5.2.5.3): a prova é a MESMA gravada na sessão (o gatilho de prova exige
+          //    igualdade exata: desafio, fator e passo ou código). Falha aqui desfaz a sessão, o consumo do
+          //    desafio e a prova (mesma transação). Nada de segredo: só identificadores.
+          await insertMfaElevation(tx, {
+            sessionId: created.record.id,
+            accountId: challenge.accountId,
+            ttlMs: MFA_ELEVATION_TTL_MS,
+            proof: {
+              source: "login",
+              factorId: mfaProof.factorId,
+              loginChallengeId: mfaProof.challengeId,
+              totpStep: mfaProof.totpStep,
+              recoveryCodeId: mfaProof.recoveryCodeId,
+            },
+          });
           await repo.recordEvent(tx, {
             accountId: challenge.accountId,
             event: proof.type === "totp" ? "mfa_verified" : "mfa_recovery_used",
             ipHash,
             sessionId: created.record.id,
           });
+          await repo.recordEvent(tx, { accountId: challenge.accountId, event: "mfa_elevated", ipHash, sessionId: created.record.id });
           return {
             ok: true,
             issued: { token, principal: toPrincipal(input.product, created) },

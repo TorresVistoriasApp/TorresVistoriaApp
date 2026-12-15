@@ -682,8 +682,8 @@ Nada é apagado.
 - **Não protege contra uma API comprometida:** ela pode avançar o passo ou marcar um código como usado sem
   conhecê-lo.
 
-**Pendente (P1.5.2.5.3):** a elevação inicial de 10 min criada pelo login com MFA (fonte `login`, na mesma
-transação) ainda não é gravada pelo serviço. O banco já aceita.
+**Implementado na P1.5.2.5.3:** o login com MFA grava a elevação inicial de 10 min (fonte `login`) na mesma
+transação. Ver "API da elevação e das sessões (P1.5.2.5.3)".
 
 ### Eventos e motivos (migration `allow-session-management-events`)
 
@@ -698,7 +698,8 @@ transação) ainda não é gravada pelo serviço. O banco já aceita.
   "Safari · iOS"), de 1 a 64 caracteres, sem caracteres de controle, opcional.
 - Nunca o User-Agent completo nem IP. É só informativo: **não** é fator de autenticação.
 - O papel de execução grava o rótulo na criação da sessão (`INSERT` da tabela) e não o altera depois. A
-  rotação e a troca de empresa devem copiá-lo (P1.5.2.5.4).
+  rotação e a troca de empresa copiam o rótulo da sessão anterior, no próprio SQL, desde a P1.5.2.5.3.
+- Ainda não há derivação do rótulo no login: sessões novas nascem com `NULL` (pendência).
 
 ### Risco temporário: `mfa_verified_at`
 
@@ -714,6 +715,218 @@ O papel de execução tem `INSERT` na tabela inteira de `iam.sessions`.
   testes existentes.
 - A elevação **não** depende de `mfa_verified_at`: a de login exige a prova gravada na sessão.
 
+## API da elevação e das sessões (P1.5.2.5.3)
+
+### Matriz de níveis
+
+| Nível | Exigência | Onde |
+| --- | --- | --- |
+| N1 | sessão válida | `requireSession` |
+| N2 | N1 + identidade, papel e empresa validados no banco | `requirePrincipal` |
+| N3 | N2 + login concluído com MFA (`mfa_verified_at`) | D2/B2 em `loadPrincipal` |
+| N4 | N3 + elevação MFA recente **desta** sessão | `recentMfa: true` + reconferência na transação |
+| N5 | N4 + prova adicional consumida pela operação | ainda sem rota |
+
+- **Rota N4 nesta etapa:** só `DELETE /api/v1/vistoria/inspections/:id` (exclusão lógica, SUPER_ADMIN). Um
+  teste de inventário garante que nenhuma outra rota declara `recentMfa`.
+- **Ambiente** (decisão da P1.5.2.5.3):
+  - em production, N4 sempre exige elevação;
+  - fora de production, conta **sem** fator ativo passa com N2;
+  - conta com fator ativo exige elevação em qualquer ambiente;
+  - ambiente desconhecido é tratado como production.
+
+### Elevação inicial no login (bloco A)
+
+Tudo numa transação do `mfa-login-service`:
+
+1. trava o desafio, depois o fator;
+2. confere a prova;
+3. cria a sessão com a prova, o que consome o desafio;
+4. grava a elevação `login` com a **mesma** prova (desafio, fator e passo ou código), por 10 min;
+5. grava os eventos `mfa_verified` ou `mfa_recovery_used`, e depois `mfa_elevated`.
+
+O gatilho de prova exige igualdade exata com a prova da sessão. Qualquer falha desfaz tudo: sessão, consumo do
+desafio, passo TOTP, código de recuperação e eventos.
+
+### Elevação posterior (bloco B)
+
+`POST /api/v1/vistoria/session/mfa/elevation` (N1), corpo `{ code }` ou `{ recoveryCode }`. Serviço:
+`mfa-elevation-service.ts`.
+
+1. Leitura dos limites de falha (os mesmos do login com MFA).
+2. Na transação, trava o fator ativo e confere os limites de novo.
+3. Confere a prova:
+   - TOTP: o passo precisa ser **maior** que o último, e é gravado;
+   - código de recuperação: é consumido.
+4. `INSERT` da elevação.
+5. Grava `mfa_elevated` (e também `mfa_recovery_used`, se a prova foi um código).
+
+O banco reconfere tudo na escrita:
+
+- a guarda trava a sessão FOR SHARE e exige sessão ativa da mesma conta e fator ativo;
+- a prova precisa ter sido gravada há no máximo 30 s;
+- o UNIQUE impede reaproveitar uma prova.
+
+Respostas:
+
+| Situação | Resposta |
+| --- | --- |
+| Elevação concedida | 200 `{ elevation: { expiresAt, recoveryCodesRemaining } }` |
+| Código inválido, já usado ou conta sem fator ativo | 403 `MFA_INVALID` (genérico) |
+| Sessão revogada ou expirada no meio da operação (rollback; o código de recuperação **não** é gasto) | 401 |
+| Limite de falhas excedido | 429 |
+| Chaves do MFA ausentes | 503 |
+
+### N4 sem TOCTOU (bloco C)
+
+1. **Requisição:** o plugin de autenticação lê o estado (`READ_RECENT_MFA_STATE_SQL`, relógio do banco) depois
+   da sessão e da identidade.
+   - Sem direito: 403 `MFA_ELEVATION_REQUIRED` antes do handler.
+   - Com direito: `authorizeRecentMfa` emite um `RecentMfaGrant`; cópias e objetos forjados são recusados. A
+     função lê o estado do banco e deriva o rigor do ambiente: o chamador não informa nenhum dos dois. Só o
+     plugin a usa, regra conferida por `recent-mfa-architecture.test.ts` (texto do código, não barreira de
+     execução).
+2. **Operação:** `confirmRecentMfa(tx, grant)` roda **dentro** da transação da operação, antes de qualquer
+   trava ou escrita dela, em instruções separadas e nesta ordem: sessão FOR SHARE
+   (`LOCK_ACTIVE_SESSION_SQL`), elevação FOR SHARE (`LOCK_RECENT_MFA_ELEVATION_SQL`).
+   - **Revogação durante a operação:** revogar a sessão ou a elevação espera o COMMIT da operação, porque o
+     UPDATE conflita com o FOR SHARE.
+   - **Revogação antes da operação:** se a revogação já foi confirmada, a linha não volta, a operação recebe
+     403 e há rollback.
+   - **Fora de production, sem elevação:** com a sessão já travada, outra instrução confirma que a conta continua
+     sem fator ativo.
+3. **Validade:**
+   - elevação não revogada e `expires_at > clock_timestamp()`;
+   - da sessão **e** da conta pedidas;
+   - sessão ativa nos dois prazos;
+   - conta `active`;
+   - fator da elevação ainda ativo.
+
+### Gerenciamento de sessões (bloco D)
+
+| Endpoint | Nível |
+| --- | --- |
+| `GET /api/v1/vistoria/session/sessions` | N1 |
+| `POST /api/v1/vistoria/session/sessions/:sessionId/revoke` | N4 com MFA; senha atual sem MFA |
+| `POST /api/v1/vistoria/session/sessions/revoke-others` | N4 com MFA; senha atual sem MFA |
+
+- **Identificador:** `iam.sessions.id` (UUID interno). Token e hash nunca saem.
+- **Listagem:** só sessões ativas da conta no produto. Campos: `id`, `current`, datas, `clientLabel` e
+  `mfaVerified`. Sem hash, IP, User-Agent, família ou prova MFA.
+- **Isolamento:** todo SQL filtra pela conta da sessão validada e pelos tipos de principal do produto. Sessão de
+  outra conta responde 404, igual a sessão inexistente.
+- **Reautenticação sem MFA:** `{ password }`, conferida com os **mesmos** limites do login (`login_email` pela
+  conta e `login_ip`), contados antes do Argon2id e fora da transação. Com MFA, a senha não substitui a
+  elevação.
+- **Transação:**
+  1. trava a conta (`FOR NO KEY UPDATE`): em série com outras revogações da conta, com o cadastro de MFA e com
+     a troca de empresa e a rotação;
+  2. lê o fator ativo numa instrução **posterior** à trava. Em READ COMMITTED, a instrução que espera usa o
+     snapshot de antes da espera e não veria um fator ativado nesse intervalo:
+     - com fator: trava FOR SHARE a sessão atual e depois a elevação válida;
+     - sem fator: a senha já conferida vale, e a sessão atual é travada FOR SHARE;
+     - fator ativado entre a senha e a trava: exige elevação;
+     - fator desativado entre a pré-verificação e a trava: exige a senha, que não foi conferida (403; o cliente
+       repete com ela);
+  3. revoga e audita numa instrução.
+- **Sessões sucessoras:** troca de empresa e rotação trocam o `id` e mantêm a `family_id`.
+  - A revogação individual alcança a sessão ativa da **família** do alvo, então um `id` já substituído ainda
+    encerra a sessão em uso. `session_revoked` aponta a sessão de fato revogada.
+  - A substituição trava a conta FOR SHARE **antes** da sessão (`LOCKED_SESSION_ACCOUNT_SQL`). Se ela começou
+    primeiro, a revogação espera e vê a sucessora. Se a revogação começou primeiro, a substituição espera e não
+    cria nada. A FK não bastaria: `KEY SHARE` não conflita com `FOR NO KEY UPDATE`.
+  - Limite: um **login** novo e concorrente não é sucessor de nenhuma sessão (tem credenciais próprias e família
+    própria) e pode terminar depois da revogação, continuando ativo.
+- **Motivo e eventos:** motivo `user_revoked`.
+  - `session_revoked`: `session_id` é a sessão revogada.
+  - `logout_all`: um único evento, só quando algo foi revogado; `session_id` é a sessão que ordenou.
+- **Sessão atual:** nunca é alvo (`id <> atual` no SQL). O endpoint individual também recusa uma antecessora
+  dela (mesma família). Nos dois casos responde 409 `SESSION_IS_CURRENT` (use o logout).
+- **Idempotência:** sessão já encerrada responde 204 sem nova auditoria; "demais" sem outras sessões responde
+  `{ revoked: 0 }`.
+- **Respostas genéricas:**
+
+| Situação | Resposta |
+| --- | --- |
+| Falta elevação | 403 `MFA_ELEVATION_REQUIRED` |
+| Senha ausente, errada ou inutilizável | 403 `REAUTHENTICATION_REQUIRED` |
+| Limite excedido | 429 |
+| Sessão atual inativa | 401 |
+| Hasher sobrecarregado | 503 |
+
+### Ordem das travas
+
+| Fluxo | Ordem |
+| --- | --- |
+| Login com MFA | desafio → fator → código → sessão → elevação |
+| Elevação posterior | fator → código → sessão (FOR SHARE, guarda do banco) → elevação |
+| Logout | sessão → elevações (gatilho) |
+| Troca de empresa, rotação | conta (FOR SHARE) → sessão → elevações (gatilho) |
+| Operação N4 | sessão (FOR SHARE) → elevação (FOR SHARE) → dados da operação |
+| Revogação de uma ou das demais | conta (FOR NO KEY UPDATE) → sessão atual → elevação atual → sessões alvo → elevações delas (gatilho) |
+
+Quem trava a sessão e a elevação o faz sempre nesta ordem, então esses fluxos não formam ciclo **entre essas
+linhas**. Isso não é garantia de ausência de deadlock no sistema: instruções que tocam várias linhas, operações
+administrativas e fluxos futuros podem criar outros ciclos. O PostgreSQL os desfaz com 40P01, e a API **não**
+repete a transação (a resposta é 500).
+
+### client_label (bloco E)
+
+- A rotação (`ROTATE_SESSION_SQL`) e a troca de empresa (`SWITCH_ACTIVE_TENANT_SQL`) copiam `client_label`
+  da sessão anterior **no SQL**. Nada vem do cliente, e o CHECK do banco continua valendo.
+- A sucessora **não** copia a prova do login (`mfa_challenge_id`, `mfa_factor_id`, `mfa_totp_step`,
+  `mfa_recovery_code_id`) e **não** herda elevação: revogar a anterior revoga as elevações dela (gatilho), e a
+  nova nasce sem nenhuma.
+- `mfa_verified_at` continua copiado sem prova (política aprovada, inalterada).
+
+### Testes (P1.5.2.5.3)
+
+Unitários:
+
+- `recent-mfa.test.ts`: política, matriz, decisão por ambiente, reconferência, SQL e plugin;
+- `recent-mfa-architecture.test.ts`: emissão do direito N4, reconferência obrigatória e regras de trava no texto
+  do SQL;
+- `session-elevation-migration.test.ts`: `SESSION_REVOKED_REASONS` igual ao CHECK vigente;
+- `mfa-elevation.test.ts`: blocos A e B, com o banco do MFA em memória;
+- `session-management.test.ts`: bloco D (serviço, reautenticação e rotas) e SQL do bloco E;
+- `inspection-lifecycle-routes.test.ts`: N4 no DELETE.
+
+Integração (PostgreSQL, wrapper aprovado), acrescentados a `session-elevation.integration.test.ts`; o caso M3
+(rotação com todas as migrations) está em `tenancy-migration.integration.test.ts`. Cobrem:
+
+- repositórios reais sob o papel de execução;
+- elevação de login com rollback;
+- FOR SHARE × revogação concorrente, nos dois sentidos, inclusive com a revogação pausada entre a trava da
+  sessão e a da elevação (ponto em que a ordem inversa poderia causar 40P01);
+- sucessora × revogação, por troca de empresa e por rotação, com cada lado começando primeiro;
+- MFA ativado e desativado enquanto a revogação espera a conta;
+- isolamento por conta e trava da conta;
+- `client_label` na rotação e na troca de empresa, sem herança de elevação;
+- RLS dos eventos.
+
+**Execução de 2026-12-15** (PostgreSQL local, bancos temporários):
+
+| Verificação | Resultado |
+| --- | --- |
+| Códigos de saída do wrapper, do runner e do Vitest | 0, 0 e 0 |
+| Suítes | 23 aprovadas |
+| Testes | 460 aprovados, 0 falhas, 0 ignorados |
+| A1 (sucessoras), M1 (ordem de travas) e M2 (fator após a espera) | aprovados nos cenários de concorrência executados |
+| M3 (rotação no esquema completo) | aprovado |
+| Deadlock (`40P01`) | nenhum observado durante a execução |
+| Bancos temporários criados pela execução | removidos |
+| `torres_dev` | intacto: mesmos indicadores antes e depois |
+
+Esses resultados valem para os cenários testados; não são garantia para outras combinações de operações.
+
+Limites da validação:
+
+- a ordem antiga de M1 (elevação → sessão) não foi executada para comparação: M1a mostra que a ordem atual
+  funciona no ponto crítico, não que a antiga falhava;
+- M1d não exige que a revogação seja observada em espera; essa cobertura está em M1b e N6;
+- o fluxo HTTP completo (login com MFA, elevação e exclusão de vistoria) ainda não foi testado em conjunto
+  contra PostgreSQL.
+
 ## Próximas etapas
 
 - Pendências da P1.5.2.4:
@@ -723,5 +936,21 @@ O papel de execução tem `INSERT` na tabela inteira de `iam.sessions`.
   - aviso por e-mail no bloqueio;
   - obrigatoriedade das chaves em production;
   - agendamento das limpezas.
-- P1.5.2.5 a P1.5.2.7: elevação de sessão, gestão (inclusive novo lote de códigos), frontend, recuperação
-  administrativa (única forma de desativar um fator).
+- Pendências da P1.5.2.5.3:
+  - derivar `client_label` no login;
+  - telas de elevação e de sessões no frontend (hoje, sem elas, a exclusão de vistoria por conta com MFA exige
+    elevação recente: a do próprio login vale por 10 min);
+  - auditoria específica de falha de reautenticação por senha (hoje só no log);
+  - rotas N5;
+  - B2: a reautenticação por senha consome o mesmo limite do login; quem tem uma sessão roubada pode bloquear
+    temporariamente o login da vítima;
+  - B3: a senha é conferida antes da transação e o hash não é reconferido nela; uma troca de senha nesse
+    intervalo não seria notada (ainda não existe rota de troca de senha);
+  - B5: o log de acesso grava o caminho, que na revogação individual contém o id interno da sessão (não é
+    credencial);
+  - B6: conta, papel, vínculo e fator não ficam travados durante a operação N4; a desativação de um deles pode
+    confirmar no meio dela;
+  - B7: N4 não confere `mfa_verified_at` por si; em production isso vem de `loadPrincipal` (SUPER_ADMIN e
+    administrador da plataforma).
+- P1.5.2.6 e P1.5.2.7: gestão (inclusive novo lote de códigos), frontend, recuperação administrativa (única
+  forma de desativar um fator).
