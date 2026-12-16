@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { AppError, getErrorMessage } from "@/core/errors/app-error";
 import { formatUserFacingError, USER_MESSAGES } from "@/core/errors/user-facing-errors";
 import { sanitizeEmail } from "@/shared/lib/sanitize";
@@ -8,6 +9,7 @@ import { platformAdminService } from "@/core/auth/platform-admin-service";
 import { inspectorAuthService } from "@/core/auth/services/inspector-auth-service";
 import { auditService } from "@/core/audit/audit-service";
 import { finalizeSession } from "@/core/auth/finalize-session";
+import type { SignOutOutcome } from "@/core/auth/supabase/supabase-session-gate";
 import { getAppUrl } from "@/config/env";
 import type { Profile } from "@/core/auth/types";
 import type { ChangePasswordInput } from "@/core/auth/schemas/auth";
@@ -72,11 +74,14 @@ export const authService = {
     await auditService.recordEvent({ action: "LOGIN", entityType: "auth" }).catch(() => undefined);
   },
 
-  async signOut(): Promise<void> {
-    await auditService.recordEvent({ action: "LOGOUT", entityType: "auth" }).catch(() => undefined);
-    const { error } = await db.auth.signOut();
-    if (error) throw new AppError(formatUserFacingError(getErrorMessage(error)));
-    await finalizeSession();
+  async signOut(): Promise<SignOutOutcome> {
+    return finalizeSession(
+      async () => {
+        const { error } = await db.auth.signOut();
+        if (error) throw new AppError(formatUserFacingError(getErrorMessage(error)));
+      },
+      () => auditService.recordEvent({ action: "LOGOUT", entityType: "auth" }),
+    );
   },
 
   async resetPassword(email: string, redirectTo: string, captchaToken?: string): Promise<void> {
@@ -95,6 +100,7 @@ export const authService = {
   },
 
   async completePasswordChange(input: ChangePasswordInput): Promise<void> {
+    const sameSession = captureSession();
     const {
       data: { user },
       error: userError,
@@ -102,7 +108,9 @@ export const authService = {
     if (userError) throw new AppError(formatUserFacingError(getErrorMessage(userError)));
     if (!user) throw new AppError(USER_MESSAGES.notAuthenticated);
 
+    sameSession();
     await authService.updatePassword(input.password);
+    sameSession();
 
     const { error } = await db
       .from("profiles")

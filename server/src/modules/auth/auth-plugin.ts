@@ -17,6 +17,7 @@ import {
   type TenantRole,
 } from "./principal/load-principal.ts";
 import { routeAuthPolicyOf, type RouteAuthPolicy } from "./route-auth-policy.ts";
+import { assertExpectedSession } from "./session/expected-session.ts";
 import { authorizeRecentMfa, mfaElevationRequired, type RecentMfaGrant, type RecentMfaService } from "./session/recent-mfa.ts";
 import type { IssuedSession, SessionPrincipal, SessionService } from "./session/session-service.ts";
 
@@ -158,6 +159,10 @@ export function registerAuth(app: FastifyInstance, options: AuthPluginOptions): 
 
     if (!product || !policy.session) return;
     request.auth.session = await resolveSessionPrincipal(request, reply, product);
+    // Antes da identidade e do handler: a sessão do cookie pode não ser a que a tela mostrava.
+    assertExpectedSession(request, request.auth.session, {
+      required: policy.expectedSessionRequired && isMutatingMethod(request.method),
+    });
     if (policy.allow) {
       request.auth.principal = await resolveAllowedPrincipal(request, request.auth.session, policy);
     }

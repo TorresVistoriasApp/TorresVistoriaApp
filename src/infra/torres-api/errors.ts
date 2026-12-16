@@ -26,6 +26,8 @@ export type TorresApiErrorKind =
   | "rate_limited"
   /** 503: serviço temporariamente indisponível; ver `retryAfterSeconds` se houver. */
   | "unavailable"
+  /** 409 `SESSION_MISMATCH`, ou resposta que chegou depois de a sessão desta aba mudar. Nada foi aplicado aqui. */
+  | "session_changed"
   /** 5xx exceto 503. */
   | "server"
   /** Outros status HTTP de erro. */
@@ -34,6 +36,8 @@ export type TorresApiErrorKind =
   | "network"
   /** Cancelada pelo chamador (`AbortSignal`). */
   | "aborted"
+  /** Login: senha aceita, mas a conta exige o segundo fator. NENHUMA sessão foi criada. */
+  | "mfa_required"
   /** Resposta 2xx fora do contrato esperado. */
   | "invalid_response";
 
@@ -44,10 +48,12 @@ const DEFAULT_MESSAGES: Record<TorresApiErrorKind, string> = {
   not_found: "Recurso não encontrado.",
   rate_limited: "Muitas tentativas. Tente novamente em instantes.",
   unavailable: "Serviço temporariamente indisponível. Tente novamente em instantes.",
+  session_changed: "A sessão mudou em outra aba. Nada foi alterado.",
   server: "Erro interno do servidor. Tente novamente em instantes.",
   http: "Não foi possível concluir a operação.",
   network: "Não foi possível comunicar com o servidor. Verifique sua conexão e tente novamente.",
   aborted: "Operação cancelada.",
+  mfa_required: "Esta conta exige verificação em duas etapas.",
   invalid_response: "Resposta inesperada do servidor.",
 };
 

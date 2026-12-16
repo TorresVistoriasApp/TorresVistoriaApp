@@ -299,7 +299,7 @@ describe("credenciais", () => {
     expect(serializedState).not.toContain(PASSWORD);
     expect(serializedState).not.toContain(EMAIL);
     expect(serializedState).not.toMatch(/token|cookie|password/i);
-    expect(Object.keys(runtime).sort()).toEqual(["controller", "dispose", "queryClient"]);
+    expect(Object.keys(runtime).sort()).toEqual(["controller", "dispose", "endPreviousSession", "queryClient"]);
     expect(runtime.queryClient.getQueryCache().getAll()).toHaveLength(0);
     expect(runtime.queryClient.getMutationCache().getAll()).toHaveLength(0);
   });
@@ -343,7 +343,8 @@ describe("isolamento do Supabase (fecho de imports executáveis de src/app/torre
     return { files: [...files].map((file) => path.relative(SRC, file).split(path.sep).join("/")), external: [...external] };
   }
 
-  it("não chega ao Supabase, aos providers atuais, ao queryClient compartilhado nem ao session-cleanup", () => {
+  // Regra B1 revisada (P1.5.3.3): telas, layouts e guards do aplicativo são permitidos; o Supabase, nunca.
+  it("não chega ao Supabase, aos providers dele, ao queryClient compartilhado nem ao session-cleanup", () => {
     const { files, external } = runtimeClosure(entries);
     expect(entries.length).toBeGreaterThanOrEqual(2);
     expect(files.filter((file) => /supabase/i.test(file))).toEqual([]);
@@ -352,24 +353,17 @@ describe("isolamento do Supabase (fecho de imports executáveis de src/app/torre
       "infra/query/query-client.ts",
       "core/auth/session-cleanup.ts",
       "core/auth/finalize-session.ts",
-      "core/auth/session-context.tsx",
-      "core/auth/auth-context.tsx",
-      "core/auth/principal-context.tsx",
-      "core/auth/user-context.tsx",
-      "core/tenant/tenant-context.tsx",
-      "core/rbac/permission-context.tsx",
       "providers/app-providers.tsx",
+      "routes/router.tsx",
     ];
     expect(files.filter((file) => forbidden.includes(file))).toEqual([]);
-    // Só a composição, o núcleo puro (Torres, RBAC e catálogo de planos), o cliente HTTP Torres e sua configuração.
-    expect(files.filter((file) => !/^(app\/torres\/|core\/|infra\/torres-api\/|config\/torres-api\.ts$)/.test(file))).toEqual([]);
-    expect(files.filter((file) => file.startsWith("core/") && !/^core\/(auth\/torres\/|rbac\/|errors\/app-error\.ts$|subscription\/)/.test(file))).toEqual([]);
-    // `react`: provider, contexto e indicador da P1.4.3.4c.3.
-    expect(external.sort()).toEqual(["@tanstack/react-query", "react", "zod"]);
+    // De `infra`, só o cliente da API Torres e a montagem pura de caminhos (sem rede).
+    expect(files.filter((file) => file.startsWith("infra/") && !/^infra\/(torres-api\/|storage\/paths\.ts$)/.test(file))).toEqual([]);
   });
 
-  it("não usa armazenamento do navegador nem cookies", () => {
+  it("não usa cookies nem armazenamento do navegador (só a limpeza de dados locais e o registro de saídas tocam nele)", () => {
     for (const file of entries) {
+      if (["torres-local-data.ts", "torres-exit-register.ts"].includes(path.basename(file))) continue;
       expect(readFileSync(file, "utf8"), file).not.toMatch(/\b(localStorage|sessionStorage|indexedDB|document\.cookie|caches\.)/);
     }
   });

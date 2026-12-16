@@ -153,11 +153,18 @@ Não usa `TORRES_ENV` para inferir destino.
 | Comando | Fonte de env (Vite) | Guard | URL = produção versionada |
 |---------|---------------------|-------|---------------------------|
 | `npm run dev` | `.env.local` + shell; shell ganha em `VITE_*` | `run-dev-guard` → `local-dev-env` | Bloqueia sem `TORRES_ALLOW_PROD_DEV=1` |
+| `npm run dev` com `VITE_AUTH_PROVIDER=torres` | Igual; o provedor é fixado no processo do Vite | `run-dev-guard` → `resolveDevLaunch` | **Permitido**: o modo Torres não alcança o cliente Supabase |
 | `npm run dev:staging` | **Somente** vars injetadas de `.env.staging.local`; `envDir` vazio (`TORRES_STAGING_DEV=1`) | `run-dev-staging` → `staging-env` | Bloqueia; sem fallback para `.env.local` |
 | `npm run build` | `.env`, `.env.local`, `.env.[mode]`, `.env.[mode].local` + shell `VITE_*` | `run-build-guard` → `frontend-build-env` | **Permitido** em modo `production` (deploy legítimo). Com `TORRES_STAGING_BUILD=1` ou `--mode staging`, exige backend ≠ produção |
 | `npm run preview` | Não recarrega backend — usa bundle em `dist/` | `run-preview-guard` (scan de secrets) | Depende do último build; não valida URL |
 
 `TORRES_ENV=development` **não** autoriza conexão com produção.
+
+A exceção do modo Torres vale só para o valor exato `torres` (sem espaço, aspas,
+maiúscula ou comentário na linha), no shell ou no `.env.local`; o shell decide
+quando define a variável, mesmo vazia. Qualquer outro valor mantém o bloqueio. URL
+inválida, shell contraditório, `build`, `preview` e `optimize` continuam sem
+exceção. Testes: `tests/unit/config/dev-launch.test.ts`.
 
 ### Precedência (dev e build)
 

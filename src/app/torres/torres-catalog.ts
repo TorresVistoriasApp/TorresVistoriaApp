@@ -57,6 +57,8 @@ export function describeCatalogError(error: unknown): string {
   switch (torresErrorKind(error)) {
     case "unauthorized":
       return "Sua sessão não é mais válida.";
+    case "session_changed":
+      return "Sua sessão mudou em outra aba.";
     case "forbidden":
       return "Seu acesso não permite ver o catálogo desta empresa.";
     case "network":
@@ -72,5 +74,6 @@ export function describeCatalogError(error: unknown): string {
 
 /** Sessão inválida → o controlador decide (levará ao login); senão, nova tentativa da consulta. */
 export function catalogRetryAction(error: unknown): "refetch" | "revalidate" {
-  return torresErrorKind(error) === "unauthorized" ? "revalidate" : "refetch";
+  const kind = torresErrorKind(error);
+  return kind === "unauthorized" || kind === "session_changed" ? "revalidate" : "refetch";
 }

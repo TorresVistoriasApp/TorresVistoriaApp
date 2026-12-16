@@ -8,6 +8,7 @@ import { runMigrations } from "../../server/src/infra/database/migrations.ts";
 import { LOGIN_URL } from "../../server/src/modules/auth/login/auth.routes.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
+import { SESSION_IDENTITY_URL } from "../../server/src/modules/auth/session/session-identity.routes.ts";
 import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/inspections.routes.ts";
 import { buildSeedPlan, executeSeedPlan, parseSeedArgs } from "../../server/scripts/seed-dev-account-core.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
@@ -30,6 +31,9 @@ const ORIGIN = "http://localhost:3000";
 const COOKIE = "torres_vistoria_sid";
 const PASSWORD = "Senha-Ciclo-De-Vida-Ficticia-123";
 const write = { origin: ORIGIN, "x-torres-request": "1", "content-type": "application/json" };
+/** Id público da sessão de cada cookie: toda escrita de vistoria precisa declará-lo. */
+const sessionIds = new Map<string, string>();
+const writeAs = (cookie: string) => ({ ...write, cookie, "x-torres-session": sessionIds.get(cookie)! });
 const sink = { write: () => undefined };
 
 describe.skipIf(resolution.status === "absent")("rotas de edição e ciclo de vida das vistorias no PostgreSQL (integração, banco temporário)", () => {
@@ -82,24 +86,29 @@ describe.skipIf(resolution.status === "absent")("rotas de edição e ciclo de vi
   async function login(email: string): Promise<string> {
     const response = await app.inject({ method: "POST", url: LOGIN_URL, headers: write, payload: { email, password: PASSWORD } });
     expect(response.statusCode, email).toBe(200);
-    return `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    const cookie = `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    // Como o cliente real: o id público da sessão vem de GET /session/identity.
+    const identity = await app.inject({ method: "GET", url: SESSION_IDENTITY_URL, headers: { cookie } });
+    expect(identity.statusCode, email).toBe(200);
+    sessionIds.set(cookie, identity.json().session.id);
+    return cookie;
   }
 
   const create = async (cookie: string, payload: Record<string, unknown> = {}) => {
-    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie }, payload });
+    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload });
     expect(response.statusCode).toBe(201);
     return response.json() as { id: string; rowVersion: number; status: string };
   };
   const get = (cookie: string, id: string) => app.inject({ method: "GET", url: `${INSPECTIONS_URL}/${id}`, headers: { cookie } });
   const patch = (cookie: string, id: string, payload: Record<string, unknown>) =>
-    app.inject({ method: "PATCH", url: `${INSPECTIONS_URL}/${id}`, headers: { ...write, cookie }, payload });
+    app.inject({ method: "PATCH", url: `${INSPECTIONS_URL}/${id}`, headers: writeAs(cookie), payload });
   const archive = (cookie: string, id: string, rowVersion: number) =>
-    app.inject({ method: "POST", url: `${INSPECTIONS_URL}/${id}/archive`, headers: { ...write, cookie }, payload: { rowVersion } });
+    app.inject({ method: "POST", url: `${INSPECTIONS_URL}/${id}/archive`, headers: writeAs(cookie), payload: { rowVersion } });
   const unarchive = (cookie: string, id: string, rowVersion: number) =>
-    app.inject({ method: "POST", url: `${INSPECTIONS_URL}/${id}/unarchive`, headers: { ...write, cookie }, payload: { rowVersion } });
+    app.inject({ method: "POST", url: `${INSPECTIONS_URL}/${id}/unarchive`, headers: writeAs(cookie), payload: { rowVersion } });
   // Contrato: rowVersion na querystring; corpo `{}` com Content-Type: application/json (exigido pelo CSRF).
   const remove = (cookie: string, id: string, rowVersion: number) =>
-    app.inject({ method: "DELETE", url: `${INSPECTIONS_URL}/${id}?rowVersion=${rowVersion}`, headers: { ...write, cookie }, payload: {} });
+    app.inject({ method: "DELETE", url: `${INSPECTIONS_URL}/${id}?rowVersion=${rowVersion}`, headers: writeAs(cookie), payload: {} });
 
   const stored = async (tenantId: string, id: string) =>
     (
@@ -239,7 +248,7 @@ describe.skipIf(resolution.status === "absent")("rotas de edição e ciclo de vi
       const response = await app.inject({
         method: "POST",
         url: `${INSPECTIONS_URL}/${created.id}/${action}`,
-        headers: { ...write, cookie: cookies.adminA },
+        headers: writeAs(cookies.adminA),
         payload: { rowVersion: "1" },
       });
       expect(response.statusCode).toBe(400);

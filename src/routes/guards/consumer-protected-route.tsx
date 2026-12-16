@@ -3,7 +3,6 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useSession } from "@/core/auth/session-context";
 import { useAuth } from "@/core/auth/use-auth";
 import { usePrincipal } from "@/core/auth/use-principal";
-import { consumerAuthService } from "@/core/auth/services/consumer-auth-service";
 import { PrincipalType } from "@/core/rbac/roles";
 import { MfaChallengeScreen } from "@/core/auth/components/mfa-challenge-form";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
@@ -11,9 +10,12 @@ import { PANEL_AUTH, homeForPrincipal } from "@/routes/panel";
 
 /**
  * Porta de entrada da área do consumidor (B2C).
- * Exige sessão Supabase + identidade CUSTOMER resolvida no banco.
+ * Exige sessão + identidade CUSTOMER resolvida no banco.
+ *
+ * `endInvalidSession` encerra uma sessão sem identidade de consumidor; sem ela,
+ * vale o `signOut` do provedor de autenticação.
  */
-export function ConsumerProtectedRoute() {
+export function ConsumerProtectedRoute({ endInvalidSession }: { endInvalidSession?: () => Promise<void> }) {
   const { session, loading: sessionLoading } = useSession();
   const { mfaPending, completeMfa, signOut, loading: authLoading } = useAuth();
   const { principalType, loading: principalLoading } = usePrincipal();
@@ -33,10 +35,10 @@ export function ConsumerProtectedRoute() {
     if (isSigningOut.current) return;
 
     isSigningOut.current = true;
-    void consumerAuthService.signOut().finally(() => {
+    void (endInvalidSession ?? signOut)().finally(() => {
       isSigningOut.current = false;
     });
-  }, [loading, session, principalType, isForeignPrincipal]);
+  }, [loading, session, principalType, isForeignPrincipal, endInvalidSession, signOut]);
 
   if (loading) {
     return (

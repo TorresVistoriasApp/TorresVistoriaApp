@@ -9,6 +9,7 @@ import {
   inspectionTypesQueryOptions,
 } from "@/app/torres/torres-catalog";
 import { createTorresVistoriaApi } from "@/infra/torres-api";
+import { Button } from "@/shared/ui/button";
 
 /**
  * Catálogo de tipos de vistoria da empresa da sessão (P1.4.4.2). Só leitura.
@@ -30,12 +31,12 @@ export function TorresInspectionTypesCatalog() {
     const action = catalogRetryAction(query.error);
     content = (
       <div>
-        <p role="alert" style={{ color: "#b91c1c" }}>
+        <p role="alert" className="mb-3 text-sm text-destructive">
           {describeCatalogError(query.error)}
         </p>
-        <button type="button" disabled={query.isFetching} onClick={() => void (action === "revalidate" ? revalidate() : query.refetch())}>
+        <Button type="button" variant="outline" size="sm" disabled={query.isFetching} onClick={() => void (action === "revalidate" ? revalidate() : query.refetch())}>
           Tentar novamente
-        </button>
+        </Button>
       </div>
     );
   } else if (query.data.page.total === 0) {
@@ -44,50 +45,54 @@ export function TorresInspectionTypesCatalog() {
     content = (
       <p role="status">
         Esta página não tem itens.{" "}
-        <button type="button" onClick={() => setOffset(0)}>
+        <Button type="button" variant="outline" size="sm" onClick={() => setOffset(0)}>
           Voltar ao início
-        </button>
+        </Button>
       </p>
     );
   } else {
     const pagination = catalogPagination(query.data);
     content = (
       <>
-        <ul style={{ paddingLeft: 18 }}>
+        <ul className="divide-y divide-border text-sm">
           {query.data.items.map((type) => (
-            <li key={type.id}>
+            <li key={type.id} className="py-2">
               {type.name} · {formatInspectionTypePrice(type.price)}
             </li>
           ))}
         </ul>
-        <p style={{ fontSize: 14, color: "#555" }}>
+        <p className="my-3 text-xs text-muted-foreground">
           Mostrando {pagination.from}–{pagination.to} de {pagination.total}
         </p>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
+        <div className="flex gap-2">
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={pagination.previousOffset === null || query.isFetching}
             onClick={() => pagination.previousOffset !== null && setOffset(pagination.previousOffset)}
           >
             Anterior
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={pagination.nextOffset === null || query.isFetching}
             onClick={() => pagination.nextOffset !== null && setOffset(pagination.nextOffset)}
           >
             Próxima
-          </button>
+          </Button>
         </div>
       </>
     );
   }
 
   return (
-    <section aria-labelledby={titleId} style={{ marginTop: 16 }}>
-      <h3 id={titleId} style={{ fontSize: 18 }}>
+    <section aria-labelledby={titleId} className="surface p-6">
+      <h2 id={titleId} className="mb-3 text-base font-bold text-foreground">
         Tipos de vistoria
-      </h3>
+      </h2>
       {content}
     </section>
   );

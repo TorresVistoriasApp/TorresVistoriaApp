@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTenantContext } from "@/core/tenant/tenant-context";
 import { useUser } from "@/core/auth/user-context";
 import { queryKeys } from "@/infra/supabase/queries";
-import { companyService } from "@/core/tenant/company-service";
+import { companyService, type Company } from "@/core/tenant/company-service";
 import type { CompanyIdentityInput, CompanyInput, SettingsInput } from "@/core/tenant/schemas/company";
 
 /** Dados da empresa do tenant ativo (ou de um tenant explícito). */
@@ -15,7 +15,7 @@ export function useTenant(tenantId?: string) {
     queryKey: queryKeys.company.detail(resolvedTenantId),
     queryFn: () => companyService.getCompany(resolvedTenantId),
     enabled: !!resolvedTenantId,
-    initialData: resolvedTenantId === company?.id ? company : undefined,
+    initialData: resolvedTenantId === company?.id ? (company as Company) : undefined,
   });
 }
 

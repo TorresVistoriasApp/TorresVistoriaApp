@@ -178,7 +178,7 @@ async function setup(database: Database, recentState: RecentMfaState = ELEVATED)
   const as = async (role: "SUPER_ADMIN" | "INSPECTOR") => {
     const issued = (await sessions.createSession({ product: "vistoria", accountId: fake.addAccount().id, principalType: "TENANT_MEMBER" })) as IssuedSession;
     answers.push(member(issued.principal, role));
-    return { cookie: `${COOKIE}=${issued.token.reveal()}`, accountId: issued.principal.accountId };
+    return { cookie: `${COOKIE}=${issued.token.reveal()}`, accountId: issued.principal.accountId, sessionId: issued.principal.sessionId };
   };
   const logEntries = (code: string) =>
     lines
@@ -202,9 +202,9 @@ async function call(
 ) {
   const fake = fakeDatabase(dbOptions);
   const { app, as, loadPrincipal, logEntries, readState } = await setup(fake.db, recentState);
-  const { cookie, accountId } = await as(role);
+  const { cookie, accountId, sessionId } = await as(role);
   const { withoutContentType, ...injected } = request;
-  const headers = withoutContentType ? { origin: ORIGIN, "x-torres-request": "1", cookie } : { ...writeHeaders, cookie };
+  const headers = withoutContentType ? { origin: ORIGIN, "x-torres-request": "1", cookie } : { ...writeHeaders, cookie, "x-torres-session": sessionId };
   const response = await app.inject({ ...injected, headers } as never);
   return { response, fake, accountId, loadPrincipal, logEntries, readState };
 }

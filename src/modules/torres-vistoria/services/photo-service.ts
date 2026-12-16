@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { queries } from "@/infra/supabase/queries";
 import { mutations } from "@/modules/torres-vistoria/repositories/vistoria-mutations";
 import { STORAGE_BUCKET } from "@/infra/storage/buckets";
@@ -70,6 +71,8 @@ export type PhotoUploadParams = {
   gpsAccuracy?: number | null;
   uploadedBy?: string | null;
   metadata?: Partial<PhotoCaptureMetadata>;
+  /** Chamado antes de cada envio; lança se a sessão não é mais a que iniciou o upload. */
+  assertSession?: () => Promise<void>;
 };
 
 function resolveCategoryMeta(category: string) {
@@ -132,6 +135,12 @@ export const photoService = {
   },
 
   async upload(file: File, params: PhotoUploadParams): Promise<InspectionPhoto> {
+    // Antes da compressão: ela demora, e a conta pode mudar enquanto isso.
+    const sameSession = captureSession();
+    const assertStep = async () => {
+      await params.assertSession?.();
+      sameSession();
+    };
     try {
       const { preparePhotoForUpload, prepareUploadAssets } = await import(
         "@/shared/lib/compress-image"
@@ -164,18 +173,21 @@ export const photoService = {
             fullPath: storagePath,
             thumbPath,
             uploadFull: async () => {
+              await assertStep();
               const { error } = await db.storage
                 .from(STORAGE_BUCKET)
                 .upload(storagePath, webp, { contentType: "image/webp", upsert: false });
               if (error) throw error;
             },
             uploadThumb: async () => {
+              await assertStep();
               const { error } = await db.storage
                 .from(STORAGE_BUCKET)
                 .upload(thumbPath, thumbnail, { contentType: "image/webp", upsert: false });
               if (error) throw error;
             },
             insert: async () => {
+              await assertStep();
               const now = new Date().toISOString();
               const insertResult = await insertInspectionPhoto({
                 tenant_id: params.tenantId,
@@ -212,9 +224,18 @@ export const photoService = {
               });
               return throwIfError(insertResult, "Erro ao registrar foto") as InspectionPhoto;
             },
-            rollback: (createdPaths) => removeStorageObjectsBestEffort(createdPaths),
+            rollback: async (createdPaths) => {
+              // Com outra conta na sessão, os arquivos não podem ser removidos em nome dela.
+              try {
+                await assertStep();
+              } catch {
+                return;
+              }
+              await removeStorageObjectsBestEffort(createdPaths);
+            },
           });
 
+          sameSession();
           const signed = await getSignedUrls(STORAGE_BUCKET, [storagePath, thumbPath]);
           const signedUrl = signed.get(storagePath) ?? null;
           const signedThumb = signed.get(thumbPath) ?? signedUrl;
@@ -232,6 +253,7 @@ export const photoService = {
 
   async remove(id: string, storagePath?: string | null): Promise<void> {
     try {
+      const sameSession = captureSession();
       await withFreshSession(async () => {
         const { data, error } = await queries.photos.byId(id);
         if (error) throw error;
@@ -244,7 +266,9 @@ export const photoService = {
         } | null;
         const targets = resolvePhotoRemovalTargets(row, storagePath);
         if (targets.skip) return;
+        sameSession();
         await removeStorageObjectsBestEffort(targets.paths);
+        sameSession();
         const { error: deleteError } = await mutations.photos.softDelete(id);
         if (deleteError) throw deleteError;
       });
@@ -254,6 +278,7 @@ export const photoService = {
   },
 
   async purgeInspectionPhotoObjects(inspectionId: string): Promise<void> {
+    const sameSession = captureSession();
     const { data, error } = await queries.photos.byInspection(inspectionId);
     if (error) throw error;
     const photos = (data ?? []) as Array<{
@@ -262,6 +287,7 @@ export const photoService = {
       inspection_id: string;
     }>;
     const { paths } = assertPurgePhotoSetIsOwned(photos, inspectionId);
+    sameSession();
     await removeStorageObjectsBestEffort(paths);
   },
 };

@@ -10,8 +10,8 @@ export function SidebarProfile({
   className?: string;
   collapsed?: boolean;
 }) {
-  const { fullName, avatarUrl, role, loading } = useUser();
-  const name = fullName ?? (loading ? "Carregando…" : "Usuário");
+  const { fullName, email, avatarUrl, role, loading } = useUser();
+  const name = fullName ?? (loading ? "Carregando…" : (email ?? "Usuário"));
 
   if (collapsed) {
     return (

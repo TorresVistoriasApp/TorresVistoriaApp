@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { AppError, getErrorMessage } from "@/core/errors/app-error";
 import { authService } from "@/core/auth/auth-service";
 import type { Profile } from "@/core/auth/types";
@@ -17,9 +18,11 @@ export type UserDataExport = {
 export const lgpdService = {
   async exportMyData(userId: string, email: string | undefined): Promise<UserDataExport> {
     try {
+      const sameSession = captureSession();
       const profile = await authService.getProfile(userId);
       if (!profile) throw new AppError("Perfil não encontrado");
 
+      sameSession();
       const { data: inspections, error: inspError } = await db
         .from("inspections")
         .select(
@@ -31,6 +34,7 @@ export const lgpdService = {
         .limit(500);
       if (inspError) throw inspError;
 
+      sameSession();
       const { data: auditLogs, error: auditError } = await db
         .from("audit_logs")
         .select("id, action, entity_type, entity_id, created_at")
@@ -40,6 +44,7 @@ export const lgpdService = {
         .limit(500);
       if (auditError) throw auditError;
 
+      sameSession();
       return {
         exportedAt: new Date().toISOString(),
         profile: {
@@ -62,10 +67,13 @@ export const lgpdService = {
 
   async requestAccountDeletion(userId: string): Promise<void> {
     try {
+      const sameSession = captureSession();
       const { error } = await db.rpc("anonymize_user_account", {
         p_user_id: userId,
       });
       if (error) throw error;
+      // Encerraria a sessão (e apagaria os dados locais) de quem entrou depois.
+      sameSession();
       await authService.signOut();
     } catch (error) {
       throw new AppError(getErrorMessage(error));

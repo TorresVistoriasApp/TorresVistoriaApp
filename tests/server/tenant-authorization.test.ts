@@ -302,7 +302,7 @@ describe("tenantScopeOf", () => {
     const viaBody = await app.inject({
       method: "POST",
       url: `/api/v1/vistoria/ambos/escopo?tenantId=${OTHER_TENANT}`,
-      headers: { ...cookie(issued), origin: VISTORIA_ORIGIN, "x-torres-request": "1", "content-type": "application/json", "x-tenant-id": OTHER_TENANT },
+      headers: { ...cookie(issued), "x-torres-session": issued.principal.sessionId, origin: VISTORIA_ORIGIN, "x-torres-request": "1", "content-type": "application/json", "x-tenant-id": OTHER_TENANT },
       payload: { tenantId: OTHER_TENANT, tenant_id: OTHER_TENANT, membershipId: "x", role: "SUPER_ADMIN" },
     });
     expect(viaBody.statusCode).toBe(200);

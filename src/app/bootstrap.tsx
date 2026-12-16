@@ -4,6 +4,7 @@ import { registerSW } from "virtual:pwa-register";
 import { App } from "@/app/app";
 import { renderConfigError } from "@/app/config-error-screen";
 import { getMissingProductionEnvVars, validateEnv } from "@/config/env";
+import { registerDraftSessionData } from "@/modules/torres-vistoria/draft/register-session-data";
 import { bootstrapIntegrations } from "@/infra/integrations/bootstrap";
 import { clearChunkReloadFlag, reloadOnceOnChunkLoadError } from "@/shared/lib/chunk-load-recovery";
 import "@/styles/globals.css";
@@ -38,6 +39,7 @@ export function bootstrap() {
 
   validateEnv();
   bootstrapIntegrations();
+  registerDraftSessionData();
   clearChunkReloadFlag();
 
   if (import.meta.env.PROD) {

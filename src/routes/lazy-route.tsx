@@ -28,7 +28,7 @@ export function lazyRoute<Name extends string>(
     }
   });
 
-  const page = (
+  return withRouteAccess(
     <Suspense
       fallback={
         <div className="flex min-h-[50vh] items-center justify-center">
@@ -37,9 +37,13 @@ export function lazyRoute<Name extends string>(
       }
     >
       <Lazy />
-    </Suspense>
+    </Suspense>,
+    access,
   );
+}
 
+/** Aplica a permissão declarada no manifesto a uma página (mesma regra para todos os provedores). */
+export function withRouteAccess(page: ReactElement, access?: RouteAccess): ReactElement {
   if (access?.anyOf?.length) {
     return <RequireAnyPermission permissions={access.anyOf}>{page}</RequireAnyPermission>;
   }

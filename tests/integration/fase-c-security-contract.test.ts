@@ -128,7 +128,7 @@ describe("Fase C — autorização das rotas administrativas", () => {
   });
 
   it("painel da plataforma continua atrás do PlatformAdminRoute", () => {
-    const router = readRepo("src/routes/router.tsx");
+    const router = readRepo("src/routes/app-routes.tsx");
     expect(router).toContain("PlatformAdminRoute");
     expect(router).toContain('collect("platform")');
   });

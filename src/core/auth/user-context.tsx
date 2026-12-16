@@ -4,15 +4,15 @@ import {
   useMemo,
   type ReactNode,
 } from "react";
-import type { User } from "@supabase/supabase-js";
 import { useAuth } from "@/core/auth/auth-context";
+import type { AuthUser } from "@/core/auth/session-types";
 import type { UserRole } from "@/core/rbac/roles";
 import { createPermissionChecker } from "@/core/rbac/permission-service";
 import { tenantIdFromAppMetadata } from "@/core/tenant/tenant-resolver";
 import type { Profile } from "@/core/auth/types";
 
 export interface UserContextValue {
-  user: User | null;
+  user: AuthUser | null;
   profile: Profile | null;
   userId: string | null;
   tenantId: string | null;
@@ -26,9 +26,13 @@ export interface UserContextValue {
   isInspector: boolean;
 }
 
-const UserContext = createContext<UserContextValue | undefined>(undefined);
+export const UserContext = createContext<UserContextValue | undefined>(undefined);
 
-/** Perfil do usuário logado (tenant) — separado das ações de autenticação. */
+/**
+ * Perfil do usuário logado (tenant) — separado das ações de autenticação.
+ * Deriva do `AuthContext`; o modo Torres preenche `UserContext` diretamente,
+ * porque a API própria não tem cadastro de perfil.
+ */
 export function UserProvider({ children }: { children: ReactNode }) {
   const { user, profile, loading, refreshProfile } = useAuth();
 

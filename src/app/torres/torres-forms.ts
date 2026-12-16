@@ -4,53 +4,19 @@ import {
   TorresAuthSessionNotConfirmedError,
   torresErrorKind,
   type TorresAuthErrorKind,
-  type TorresAuthState,
-  type TorresLoginInput,
   type TorresRequestOptions,
 } from "@/core/auth/torres";
+import { TorresExitNotRecordedError, TorresLocalWorkUnknownError } from "@/app/torres/torres-local-data";
 import { getRoleLabel } from "@/core/rbac/roles";
 import type { TorresSelectableTenant } from "@/infra/torres-api";
 
 /**
- * Lógica das telas mínimas do modo Torres (P1.4.3.4c.5), sem React.
+ * Mensagens e lógica das telas do modo Torres (P1.4.3.4c.5), sem React.
  *
  * - Mensagens para o usuário a partir do `kind` real dos erros (cliente HTTP e
  *   controlador). Nenhuma mensagem técnica, código interno ou texto de exceção
  *   vai para a interface; nada é registrado em log.
- * - Credenciais só atravessam `submitLogin` até `login()` do provider: nada é
- *   guardado aqui.
  */
-
-/** Limites do contrato de login (backend: e-mail 3..320, senha com pelo menos 1 caractere). */
-export const LOGIN_EMAIL_MIN = 3;
-export const LOGIN_EMAIL_MAX = 320;
-
-export interface LoginFormValues {
-  email: string;
-  password: string;
-}
-
-export interface LoginFieldErrors {
-  email?: string;
-  password?: string;
-}
-
-/** Validação local mínima (o backend continua validando). Senha nunca é aparada. */
-export function validateLoginForm(values: LoginFormValues): LoginFieldErrors {
-  const errors: LoginFieldErrors = {};
-  const email = values.email.trim();
-  if (email === "") errors.email = "Informe o e-mail.";
-  else if (email.length < LOGIN_EMAIL_MIN || email.length > LOGIN_EMAIL_MAX || !/^[^\s@]+@[^\s@]+$/.test(email)) {
-    errors.email = "Informe um e-mail válido.";
-  }
-  if (values.password === "") errors.password = "Informe a senha.";
-  return errors;
-}
-
-/** Exatamente os dois campos do contrato; só o e-mail é aparado. */
-export function toLoginInput(values: LoginFormValues): TorresLoginInput {
-  return { email: values.email.trim(), password: values.password };
-}
 
 function retryAfterSeconds(error: unknown): number | null {
   if (error === null || typeof error !== "object" || !("retryAfterSeconds" in error)) return null;
@@ -79,6 +45,8 @@ export function describeLoginError(error: unknown): string | null {
       return null;
     case "unauthorized":
       return "E-mail ou senha inválidos.";
+    case "mfa_required":
+      return "Esta conta usa verificação em duas etapas, que ainda não está disponível no modo Torres. O acesso não foi liberado.";
     case "validation":
       return "Verifique o e-mail e a senha informados.";
     case "rate_limited":
@@ -97,6 +65,8 @@ export function describeLoginError(error: unknown): string | null {
 /** Erro de `listTenants()`. */
 export function describeTenantsError(error: unknown): string {
   switch (torresErrorKind(error)) {
+    case "session_changed":
+      return "Sua sessão mudou em outra aba.";
     case "unauthorized":
       return "Sua sessão não é mais válida.";
     case "network":
@@ -112,7 +82,8 @@ export function describeTenantsError(error: unknown): string {
 
 /** Ação do botão de nova tentativa da lista: sessão inválida → o controlador decide (levará ao login). */
 export function tenantsRetryAction(error: unknown): "refetch" | "revalidate" {
-  return torresErrorKind(error) === "unauthorized" ? "revalidate" : "refetch";
+  const kind = torresErrorKind(error);
+  return kind === "unauthorized" || kind === "session_changed" ? "revalidate" : "refetch";
 }
 
 /** Erro de `switchTenant()`. Em resultado desconhecido o controlador já consulta a sessão. */
@@ -124,6 +95,8 @@ export function describeSwitchError(error: unknown): string | null {
       return null;
     case "not_found":
       return "Esta empresa não está mais disponível para seleção.";
+    case "session_changed":
+      return "Sua sessão mudou em outra aba. A empresa não foi trocada.";
     case "forbidden":
       return "Acesso a esta empresa negado.";
     case "unauthorized":
@@ -142,6 +115,12 @@ export function describeSwitchError(error: unknown): string | null {
 /** Erro de `logout()`: a sessão continua ativa (o controlador só limpa com a confirmação do servidor). */
 export function describeLogoutError(error: unknown): string | null {
   if (error instanceof TorresAuthBusyError) return BUSY;
+  if (error instanceof TorresExitNotRecordedError) {
+    return "A saída não foi iniciada: o navegador não permitiu registrá-la neste aparelho. Você continua conectado e nada foi apagado. Libere espaço e tente novamente.";
+  }
+  if (error instanceof TorresLocalWorkUnknownError) {
+    return "A saída não foi iniciada: não deu para verificar se há trabalho não enviado neste aparelho. Você continua conectado e nada foi apagado.";
+  }
   switch (torresErrorKind(error)) {
     case "aborted":
       return null;
@@ -166,7 +145,7 @@ export function describeAuthStateError(kind: TorresAuthErrorKind | "inconsistent
     case "inconsistent_session":
       return "A sessão recebida está em um formato não suportado. Nenhum dado protegido é exibido.";
     case "cleanup_failed":
-      return "A limpeza dos dados da sessão anterior falhou.";
+      return "Não foi possível encerrar a sessão anterior neste aparelho.";
     default:
       return "Não foi possível verificar a sessão. Tente novamente.";
   }
@@ -209,26 +188,4 @@ export function createSingleFlight<A extends unknown[], R>(fn: (...args: A) => P
     },
     isRunning: () => running !== null,
   };
-}
-
-export type LoginOutcome =
-  | { readonly status: "invalid"; readonly fieldErrors: LoginFieldErrors }
-  | { readonly status: "signed_in" }
-  | { readonly status: "failed"; readonly message: string }
-  | { readonly status: "cancelled" };
-
-/** Valida e chama `login()` do provider; nenhuma credencial é retida. */
-export async function submitLogin(
-  values: LoginFormValues,
-  login: (input: TorresLoginInput) => Promise<TorresAuthState>,
-): Promise<LoginOutcome> {
-  const fieldErrors = validateLoginForm(values);
-  if (fieldErrors.email || fieldErrors.password) return { status: "invalid", fieldErrors };
-  try {
-    await login(toLoginInput(values));
-    return { status: "signed_in" };
-  } catch (error) {
-    const message = describeLoginError(error);
-    return message === null ? { status: "cancelled" } : { status: "failed", message };
-  }
 }

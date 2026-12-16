@@ -1,6 +1,13 @@
 import { getTorresApiBaseUrl, TORRES_API_PREFIX } from "@/config/torres-api";
 import { parseRetryAfterSeconds } from "@/core/errors/app-error";
 import { defaultMessageFor, kindForStatus, TorresApiError } from "@/infra/torres-api/errors";
+import {
+  currentTorresSession,
+  EXPECTED_SESSION_HEADER,
+  notifyTorresSessionMismatch,
+  SESSION_MISMATCH_CODE,
+  type TorresRequestSession,
+} from "@/infra/torres-api/session-binding";
 
 /**
  * Cliente HTTP central da API própria Torres (P1.4.2).
@@ -16,6 +23,9 @@ import { defaultMessageFor, kindForStatus, TorresApiError } from "@/infra/torres
  *   corpo JSON — sem corpo informado, `{}`);
  * - `Origin` na allowlist do produto, ou `Sec-Fetch-Site: same-origin` sem
  *   `Origin`. Ambos são definidos pelo NAVEGADOR; o cliente nunca os define.
+ *
+ * Outra aba pode ter trocado a sessão do cookie: cada requisição declara a sessão que
+ * esta aba mostra, e o servidor recusa se não for a do cookie (session-binding.ts).
  *
  * Erros: sempre `TorresApiError` (ver errors.ts). Falha de rede vira
  * `kind: "network"` e nunca é tratada como sucesso. O cliente não registra
@@ -40,6 +50,14 @@ export interface TorresApiRequestOptions<T> {
   parse?: ResponseParser<T>;
   signal?: AbortSignal;
   /**
+   * Vínculo com a sessão desta aba:
+   * - `required` (padrão; dados de negócio): sem sessão aberta nem sai; a resposta
+   *   que chegar depois de a sessão mudar é descartada;
+   * - `declared` (ações sobre a própria sessão): declara a sessão se conhecida;
+   * - `none`: só para descobrir ou criar a sessão.
+   */
+  session?: "required" | "declared" | "none";
+  /**
    * Parâmetros de consulta (P1.4.4.2), codificados por `URLSearchParams`.
    * Nomes simples (`limit`, `sort`...); `undefined` é omitido. Nunca empresa:
    * um nome que identifique tenant é recusado (a empresa vem só da sessão).
@@ -60,6 +78,8 @@ export interface TorresApiClientOptions {
   baseUrl?: string;
   /** Padrão: `globalThis.fetch` (resolvido a cada chamada). */
   fetch?: FetchLike;
+  /** Sessão desta aba. Padrão: a aberta em `session-storage.ts`. */
+  session?: () => TorresRequestSession | null;
 }
 
 /** Caminho relativo a `/api/v1`: começa com `/`, sem esquema, query, fragmento, `..` ou `//`. */
@@ -130,6 +150,8 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
   const baseUrl = options.baseUrl ?? getTorresApiBaseUrl();
   const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
+  const currentSession = options.session ?? currentTorresSession;
+
   const url = (path: string) => {
     assertApiPath(path);
     return `${baseUrl}${TORRES_API_PREFIX}${path}`;
@@ -147,6 +169,17 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
       headers[CSRF_HEADER] = CSRF_HEADER_VALUE;
       body = JSON.stringify(requestOptions.body ?? {});
     }
+
+    const binding = requestOptions.session ?? "required";
+    const session = binding === "none" ? null : currentSession();
+    const sessionChanged = (status: number | null) =>
+      new TorresApiError({ kind: "session_changed", status, code: SESSION_MISMATCH_CODE, path });
+    if (binding === "required" && !session?.isCurrent()) throw sessionChanged(null);
+    if (session) headers[EXPECTED_SESSION_HEADER] = session.id;
+    /** Resposta atrasada: nem dado nem erro da sessão anterior chega a quem mostra a nova. */
+    const assertStillBound = (status: number | null) => {
+      if (binding === "required" && !session?.isCurrent()) throw sessionChanged(status);
+    };
 
     let response: Response;
     try {
@@ -166,6 +199,7 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
       if (isAbort(error, requestOptions.signal)) {
         throw new TorresApiError({ kind: "aborted", status: null, code: "ABORTED", path });
       }
+      assertStillBound(null);
       // Sem resposta: nada se conclui sobre a sessão (não é logout nem 401).
       throw new TorresApiError({ kind: "network", status: null, code: "NETWORK_ERROR", path });
     }
@@ -175,7 +209,10 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
     if (!response.ok) {
       const parsed = await readJson(response);
       const envelope = parsed.ok ? readErrorEnvelope(parsed.value) : null;
-      const kind = kindForStatus(response.status);
+      assertStillBound(response.status);
+      const mismatch = response.status === 409 && envelope?.code === SESSION_MISMATCH_CODE;
+      if (mismatch) notifyTorresSessionMismatch();
+      const kind = mismatch ? "session_changed" : kindForStatus(response.status);
       throw new TorresApiError({
         kind,
         status: response.status,
@@ -191,11 +228,13 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
       new TorresApiError({ kind: "invalid_response", status: response.status, code: "INVALID_RESPONSE", requestId: headerRequestId, path });
 
     if (response.status === 204) {
+      assertStillBound(response.status);
       if (requestOptions.parse) throw invalid();
       return undefined as T;
     }
     if (!requestOptions.parse) throw invalid();
     const parsed = await readJson(response);
+    assertStillBound(response.status);
     if (!parsed.ok) throw invalid();
     try {
       return requestOptions.parse(parsed.value);

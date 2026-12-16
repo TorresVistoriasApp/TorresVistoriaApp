@@ -3,7 +3,8 @@ import { createPreviewObjectUrl } from "@/shared/lib/image-file";
 import { queryKeys } from "@/infra/supabase/queries";
 import { photoService, type InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
 import { useUser } from "@/core/auth/user-context";
-import { offlineStore } from "@/modules/torres-vistoria/draft/lib/offline-store";
+import { offlineStoreFor } from "@/modules/torres-vistoria/draft/lib/offline-store";
+import { assertSender, useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { useSyncStore } from "@/modules/torres-vistoria/draft/stores/sync-store";
 import { syncLogger } from "@/modules/torres-vistoria/draft/lib/sync-logger";
 import type { PhotoCaptureMetadata } from "@/modules/torres-vistoria/domain/photos/types";
@@ -23,6 +24,7 @@ export function useInspectionPhotos(inspectionId: string | undefined) {
 export function useUploadPhoto(inspectionId: string) {
   const qc = useQueryClient();
   const { tenantId, userId } = useUser();
+  const storageContext = useStorageContext();
 
   return useMutation({
     mutationFn: ({
@@ -50,6 +52,7 @@ export function useUploadPhoto(inspectionId: string) {
         gpsAccuracy,
         uploadedBy: userId,
         metadata,
+        assertSession: () => assertSender(storageContext),
       });
     },
     onMutate: async ({ file, category, latitude, longitude }) => {
@@ -130,6 +133,10 @@ export function useUploadPhoto(inspectionId: string) {
 
       context.preview.cancelled = true;
       const previewUrl = context.preview.url;
+      if (!storageContext.isCurrent()) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        return;
+      }
 
       qc.setQueryData<InspectionPhoto[]>(queryKeys.photos(inspectionId), (current) => {
         const list = current ?? [];
@@ -143,11 +150,19 @@ export function useUploadPhoto(inspectionId: string) {
       }
     },
     onError: async (error, variables, context) => {
+      // Resposta atrasada de uma sessão encerrada: não toca no cache nem na fila da atual.
+      if (!storageContext.isCurrent()) {
+        if (context?.preview) {
+          context.preview.cancelled = true;
+          if (context.preview.url) URL.revokeObjectURL(context.preview.url);
+        }
+        return;
+      }
       const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
 
       if (isOffline && tenantId && context?.optimisticId) {
         const pendingId = `offline-${variables.category}-${Date.now()}`;
-        await offlineStore.queuePhotoUpload({
+        await offlineStoreFor(storageContext).queuePhotoUpload({
           id: pendingId,
           inspectionId,
           tenantId,
@@ -161,6 +176,7 @@ export function useUploadPhoto(inspectionId: string) {
           uploadedBy: userId,
           createdAt: new Date().toISOString(),
         });
+        if (!storageContext.isCurrent()) return;
 
         qc.setQueryData<InspectionPhoto[]>(queryKeys.photos(inspectionId), (current) =>
           (current ?? []).map((photo) =>
@@ -193,7 +209,7 @@ export function useUploadPhoto(inspectionId: string) {
       });
     },
     onSettled: (_data, error) => {
-      if (error) {
+      if (error && storageContext.isCurrent()) {
         void qc.invalidateQueries({ queryKey: queryKeys.photos(inspectionId) });
       }
     },

@@ -30,6 +30,8 @@ import { createPrincipalLoader, type PrincipalLoader } from "./modules/auth/prin
 import { registerRouteAuthValidation } from "./modules/auth/route-auth-policy.ts";
 import { activeTenantRoutes } from "./modules/auth/session/active-tenant.routes.ts";
 import { createRecentMfaService, type RecentMfaService } from "./modules/auth/session/recent-mfa.ts";
+import { createSessionIdentityService, type SessionIdentityService } from "./modules/auth/session/session-identity.ts";
+import { sessionIdentityRoutes } from "./modules/auth/session/session-identity.routes.ts";
 import { createSessionManagementService, type SessionManagementService } from "./modules/auth/session/session-management-service.ts";
 import { sessionManagementRoutes } from "./modules/auth/session/session-management.routes.ts";
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
@@ -37,6 +39,8 @@ import { createInspectionTypeService } from "./modules/vistoria/inspection-types
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
 import { createInspectionService } from "./modules/vistoria/inspections/inspection-service.ts";
 import { inspectionRoutes } from "./modules/vistoria/inspections/inspections.routes.ts";
+import { localDataKeyRoutes } from "./modules/local-data/local-data-key.routes.ts";
+import type { LocalDataKeyService } from "./modules/local-data/local-data-key-service.ts";
 
 export interface BuildAppOptions {
   config: ApiConfig;
@@ -60,6 +64,13 @@ export interface BuildAppOptions {
   mfaElevation?: MfaElevationService | null;
   /** Autorizações de bootstrap do MFA injetadas (testes, P1.5.2.5.6). Ausente: criado sobre `app.db`. */
   bootstrapRevocation?: BootstrapRevocationService | null;
+  /** Dados da conta autenticada injetados (testes, P1.5.3.1). Ausente: criado sobre `app.db`. */
+  sessionIdentity?: SessionIdentityService | null;
+  /**
+   * Chaves dos dados locais, injetadas SÓ em testes. Não há padrão: `main.ts` não a informa, porque ainda não
+   * existe KMS nem armazenamento das chaves protegidas, e a rota responde 503.
+   */
+  localDataKeys?: LocalDataKeyService | null;
 }
 
 /**
@@ -80,6 +91,8 @@ export async function buildApp({
   sessionManagement,
   mfaElevation,
   bootstrapRevocation,
+  sessionIdentity,
+  localDataKeys = null,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -187,6 +200,16 @@ export async function buildApp({
   // Seleção da empresa ativa (P1.3.6.2): GET/PUT sob /api/v1/vistoria/session.
   void app.register(activeTenantRoutes, { sessions: sessionService, sessionConfig: config.session });
 
+  // Dados da conta autenticada e da empresa ativa (P1.5.3.1): GET /api/v1/vistoria/session/identity.
+  void app.register(sessionIdentityRoutes, {
+    service:
+      sessionIdentity !== undefined
+        ? sessionIdentity
+        : app.db && principalLoader
+          ? createSessionIdentityService({ db: app.db, principals: principalLoader })
+          : null,
+  });
+
   // Sessões da própria conta e elevação MFA (P1.5.2.5.3): sob /api/v1/vistoria/session.
   void app.register(sessionManagementRoutes, {
     management: sessionManagement !== undefined ? sessionManagement : (defaults?.sessionManagement ?? null),
@@ -203,6 +226,9 @@ export async function buildApp({
 
   // Vistorias (P1.4.4.3): rascunho, consulta e listagem no escopo da sessão (empresa + responsável).
   void app.register(inspectionRoutes, { service: app.db ? createInspectionService({ db: app.db }) : null });
+
+  // Chaves dos dados locais do navegador: contrato pronto, entrega desligada até haver KMS.
+  void app.register(localDataKeyRoutes, { service: localDataKeys });
 
   void app.register(healthRoutes, {
     serviceName: SERVICE_NAME,

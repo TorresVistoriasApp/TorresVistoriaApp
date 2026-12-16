@@ -616,7 +616,7 @@ describe("CORS coerente com o CSRF (P1.3.3B.2)", () => {
     expect(allowed.statusCode).toBe(204);
     expect(allowed.headers["access-control-allow-origin"]).toBe(VISTORIA_ORIGIN);
     expect(allowed.headers["access-control-allow-credentials"]).toBe("true");
-    expect(allowed.headers["access-control-allow-headers"]).toBe("Content-Type, X-Torres-Request");
+    expect(allowed.headers["access-control-allow-headers"]).toBe("Content-Type, X-Torres-Request, X-Torres-Session");
     expect(String(allowed.headers["access-control-allow-methods"])).toContain("POST");
 
     // Origem do outro produto e origem só de API_CORS_ORIGINS: não liberadas aqui.
@@ -633,7 +633,7 @@ describe("CORS coerente com o CSRF (P1.3.3B.2)", () => {
   it("cabeçalhos permitidos não refletem o que o navegador pedir", async () => {
     const { app } = await setup(CORS_ENV);
     const response = await app.inject(preflight("/api/v1/vistoria/acao", VISTORIA_ORIGIN, "x-qualquer, authorization"));
-    expect(response.headers["access-control-allow-headers"]).toBe("Content-Type, X-Torres-Request");
+    expect(response.headers["access-control-allow-headers"]).toBe("Content-Type, X-Torres-Request, X-Torres-Session");
   });
 
   it("rotas fora dos produtos continuam com API_CORS_ORIGINS", async () => {

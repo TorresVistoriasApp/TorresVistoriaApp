@@ -41,6 +41,9 @@ const TYPE_ID = "00000000-0000-4000-8000-000000000101";
 const INSPECTION_ID = "00000000-0000-4000-8000-000000000201";
 const OTHER_ACCOUNT = "00000000-0000-4000-8000-0000000000c9";
 const writeHeaders = { origin: ORIGIN, "x-torres-request": "1", "content-type": "application/json" };
+/** Id público da sessão de cada cookie: toda escrita precisa declará-lo. */
+const sessionIds = new Map<string, string>();
+const writeAs = (cookie: string) => ({ ...writeHeaders, cookie, "x-torres-session": sessionIds.get(cookie)! });
 
 interface Logged {
   text: string;
@@ -148,7 +151,11 @@ async function setup(database: Database | null = fakeDatabase().db) {
   apps.push(app);
   const login = async (principalType: "TENANT_MEMBER" | "PLATFORM_ADMIN" = "TENANT_MEMBER") =>
     (await sessions.createSession({ product: "vistoria", accountId: fake.addAccount().id, principalType })) as IssuedSession;
-  const cookieOf = (issued: IssuedSession) => `${COOKIE}=${issued.token.reveal()}`;
+  const cookieOf = (issued: IssuedSession) => {
+    const cookie = `${COOKIE}=${issued.token.reveal()}`;
+    sessionIds.set(cookie, issued.principal.sessionId);
+    return cookie;
+  };
   /** Sessão autenticada com o papel indicado; devolve o cookie e a conta. */
   const as = async (role: "SUPER_ADMIN" | "INSPECTOR") => {
     const issued = await login();
@@ -284,7 +291,7 @@ describe("POST /api/v1/vistoria/inspections", () => {
     const response = await app.inject({
       method: "POST",
       url: INSPECTIONS_URL,
-      headers: { ...writeHeaders, cookie },
+      headers: writeAs(cookie),
       payload: { clientName: " Cliente ", plate: "abc-1d23", inspectionTypeId: TYPE_ID, manufactureYear: 2020, situation: "PARTICULAR" },
     });
     expect(response.statusCode).toBe(201);
@@ -332,7 +339,7 @@ describe("POST /api/v1/vistoria/inspections", () => {
     const fake = fakeDatabase();
     const { app, as } = await setup(fake.db);
     const { cookie } = await as("INSPECTOR");
-    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie }, payload });
+    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload });
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
     expect(fake.transactions).toEqual([]);
@@ -342,7 +349,7 @@ describe("POST /api/v1/vistoria/inspections", () => {
     const fake = fakeDatabase({ typeActive: false });
     const { app, as } = await setup(fake.db);
     const { cookie } = await as("SUPER_ADMIN");
-    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie }, payload: { inspectionTypeId: TYPE_ID } });
+    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload: { inspectionTypeId: TYPE_ID } });
     expect(response.statusCode).toBe(422);
     expect(response.json()).toMatchObject({ error: { code: "INSPECTION_TYPE_UNAVAILABLE" } });
     expect(fake.transactions[0]!.map((entry) => entry.text)).toEqual([SET_TENANT_CONTEXT_SQL, ACTIVE_TYPE_EXISTS_SQL]);
@@ -352,7 +359,7 @@ describe("POST /api/v1/vistoria/inspections", () => {
     const fake = fakeDatabase({ failOn: INSERT_CREATED_EVENT_SQL });
     const { app, as } = await setup(fake.db);
     const { cookie } = await as("INSPECTOR");
-    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie }, payload: { clientName: "Pessoa Sigilosa" } });
+    const response = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload: { clientName: "Pessoa Sigilosa" } });
     expect(response.statusCode).toBe(500);
     expect(response.body).not.toMatch(/Pessoa Sigilosa|INSERT|inspection_events/);
   });
@@ -361,23 +368,36 @@ describe("POST /api/v1/vistoria/inspections", () => {
     const fake = fakeDatabase();
     const { app, as, login, cookieOf, answers } = await setup(fake.db);
     const { cookie } = await as("INSPECTOR");
-    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie }, payload: {} })).statusCode).toBe(201);
+    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload: {} })).statusCode).toBe(201);
     expect(fake.transactions[0]!.map((entry) => entry.text)).not.toContain(ACTIVE_TYPE_EXISTS_SQL);
 
     expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeHeaders, payload: {} })).statusCode).toBe(401);
     const admin = await login("PLATFORM_ADMIN");
     answers.push({ ok: true, principal: { type: "PLATFORM_ADMIN", accountId: admin.principal.accountId, sessionId: admin.principal.sessionId } });
-    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie: cookieOf(admin) }, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookieOf(admin)), payload: {} })).statusCode).toBe(403);
     const other = await as("INSPECTOR");
     expect(
       (await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { "content-type": "application/json", cookie: other.cookie }, payload: {} })).statusCode,
     ).toBe(403);
   });
 
+  it("sem a sessão declarada, com a de outra tela ou malformada: nenhuma transação é aberta", async () => {
+    const fake = fakeDatabase();
+    const { app, as } = await setup(fake.db);
+    const { cookie } = await as("SUPER_ADMIN");
+    const other = await as("INSPECTOR");
+    const { "x-torres-session": mine, ...without } = writeAs(cookie);
+    const post = (headers: Record<string, string>) => app.inject({ method: "POST", url: INSPECTIONS_URL, headers, payload: { clientName: "Não deve ficar" } });
+    expect((await post(without)).statusCode).toBe(400);
+    expect((await post({ ...without, "x-torres-session": sessionIds.get(other.cookie)! })).statusCode).toBe(409);
+    expect((await post({ ...without, "x-torres-session": `${mine}x` })).statusCode).toBe(400);
+    expect(fake.transactions).toEqual([]);
+  });
+
   it("sem banco → 503", async () => {
     const { app, as } = await setup(null);
     const { cookie } = await as("INSPECTOR");
-    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...writeHeaders, cookie }, payload: {} })).statusCode).toBe(503);
+    expect((await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload: {} })).statusCode).toBe(503);
   });
 });
 

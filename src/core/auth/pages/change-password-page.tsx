@@ -4,7 +4,7 @@ import { Controller, useForm } from "react-hook-form";
 import { Navigate } from "react-router-dom";
 import { LockKeyhole, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/core/auth/use-auth";
-import { useCompletePasswordChange } from "@/core/auth/use-auth";
+import { useCompletePasswordChange } from "@/core/auth/use-auth-actions";
 import { changePasswordSchema, type ChangePasswordInput } from "@/core/auth/schemas/auth";
 import { ROUTES } from "@/config/routes";
 import { BrandLogo } from "@/shared/components/brand-logo";

@@ -80,6 +80,12 @@ export interface TorresAuthControllerOptions {
   api: TorresAuthPort;
   /** Limpeza de dados da sessão/empresa anterior; roda antes de publicar o estado novo. */
   onBoundary?: (event: { reason: TorresAuthBoundaryReason }) => void | Promise<void>;
+  /**
+   * Roda antes de publicar QUALQUER resposta de `getSession()` (P1.5.3.5): conclui a
+   * limpeza de uma saída interrompida. Se falhar, o estado é `cleanup_failed`, e nem a
+   * sessão nem o login aparecem até uma nova tentativa concluir.
+   */
+  beforePublish?: (response: { authenticated: boolean }) => Promise<void>;
 }
 
 export type TorresAuthListener = (state: TorresAuthState) => void;
@@ -229,6 +235,14 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
   /** Aplica uma resposta de `getSession()` (se ainda for da geração atual). */
   async function applySession(response: TorresSessionResponse, gen: number, previous: TorresAuthState): Promise<TorresAuthState> {
     if (!isCurrent(gen)) return state;
+    if (options.beforePublish) {
+      try {
+        await options.beforePublish({ authenticated: response.authenticated });
+      } catch {
+        return isCurrent(gen) ? publish({ status: "error", error: "cleanup_failed" }) : state;
+      }
+      if (!isCurrent(gen)) return state;
+    }
     if (!response.authenticated) {
       if (previous.status === "authenticated" || previous.status === "transitioning" || pendingCleanup(previous)) {
         if (!(await crossBoundary("session_ended", gen))) return state;
@@ -322,8 +336,8 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
         if (!isCurrent(gen)) throw error;
         const kind = torresErrorKind(error);
         if (SWITCH_NOT_APPLIED.has(kind)) throw error; // o servidor recusou: nada mudou
-        if (kind === "unauthorized") {
-          // Sessão ausente ou substituída: o servidor diz qual é o estado.
+        if (kind === "unauthorized" || kind === "session_changed") {
+          // Sessão ausente, substituída ou de outra aba: o servidor diz qual é o estado. Nada foi trocado.
           await refresh(gen, state, requestOptions.signal);
           throw error;
         }
@@ -354,6 +368,15 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
       const { signal, release } = linkSignal(requestOptions.signal);
       try {
         await api.logout({ signal });
+      } catch (error) {
+        if (torresErrorKind(error) !== "session_changed" || !isCurrent(gen)) throw error;
+        // O navegador já está em outra sessão (outra aba): o servidor não encerrou nenhuma. Como a saída não
+        // aconteceu, nada é apagado (poderia ser o trabalho da mesma conta num login novo): a tela antiga é
+        // encerrada, e o servidor diz o que mostrar.
+        publish({ status: "transitioning", reason: "sign_in" });
+        if (!(await crossBoundary("session_ended", gen))) return state;
+        if (!isCurrent(gen)) return state;
+        return await refresh(gen, state, requestOptions.signal);
       } finally {
         release();
       }

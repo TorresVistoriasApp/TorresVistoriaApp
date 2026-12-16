@@ -104,7 +104,10 @@ function spiedRuntime(port: TorresAuthPort) {
   return { runtime, controllerDispose, runtimeDispose };
 }
 
-const fakeTenants = (): TorresTenantsApi & { listTenants: ReturnType<typeof vi.fn> } => ({ listTenants: vi.fn(async () => []) });
+const fakeTenants = (): TorresTenantsApi & { listTenants: ReturnType<typeof vi.fn> } => ({
+  listTenants: vi.fn(async () => []),
+  getIdentity: vi.fn(async () => ({ session: { id: TENANT_A }, account: { id: TENANT_A, email: "a@exemplo.test", name: null }, tenant: null })),
+});
 
 function browserEnv(visibilityState: "visible" | "hidden" = "visible") {
   const env = { window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: visibilityState as string }) };
@@ -456,17 +459,17 @@ describe("TorresAuthProvider renderizado (react-dom/server: contexto, sem efeito
     expect(seen.auth!.state).toBe(runtime.controller.getState());
     expect(seen.auth!.pendingOperation).toBeNull();
     expect(Object.keys(seen.auth!).sort()).toEqual(
-      ["listTenants", "login", "logout", "pendingOperation", "revalidate", "state", "switchTenant"].sort(),
+      ["getIdentity", "listTenants", "login", "logout", "pendingOperation", "revalidate", "state", "switchTenant"].sort(),
     );
     expect(port.getSession).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("indicador de desenvolvimento: mostra o estado, sem formulário de login", () => {
+  it("indicador de desenvolvimento: só a marca do modo, sem dados da sessão", () => {
     const runtime = runtimeWith(fakePort());
     const markup = renderToStaticMarkup(createElement(TorresAuthProvider, { runtime }, createElement(TorresAuthDevStatus)));
-    expect(markup).toContain("<code>initializing</code>");
-    expect(markup).not.toMatch(/<form|<input|senha|password/i);
+    expect(markup).toContain("Modo Torres (desenvolvimento)");
+    expect(markup).not.toMatch(/<form|<input|senha|password|initializing/i);
   });
 
   it("useTorresAuth fora do provider → erro", () => {

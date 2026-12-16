@@ -9,6 +9,7 @@ import {
   type PrincipalFactsRow,
   type PrincipalLoader,
 } from "../../server/src/modules/auth/principal/load-principal";
+import { createSessionIdentityService } from "../../server/src/modules/auth/session/session-identity";
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service";
 import { createFakeSessionDb } from "../server/support/fake-session-db";
 import { createTorresApiClient, type FetchLike } from "@/infra/torres-api/http-client";
@@ -98,7 +99,22 @@ async function setup(options: { origin?: string } = {}) {
           }
         : { ok: false, reason: "tenant_not_selected" },
   };
-  const app = await buildApp({ config, sessions, principals, login });
+  const identityDb = {
+    query: async (_text: string, [sessionId, accountId]: unknown[] = []) => {
+      const row = fake.sessions.find((session) => session.id === sessionId && session.account_id === accountId && session.revoked_at === null);
+      return {
+        rows: row ? [{ account_id: accountId, email: "conta@exemplo.test", tenant_id: row.active_tenant_id, tenant_display_name: null }] : [],
+        rowCount: row ? 1 : 0,
+      };
+    },
+  } as Parameters<typeof createSessionIdentityService>[0]["db"];
+  const app = await buildApp({
+    config,
+    sessions,
+    principals,
+    login,
+    sessionIdentity: createSessionIdentityService({ db: identityDb, principals }),
+  });
   apps.push(app);
 
   async function memberSession(): Promise<IssuedSession> {
@@ -153,6 +169,33 @@ describe("contrato do frontend com o backend real", () => {
     expect(await s.api.getSession()).toEqual({ authenticated: false });
     // Logout repetido continua confirmado (204 idempotente do backend).
     await expect(s.api.logout()).resolves.toBeUndefined();
+  });
+
+  it("identidade da sessão (P1.5.3.1): resposta real aceita pelo schema do frontend; 401 depois do logout", async () => {
+    const s = await setup();
+    const issued = await s.memberSession();
+    expect((await rejection(s.api.getIdentity())).kind).toBe("unauthorized");
+    s.jar.set(COOKIE, issued.token.reveal());
+    expect(await s.api.getIdentity()).toEqual({
+      session: { id: issued.principal.sessionId },
+      account: { id: issued.principal.accountId, email: "conta@exemplo.test", name: null },
+      tenant: { id: issued.principal.activeTenantId, displayName: null, role: "INSPECTOR" },
+    });
+    await s.api.logout();
+    expect((await rejection(s.api.getIdentity())).kind).toBe("unauthorized");
+  });
+
+  it("conta com MFA: a resposta real do backend vira mfa_required, e nenhuma sessão é criada", async () => {
+    const s = await setup();
+    s.setLogin(async () => ({
+      ok: false,
+      kind: "mfa_required",
+      challenge: { token: { reveal: () => "A".repeat(43) }, expiresAt: new Date(Date.now() + 60_000) },
+      rehash: "not_needed",
+    }) as unknown as LoginResult);
+    expect((await rejection(s.api.login({ email: "conta@exemplo.test", password: "x" }))).kind).toBe("mfa_required");
+    expect(s.jar.has(COOKIE)).toBe(false);
+    expect(await s.api.getSession()).toEqual({ authenticated: false });
   });
 
   it("sessão sem empresa escolhida → seleção exigida, aceita pelo schema do frontend", async () => {

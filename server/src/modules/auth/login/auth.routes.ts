@@ -10,6 +10,7 @@ import type { MfaLoginService } from "../mfa/mfa-login-service.ts";
 import { MAX_PASSWORD_BYTES } from "../password/password-hasher.ts";
 import { TENANT_ROLES, type PrincipalLoader, type TenantRole } from "../principal/load-principal.ts";
 import type { AuthProduct } from "../products.ts";
+import { assertExpectedSession, readExpectedSession } from "../session/expected-session.ts";
 import type { SessionPrincipal, SessionService } from "../session/session-service.ts";
 import { MAX_EMAIL_LENGTH, normalizeLoginEmail, type LoginService } from "./login-service.ts";
 
@@ -295,7 +296,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, opti
         tags: ["auth"],
         summary: "Encerra a sessão atual (só ela) e apaga o cookie",
         body: logoutBodySchema,
-        response: { 204: { type: "null", description: "Sessão encerrada (ou já inexistente)." }, ...errorResponses },
+        response: { 204: { type: "null", description: "Sessão encerrada (ou já inexistente)." }, 409: errorResponseRef, ...errorResponses },
       },
     },
     async (request, reply) => {
@@ -303,6 +304,13 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (app, opti
       const cookie = presentToken(request, sessionConfig);
       if (cookie.status === "present") {
         if (!options.login) throw unavailable();
+        // Rota pública: o plugin não confere a sessão esperada. Sem isto, "Sair" numa aba antiga encerraria a
+        // sessão de quem entrou por outra aba. Sessão já inválida segue para o 204 de sempre.
+        if (readExpectedSession(request.headers) !== null) {
+          if (!options.sessions) throw unavailable();
+          const current = await options.sessions.resolveSession(PRODUCT, cookie.token);
+          if (current.ok) assertExpectedSession(request, current.principal);
+        }
         const revoked = await options.login.logout(PRODUCT, cookie.token);
         request.log.info({ code: revoked ? "LOGOUT" : "LOGOUT_NO_ACTIVE_SESSION", product: PRODUCT }, "logout");
       } else {

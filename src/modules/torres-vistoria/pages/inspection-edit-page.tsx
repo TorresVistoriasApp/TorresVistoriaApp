@@ -5,6 +5,7 @@ import { Button } from "@/shared/ui/button";
 import { VistoriaForm } from "@/modules/torres-vistoria/components/forms/vistoria-form";
 import { DraftAutoSaveBanner } from "@/modules/torres-vistoria/draft/components/draft-auto-save-banner";
 import { useAutoSaveInspection } from "@/modules/torres-vistoria/draft/hooks/use-auto-save-inspection";
+import { useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { rememberActiveDraftId } from "@/modules/torres-vistoria/draft/services/draft-service";
 import { useInspectionContext } from "@/modules/torres-vistoria/hooks/use-inspection-context";
 import { useUpdateInspection } from "@/modules/torres-vistoria/hooks/use-inspections";
@@ -29,6 +30,7 @@ export function InspectionEditPage() {
   const { inspectionId, inspection, isLoading } = useInspectionContext();
   const { toast } = useToast();
   const update = useUpdateInspection(inspectionId);
+  const storageContext = useStorageContext();
   const { scheduleSave } = useAutoSaveInspection({
     inspectionId,
     enabled: Boolean(inspection?.status === InspectionStatus.DRAFT),
@@ -61,7 +63,7 @@ export function InspectionEditPage() {
     try {
       await update.mutateAsync(prepareVistoriaFormForSave(data) as VistoriaInput);
       if (!inspectionId) return;
-      rememberActiveDraftId(inspectionId);
+      rememberActiveDraftId(storageContext, inspectionId);
       navigate(ROUTES.inspection(inspectionId));
     } catch (err) {
       toast(err instanceof Error ? err.message : "Erro ao salvar vistoria");

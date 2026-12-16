@@ -14,8 +14,8 @@ describe("Fase K — MFA obrigatório só para contas privilegiadas", () => {
     expect(guard).not.toContain("isMfaChallengeRequired");
   });
 
-  it("auth-context só exige enrollment quando isPrivilegedAccount é verdadeiro", () => {
-    const ctx = readRepo("src/core/auth/auth-context.tsx");
+  it("provedor Supabase só exige enrollment quando isPrivilegedAccount é verdadeiro", () => {
+    const ctx = readRepo("src/core/auth/supabase/supabase-auth-provider.tsx");
     expect(ctx).toContain("isPrivilegedAccount");
     expect(ctx).toContain("resolvePrivilegedMfaUi");
     expect(ctx).toContain("lookupMfaAssurance");

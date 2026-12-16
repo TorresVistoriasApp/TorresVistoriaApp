@@ -126,6 +126,46 @@ describe("login", () => {
   });
 });
 
+describe("login de conta com MFA (P1.5.3.1)", () => {
+  it("200 mfaRequired → mfa_required: nunca uma sessão; campo a mais ou resposta incompleta → invalid_response", async () => {
+    const body = { authenticated: false, mfaRequired: true, mfaExpiresAt: "2026-12-16T20:00:00.000Z" };
+    const login = (response: unknown) => rejection(setup(() => json(200, response)).api.login({ email: "a@exemplo.test", password: "x" }));
+    expect(await login(body)).toMatchObject({ kind: "mfa_required", code: "MFA_REQUIRED" });
+    expect((await login({ authenticated: false })).kind).toBe("invalid_response");
+    expect((await login({ ...body, mfaRequired: false })).kind).toBe("invalid_response");
+  });
+});
+
+describe("getIdentity (P1.5.3.1)", () => {
+  const ACCOUNT = { id: "33333333-3333-4333-8333-333333333333", email: "conta@exemplo.test", name: null };
+  const TENANT = { id: "11111111-2222-4333-8444-555555555555", displayName: "Empresa", role: "INSPECTOR" };
+
+  const SESSION = { id: "44444444-4444-4444-8444-444444444444" };
+
+  it("GET /api/v1/vistoria/session/identity, só com o cookie; campos extras descartados", async () => {
+    const { api, calls } = setup(() => json(200, { session: { ...SESSION, token: "x" }, account: { ...ACCOUNT, status: "active" }, tenant: TENANT }));
+    expect(await api.getIdentity()).toEqual({ session: SESSION, account: ACCOUNT, tenant: TENANT });
+    expect(calls[0]!.url).toBe("/api/v1/vistoria/session/identity");
+    expect(calls[0]!.init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store" });
+    expect(calls[0]!.init.body).toBeUndefined();
+  });
+
+  it.each([
+    ["sem sessão", { account: ACCOUNT, tenant: null }],
+    ["id de sessão inválido", { session: { id: "1" }, account: ACCOUNT, tenant: null }],
+    ["sem conta", { session: SESSION, tenant: null }],
+    ["nome ausente", { session: SESSION, account: { id: ACCOUNT.id, email: ACCOUNT.email }, tenant: null }],
+    ["tenant ausente", { session: SESSION, account: ACCOUNT }],
+    ["papel desconhecido", { session: SESSION, account: ACCOUNT, tenant: { ...TENANT, role: "MANAGER" } }],
+  ])("%s → invalid_response", async (_label, body) => {
+    expect((await rejection(setup(() => json(200, body)).api.getIdentity())).kind).toBe("invalid_response");
+  });
+
+  it("401 → unauthorized", async () => {
+    expect((await rejection(setup(() => json(401, envelope("UNAUTHORIZED", "Autenticação necessária."))).api.getIdentity())).kind).toBe("unauthorized");
+  });
+});
+
 describe("logout", () => {
   it("POST /api/v1/vistoria/auth/logout com corpo {} e CSRF; 204 → resolve", async () => {
     const { api, calls } = setup(() => new Response(null, { status: 204 }));

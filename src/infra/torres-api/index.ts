@@ -14,19 +14,23 @@ export {
   type TorresApiMethod,
   type TorresApiRequestOptions,
 } from "@/infra/torres-api/http-client";
+export { currentTorresSession, EXPECTED_SESSION_HEADER, onTorresSessionMismatch, type TorresRequestSession } from "@/infra/torres-api/session-binding";
 export { isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api/errors";
 export {
   createTorresAuthApi,
+  torresIdentitySchema,
   torresSessionSchema,
   torresTenantListSchema,
   VISTORIA_LOGIN_PATH,
   VISTORIA_LOGOUT_PATH,
   VISTORIA_SESSION_ACTIVE_TENANT_PATH,
+  VISTORIA_SESSION_IDENTITY_PATH,
   VISTORIA_SESSION_PATH,
   VISTORIA_SESSION_TENANTS_PATH,
   type TorresActiveTenantSwitch,
   type TorresAuthApi,
   type TorresAuthenticatedSession,
+  type TorresIdentity,
   type TorresLoginInput,
   type TorresSelectableTenant,
   type TorresSession,

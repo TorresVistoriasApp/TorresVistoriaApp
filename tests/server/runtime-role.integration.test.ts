@@ -10,6 +10,7 @@ import { RuntimeRoleRejectedError, verifyRuntimeDatabaseRole } from "../../serve
 import { CURRENT_SESSION_URL, LOGIN_URL, LOGOUT_URL } from "../../server/src/modules/auth/login/auth.routes.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
+import { SESSION_IDENTITY_URL } from "../../server/src/modules/auth/session/session-identity.routes.ts";
 import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/inspections.routes.ts";
 import { prepareApi } from "../../server/src/startup.ts";
 import { buildSeedPlan, executeSeedPlan, parseSeedArgs } from "../../server/scripts/seed-dev-account-core.ts";
@@ -45,6 +46,9 @@ const ORIGIN = "http://localhost:3000";
 const COOKIE = "torres_vistoria_sid";
 const PASSWORD = "Senha-Papel-Runtime-Ficticia-123";
 const write = { origin: ORIGIN, "x-torres-request": "1", "content-type": "application/json" };
+/** Id público da sessão de cada cookie: toda escrita de vistoria precisa declará-lo. */
+const sessionIds = new Map<string, string>();
+const writeAs = (cookie: string) => ({ ...write, cookie, "x-torres-session": sessionIds.get(cookie)! });
 const sink = { write: () => undefined };
 /** Opção de conexão que torna torres_runtime o papel efetivo (current_user) desde o início da sessão. */
 const RUNTIME_ROLE_OPTION = `options=${encodeURIComponent(`-c role=${RUNTIME_GROUP}`)}`;
@@ -79,7 +83,12 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
   async function login(email: string): Promise<string> {
     const response = await app.inject({ method: "POST", url: LOGIN_URL, headers: write, payload: { email, password: PASSWORD } });
     expect(response.statusCode, email).toBe(200);
-    return `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    const cookie = `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    // Como o cliente real: o id público da sessão vem de GET /session/identity.
+    const identity = await app.inject({ method: "GET", url: SESSION_IDENTITY_URL, headers: { cookie } });
+    expect(identity.statusCode, email).toBe(200);
+    sessionIds.set(cookie, identity.json().session.id);
+    return cookie;
   }
 
   /** SQLSTATE de uma instrução que DEVE falhar (autocommit; nada fica aplicado). */
@@ -264,8 +273,8 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
   // -------------------------------------------------------------------------
 
   it("RLS: sem contexto de empresa nada aparece; com o contexto de A, só A; UPDATE na vistoria de B afeta 0 linhas", async () => {
-    const a = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie: cookies.adminA }, payload: { clientName: "Cliente A" } });
-    const b = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie: cookies.adminB }, payload: { clientName: "Cliente B" } });
+    const a = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookies.adminA), payload: { clientName: "Cliente A" } });
+    const b = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookies.adminB), payload: { clientName: "Cliente B" } });
     expect([a.statusCode, b.statusCode]).toEqual([201, 201]);
     const idB = (b.json() as { id: string }).id;
 
@@ -325,7 +334,7 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     const created = await app.inject({
       method: "POST",
       url: INSPECTIONS_URL,
-      headers: { ...write, cookie: cookies.adminA },
+      headers: writeAs(cookies.adminA),
       payload: { clientName: "Cliente Fluxo", plate: "ABC1D23" },
     });
     expect(created.statusCode).toBe(201);
@@ -334,7 +343,7 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     const otherTenant = await app.inject({
       method: "POST",
       url: INSPECTIONS_URL,
-      headers: { ...write, cookie: cookies.adminB },
+      headers: writeAs(cookies.adminB),
       payload: { clientName: "Cliente Fluxo B" },
     });
     expect(otherTenant.statusCode).toBe(201);
@@ -350,43 +359,43 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     const url = (id: string) => `${INSPECTIONS_URL}/${id}`;
     expect((await app.inject({ method: "GET", url: url(draftB.id), headers: { cookie: cookies.adminA } })).statusCode).toBe(404);
     expect(
-      (await app.inject({ method: "PATCH", url: url(draftB.id), headers: { ...write, cookie: cookies.adminA }, payload: { rowVersion: 1, clientName: "X" } }))
+      (await app.inject({ method: "PATCH", url: url(draftB.id), headers: writeAs(cookies.adminA), payload: { rowVersion: 1, clientName: "X" } }))
         .statusCode,
     ).toBe(404);
     expect(
-      (await app.inject({ method: "POST", url: `${url(draftB.id)}/archive`, headers: { ...write, cookie: cookies.adminA }, payload: { rowVersion: 1 } }))
+      (await app.inject({ method: "POST", url: `${url(draftB.id)}/archive`, headers: writeAs(cookies.adminA), payload: { rowVersion: 1 } }))
         .statusCode,
     ).toBe(404);
     expect(
-      (await app.inject({ method: "DELETE", url: `${url(draftB.id)}?rowVersion=1`, headers: { ...write, cookie: cookies.adminA }, payload: {} })).statusCode,
+      (await app.inject({ method: "DELETE", url: `${url(draftB.id)}?rowVersion=1`, headers: writeAs(cookies.adminA), payload: {} })).statusCode,
     ).toBe(404);
 
     // Escritas próprias: UPDATE (conteúdo, arquivar, desarquivar) e exclusão LÓGICA.
     const edited = await app.inject({
       method: "PATCH",
       url: url(draft.id),
-      headers: { ...write, cookie: cookies.adminA },
+      headers: writeAs(cookies.adminA),
       payload: { rowVersion: draft.rowVersion, clientName: "Cliente Editado" },
     });
     expect(edited.statusCode).toBe(200);
     const archived = await app.inject({
       method: "POST",
       url: `${url(draft.id)}/archive`,
-      headers: { ...write, cookie: cookies.adminA },
+      headers: writeAs(cookies.adminA),
       payload: { rowVersion: (edited.json() as { rowVersion: number }).rowVersion },
     });
     expect(archived.statusCode).toBe(200);
     const restored = await app.inject({
       method: "POST",
       url: `${url(draft.id)}/unarchive`,
-      headers: { ...write, cookie: cookies.adminA },
+      headers: writeAs(cookies.adminA),
       payload: { rowVersion: (archived.json() as { rowVersion: number }).rowVersion },
     });
     expect(restored.statusCode).toBe(200);
     const removed = await app.inject({
       method: "DELETE",
       url: `${url(draft.id)}?rowVersion=${(restored.json() as { rowVersion: number }).rowVersion}`,
-      headers: { ...write, cookie: cookies.adminA },
+      headers: writeAs(cookies.adminA),
       payload: {},
     });
     expect(removed.statusCode).toBe(204);
@@ -409,7 +418,7 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     );
     expect(authEvents.rows[0]!.count).toBeGreaterThanOrEqual(1);
 
-    const logout = await app.inject({ method: "POST", url: LOGOUT_URL, headers: { ...write, cookie: cookies.adminA }, payload: {} });
+    const logout = await app.inject({ method: "POST", url: LOGOUT_URL, headers: writeAs(cookies.adminA), payload: {} });
     expect(logout.statusCode).toBe(204);
     expect((await app.inject({ method: "GET", url: CURRENT_SESSION_URL, headers: { cookie: cookies.adminA } })).json()).toMatchObject({
       authenticated: false,

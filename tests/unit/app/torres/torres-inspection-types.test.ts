@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTorresAuthRuntime, TorresApp, TorresAuthProvider, type TorresAuthRuntime } from "@/app/torres";
+import { createTorresAuthRuntime, TorresAuthProvider, type TorresAuthRuntime } from "@/app/torres";
 import {
   CATALOG_PAGE_SIZE,
   catalogPagination,
@@ -11,6 +11,7 @@ import {
   inspectionTypesQueryOptions,
   TORRES_INSPECTION_TYPES_QUERY_KEY,
 } from "@/app/torres/torres-catalog";
+import { TorresInspectionTypesCatalog } from "@/app/torres/torres-inspection-types";
 import type { TorresAuthPort, TorresSessionResponse, TorresSessionView } from "@/core/auth/torres";
 import { UserRole } from "@/core/rbac/roles";
 import { TorresApiError, type TorresApiErrorKind, type TorresInspectionTypePage } from "@/infra/torres-api";
@@ -68,7 +69,7 @@ async function authenticatedRuntime() {
   await runtime.controller.start();
   return runtime;
 }
-const render = (runtime: TorresAuthRuntime) => renderToStaticMarkup(createElement(TorresAuthProvider, { runtime }, createElement(TorresApp)));
+const render = (runtime: TorresAuthRuntime) => renderToStaticMarkup(createElement(TorresAuthProvider, { runtime }, createElement(TorresInspectionTypesCatalog)));
 
 describe("lógica do catálogo", () => {
   it("consulta: chave só com a página (nunca a empresa), limite fixo, sinal repassado, sem nova tentativa automática", async () => {
@@ -105,13 +106,12 @@ describe("lógica do catálogo", () => {
   });
 });
 
-describe("tela do catálogo na área da empresa (react-dom/server)", () => {
+describe("catálogo em Configurações (react-dom/server)", () => {
   it("renderização inicial: só o carregamento, sem requisição durante a renderização", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const markup = render(await authenticatedRuntime());
-    expect(markup).toContain("Área da empresa");
-    expect(markup).toMatch(/<h3[^>]*>Tipos de vistoria<\/h3>/);
+    expect(markup).toMatch(/<h2[^>]*>Tipos de vistoria<\/h2>/);
     expect(markup).toContain("Carregando tipos de vistoria…");
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -123,8 +123,8 @@ describe("tela do catálogo na área da empresa (react-dom/server)", () => {
     expect(markup).toContain("Vistoria Cautelar · R$ 350,00");
     expect(markup).toContain("Vistoria Leilão · R$ 1.280,50");
     expect(markup).toMatch(/Mostrando (<!-- -->)?1(<!-- -->)?–(<!-- -->)?2(<!-- -->)? de (<!-- -->)?25/);
-    expect(markup).toMatch(/<button type="button" disabled="">Anterior<\/button>/);
-    expect(markup).toMatch(/<button type="button">Próxima<\/button>/);
+    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Anterior<\/button>/);
+    expect(markup).toMatch(/<button(?![^>]*disabled="")[^>]*>Próxima<\/button>/);
   });
 
   it("catálogo vazio: mensagem explícita", async () => {

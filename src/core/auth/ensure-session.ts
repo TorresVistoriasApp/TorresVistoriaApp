@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { AppError, getErrorMessage } from "@/core/errors/app-error";
 import { formatUserFacingError, USER_MESSAGES } from "@/core/errors/user-facing-errors";
 
@@ -32,17 +33,21 @@ export async function ensureFreshSession(): Promise<void> {
 }
 
 export async function withFreshSession<T>(operation: () => Promise<T>): Promise<T> {
+  const sameSession = captureSession();
   await ensureFreshSession();
+  sameSession();
   try {
     return await operation();
   } catch (error) {
     if (!isSessionExpiredError(error)) throw error;
+    sameSession();
 
     const { error: refreshError } = await db.auth.refreshSession();
     if (refreshError) {
       throw new AppError(formatUserFacingError(getErrorMessage(refreshError)));
     }
 
+    sameSession();
     return await operation();
   }
 }

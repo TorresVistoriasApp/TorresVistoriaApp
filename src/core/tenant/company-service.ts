@@ -1,42 +1,14 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { queries } from "@/infra/supabase/queries";
 import { AppError, getErrorMessage, throwIfError } from "@/core/errors/app-error";
 import { COMPANY_ASSETS_BUCKET } from "@/infra/storage/buckets";
 import { getSignedUrl, resolveStorageUrl, extractStoragePath } from "@/infra/storage/signed-url";
 import { buildCompanyAddress, buildCompanyLocation } from "@/core/tenant/company-address";
+import type { Company, CompanySettings } from "@/core/tenant/company-types";
 import type { CompanyIdentityInput, CompanyInput, SettingsInput } from "@/core/tenant/schemas/company";
 
-export type Company = {
-  id: string;
-  trade_name: string;
-  legal_name: string | null;
-  document: string | null;
-  email: string | null;
-  phone: string | null;
-  logo_url: string | null;
-  primary_color: string;
-  secondary_color: string;
-  subscription_plan: string;
-  status: string;
-  location: string | null;
-  address: string | null;
-  address_cep: string | null;
-  address_street: string | null;
-  address_number: string | null;
-  address_complement: string | null;
-  address_neighborhood: string | null;
-  address_city: string | null;
-  address_state: string | null;
-};
-
-export type CompanySettings = {
-  id: string;
-  tenant_id: string;
-  theme_mode: string;
-  legal_footer: string | null;
-  signature_image_url: string | null;
-  watermark_enabled: boolean;
-};
+export type { Company, CompanySettings } from "@/core/tenant/company-types";
 
 export const companyService = {
   async getCompany(tenantId: string): Promise<Company> {
@@ -128,6 +100,7 @@ export const companyService = {
 
   async updateSettings(tenantId: string, input: SettingsInput): Promise<CompanySettings> {
     try {
+      const sameSession = captureSession();
       const signaturePath =
         extractStoragePath(input.signature_image_url || null, COMPANY_ASSETS_BUCKET) ??
         (input.signature_image_url?.startsWith("http") ? null : input.signature_image_url || null);
@@ -140,6 +113,7 @@ export const companyService = {
       };
 
       const existing = await companyService.getSettings(tenantId);
+      sameSession();
       if (existing) {
         const { data, error } = await db
           .from("settings")
@@ -169,18 +143,22 @@ export const companyService = {
     kind: "logo" | "signature",
   ): Promise<string> {
     try {
+      const sameSession = captureSession();
       const { compressToWebP } = await import("@/shared/lib/compress-image");
       const compressed = await compressToWebP(file);
       const path = `${tenantId}/${kind}.webp`;
+      sameSession();
       const { error: uploadError } = await db.storage
         .from(COMPANY_ASSETS_BUCKET)
         .upload(path, compressed, { upsert: true, contentType: "image/webp" });
       if (uploadError) throw uploadError;
 
+      sameSession();
       if (kind === "logo") {
         await db.from("companies").update({ logo_url: path }).eq("id", tenantId);
       } else {
         const settings = await companyService.getSettings(tenantId);
+        sameSession();
         if (settings) {
           await db
             .from("settings")
@@ -194,6 +172,7 @@ export const companyService = {
         }
       }
 
+      sameSession();
       return (await getSignedUrl(COMPANY_ASSETS_BUCKET, path)) ?? path;
     } catch (error) {
       throw new AppError(getErrorMessage(error));

@@ -210,7 +210,7 @@ describe("rotas de produto sem política explícita (P1.3.4E.1.1)", () => {
   it("política pública normalizada e congelada", () => {
     const policy = validate("/api/v1/vistoria/login", { public: PUBLIC });
     expect(Object.isFrozen(policy)).toBe(true);
-    expect(policy).toEqual({ product: "vistoria", session: false, allow: null, roles: null, csrfExempt: false, access: "public", recentMfa: false });
+    expect(policy).toEqual({ product: "vistoria", session: false, allow: null, roles: null, csrfExempt: false, access: "public", recentMfa: false, expectedSessionRequired: false });
   });
 
   it("pela aplicação: rota de produto sem config.auth impede a inicialização", async () => {
@@ -295,7 +295,12 @@ describe("papéis empresariais na configuração (P1.3.5.1)", () => {
     ["os dois papéis, outra ordem", ["INSPECTOR", "SUPER_ADMIN"]],
   ])("TENANT_MEMBER com %s → aceita; papéis copiados e congelados na ordem declarada", (_label, roles) => {
     const policy = validate(member(roles));
-    expect(policy).toEqual({ product: "vistoria", session: true, allow: ["TENANT_MEMBER"], roles, csrfExempt: false, access: "principal", recentMfa: false });
+    expect(policy).toEqual({ product: "vistoria", session: true, allow: ["TENANT_MEMBER"], roles, csrfExempt: false, access: "principal", recentMfa: false, expectedSessionRequired: false });
+    // Derivado do método e do tipo de conta, nunca declarado: a mesma política numa rota de escrita exige a sessão esperada.
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const write = validateRouteAuthConfig({ method, url: "/api/v1/vistoria/recurso", config: { auth: { requirePrincipal: { allow: ["TENANT_MEMBER"], roles } } } as never }, { allowCsrfExemptions: false });
+      expect(write.expectedSessionRequired, method).toBe(true);
+    }
     expect(Object.isFrozen(policy.roles)).toBe(true);
   });
 
@@ -686,6 +691,7 @@ describe("papéis empresariais durante a requisição (P1.3.5.1)", () => {
         origin: VISTORIA_ORIGIN,
         "x-torres-request": "1",
         "content-type": "application/json",
+        "x-torres-session": superAdmin.principal.sessionId,
       },
       payload: {},
     });

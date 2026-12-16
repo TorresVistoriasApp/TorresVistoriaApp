@@ -59,8 +59,7 @@ export const inspectorAuthService = {
   },
 
   async signOut(): Promise<void> {
-    await supabaseAuthAdapter.signOut();
-    await finalizeSession();
+    await finalizeSession(() => supabaseAuthAdapter.signOut());
   },
 
   async resendVerificationEmail(email: string): Promise<void> {

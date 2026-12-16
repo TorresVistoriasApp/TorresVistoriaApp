@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Car, ChevronDown, LogOut, Menu } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { ProductCrossLink } from "@/modules/torres-consulta/components/landing/product-cross-link";
@@ -6,9 +7,6 @@ import { useAuth } from "@/core/auth/use-auth";
 import { useUser } from "@/core/auth/user-context";
 import { Button } from "@/shared/ui/button";
 import { UserAvatar } from "@/shared/components/user-avatar";
-import { NotificationBell } from "@/layouts/components/notification-bell";
-import { SyncStatusIndicator } from "@/modules/torres-vistoria/draft/components/sync-status-indicator";
-import { useSyncStatus } from "@/modules/torres-vistoria/draft/hooks/use-offline-sync";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,12 +16,12 @@ import {
 import { useUiStore } from "@/shared/stores/ui-store";
 import { cn } from "@/shared/lib/utils";
 
-export function Header() {
+/** `actions`: itens do provedor (sincronização, notificações, empresa), antes do menu da conta. */
+export function Header({ actions }: { actions?: ReactNode }) {
   const { signOut } = useAuth();
-  const { fullName, avatarUrl } = useUser();
+  const { fullName, email, avatarUrl } = useUser();
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
-  const { status, pendingCount } = useSyncStatus();
-  const displayName = fullName ?? "Usuário";
+  const displayName = fullName ?? email ?? "Usuário";
   const consultaEnabled = isEnabled("torres-consulta");
 
   return (
@@ -52,9 +50,7 @@ export function Header() {
               label={consultaEnabled ? "Torres Consulta" : "Conhecer Torres Consulta"}
               className="hidden rounded-lg border border-border bg-card px-3 py-1.5 text-xs sm:inline-flex"
             />
-            <SyncStatusIndicator status={status} pendingCount={pendingCount} className="hidden sm:inline-flex" />
-            <SyncStatusIndicator status={status} pendingCount={pendingCount} compact className="sm:hidden" />
-            <NotificationBell />
+            {actions}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -67,7 +63,7 @@ export function Header() {
                     "sm:gap-3 sm:px-3",
                   )}
                 >
-                  <UserAvatar name={fullName} avatarUrl={avatarUrl} size="sm" />
+                  <UserAvatar name={fullName ?? email} avatarUrl={avatarUrl} size="sm" />
                   <div className="hidden min-w-0 text-left md:block">
                     <p className="truncate text-sm font-semibold">{displayName}</p>
                     <p className="text-[10px] text-muted-foreground">Online</p>

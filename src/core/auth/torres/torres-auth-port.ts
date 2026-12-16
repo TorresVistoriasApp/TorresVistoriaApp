@@ -66,10 +66,12 @@ export const TORRES_ERROR_KINDS = [
   "not_found",
   "rate_limited",
   "unavailable",
+  "session_changed",
   "server",
   "http",
   "network",
   "aborted",
+  "mfa_required",
   "invalid_response",
 ] as const;
 export type TorresErrorKind = (typeof TORRES_ERROR_KINDS)[number];

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,31 +11,20 @@ import {
   describeLogoutError,
   describeSwitchError,
   describeTenantsError,
-  submitLogin,
   tenantLabel,
   tenantsQueryOptions,
   tenantsRetryAction,
-  toLoginInput,
   torresRoleLabel,
-  validateLoginForm,
 } from "@/app/torres/torres-forms";
+import { createTorresAppActions } from "@/app/torres/torres-app-contexts";
 import { createTorresAuthBindings } from "@/app/torres/torres-auth-session";
 import { TorresAuthBusyError, type TorresAuthPort, type TorresSessionResponse, type TorresSessionView } from "@/core/auth/torres";
 import { UserRole } from "@/core/rbac/roles";
 import { createTorresAuthApi, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api";
 
 /**
- * P1.4.3.4c.5 — telas mínimas do modo Torres.
- *
- * LIMITAÇÃO: sem renderizador com efeitos e eventos (sem jsdom/Testing Library),
- * NENHUM clique, digitação ou envio real de formulário é executado aqui.
- * - A lógica das telas (validação, envio único, mensagens, consulta de empresas)
- *   está em `torres-forms.ts` e é testada diretamente, com o controlador REAL
- *   (porta HTTP falsa) e erros REAIS do cliente (`TorresApiError`).
- * - As telas são renderizadas com `react-dom/server` (marcação inicial: rótulos,
- *   atributos de acessibilidade, botões, conteúdo por estado). Os manipuladores
- *   `onSubmit`/`onClick` e o carregamento da lista pelo React Query no navegador
- *   ficam cobertos só por leitura de código e typecheck.
+ * Mensagens e operações das telas no modo Torres (P1.4.3.4c.5, P1.5.3.2), com o
+ * controlador REAL (porta HTTP falsa) e erros REAIS do cliente.
  */
 
 const SRC = path.resolve(__dirname, "../../../../src");
@@ -55,7 +44,6 @@ const member = (tenantId: string, role: UserRole = UserRole.SUPER_ADMIN): Torres
   ...EXPIRES,
 });
 const selecting: TorresSessionView = { ...member(TENANT_A), activeTenantId: null, role: null, tenantSelectionRequired: true };
-const platform: TorresSessionView = { ...selecting, principalType: "PLATFORM_ADMIN", tenantSelectionRequired: false };
 
 const apiError = (kind: TorresApiErrorKind, extra: { retryAfterSeconds?: number; message?: string } = {}) =>
   new TorresApiError({ kind, status: null, code: `TESTE_${kind.toUpperCase()}`, path: "/vistoria/teste", ...extra });
@@ -98,53 +86,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("login: validação", () => {
-  it("campos obrigatórios e e-mail válido (limites do contrato); senha nunca aparada", () => {
-    expect(validateLoginForm({ email: "", password: "" })).toEqual({ email: "Informe o e-mail.", password: "Informe a senha." });
-    expect(validateLoginForm({ email: "   ", password: "x" })).toEqual({ email: "Informe o e-mail." });
-    for (const email of ["sem-arroba", "a b@c.d", "@exemplo.test", "pessoa@", `${"a".repeat(315)}@b.test`]) {
-      expect(validateLoginForm({ email, password: "x" }), email).toEqual({ email: "Informe um e-mail válido." });
-    }
-    expect(validateLoginForm({ email: ` ${EMAIL} `, password: "  " })).toEqual({});
-    expect(toLoginInput({ email: ` ${EMAIL} `, password: " senha " })).toEqual({ email: EMAIL, password: " senha " });
-  });
-});
+/** As operações que as telas do aplicativo recebem por `useAuth()`, sobre o controlador real. */
+function appActions(runtime: TorresAuthRuntime) {
+  const errors: string[] = [];
+  const bindings = createTorresAuthBindings(runtime, createTorresAuthApi());
+  return { errors, ...createTorresAppActions(bindings.actions, (message) => void errors.push(message)) };
+}
+const failure = (promise: Promise<void>) => promise.then(() => null, (error: Error) => error.message);
 
-describe("login: envio pelo provider (controlador real)", () => {
-  it("inválido → nenhuma chamada; válido → login() do provider com exatamente e-mail e senha", async () => {
+describe("login: signIn do contexto do aplicativo (controlador real)", () => {
+  it("login() recebe exatamente e-mail (aparado) e senha (intacta); o captcha do fluxo Supabase não é enviado", async () => {
     const port = fakePort([{ authenticated: false }, member(TENANT_A)]);
     const runtime = runtimeWith(port);
     await runtime.controller.start();
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
-
-    expect(await submitLogin({ email: "", password: "" }, actions.login)).toMatchObject({ status: "invalid" });
-    expect(port.login).not.toHaveBeenCalled();
-
-    expect(await submitLogin({ email: ` ${EMAIL}`, password: PASSWORD }, actions.login)).toEqual({ status: "signed_in" });
-    expect(port.login).toHaveBeenCalledWith({ email: EMAIL, password: PASSWORD }, { signal: expect.any(AbortSignal) });
+    await appActions(runtime).signIn(` ${EMAIL}`, ` ${PASSWORD} `, "captcha");
+    expect(port.login).toHaveBeenCalledWith({ email: EMAIL, password: ` ${PASSWORD} ` }, { signal: expect.any(AbortSignal) });
     expect(runtime.controller.getState().status).toBe("authenticated");
-    // A senha não fica no estado, no cache nem na tela autenticada.
     expect(JSON.stringify(runtime.controller.getState())).not.toContain(PASSWORD);
     expect(JSON.stringify(runtime.queryClient.getQueryCache().getAll().map((query) => query.state))).not.toContain(PASSWORD);
-    expect(renderApp(runtime)).not.toContain(PASSWORD);
   });
 
-  it("envio único: chamadas repetidas durante o envio são ignoradas", async () => {
-    const port = fakePort([{ authenticated: false }, member(TENANT_A)]);
-    const runtime = runtimeWith(port);
+  it("conta com MFA (resposta real do backend): mensagem própria, SEM sessão e sem consultar de novo", async () => {
+    const fetchMock = vi.fn(async (url: string, _init: RequestInit) =>
+      json(url.endsWith("/auth/login") ? { authenticated: false, mfaRequired: true, mfaExpiresAt: EXPIRES.idleExpiresAt } : { authenticated: false }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const runtime = runtimeWith(createTorresAuthApi());
     await runtime.controller.start();
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
-    const pending = deferred<TorresSessionView>();
-    port.login.mockImplementationOnce(() => pending.promise);
-
-    const flight = createSingleFlight(submitLogin);
-    const first = flight.run({ email: EMAIL, password: PASSWORD }, actions.login);
-    expect(flight.run({ email: EMAIL, password: PASSWORD }, actions.login)).toBeNull();
-    expect(flight.isRunning()).toBe(true);
-    pending.resolve(member(TENANT_A));
-    expect(await first).toEqual({ status: "signed_in" });
-    expect(port.login).toHaveBeenCalledTimes(1);
-    expect(flight.isRunning()).toBe(false);
+    const message = await failure(appActions(runtime).signIn(EMAIL, PASSWORD));
+    expect(message).toContain("verificação em duas etapas");
+    expect(message).toContain("O acesso não foi liberado");
+    expect(runtime.controller.getState()).toEqual({ status: "unauthenticated", lastError: null });
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/vistoria/session"))).toHaveLength(1);
   });
 
   it.each([
@@ -161,10 +134,7 @@ describe("login: envio pelo provider (controlador real)", () => {
     port.login.mockRejectedValueOnce(apiError(kind, extra));
     const runtime = runtimeWith(port);
     await runtime.controller.start();
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
-    const outcome = await submitLogin({ email: EMAIL, password: PASSWORD }, actions.login);
-    expect(outcome).toEqual({ status: "failed", message });
-    expect(JSON.stringify(outcome)).not.toMatch(/TESTE_|detalhe interno|senha-que/);
+    expect(await failure(appActions(runtime).signIn(EMAIL, PASSWORD))).toBe(message);
     expect(runtime.controller.getState()).toEqual({ status: "unauthenticated", lastError: null });
   });
 
@@ -174,9 +144,7 @@ describe("login: envio pelo provider (controlador real)", () => {
     await runtime.controller.start();
     port.login.mockRejectedValueOnce(apiError("network"));
     port.getSession.mockRejectedValueOnce(apiError("network"));
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
-    const outcome = await submitLogin({ email: EMAIL, password: PASSWORD }, actions.login);
-    expect(outcome).toEqual({ status: "failed", message: describeLoginError(apiError("network")) });
+    expect(await failure(appActions(runtime).signIn(EMAIL, PASSWORD))).toBe(describeLoginError(apiError("network")));
     expect(runtime.controller.getState().status).not.toBe("unauthenticated");
   });
 
@@ -184,34 +152,12 @@ describe("login: envio pelo provider (controlador real)", () => {
     const port = fakePort([{ authenticated: false }]);
     const runtime = runtimeWith(port);
     await runtime.controller.start();
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
-    const outcome = await submitLogin({ email: EMAIL, password: PASSWORD }, actions.login);
-    expect(outcome).toMatchObject({ status: "failed", message: expect.stringContaining("cookies") });
+    const { signIn } = appActions(runtime);
+    expect(await failure(signIn(EMAIL, PASSWORD))).toContain("cookies");
     port.login.mockRejectedValueOnce(apiError("aborted"));
-    expect(await submitLogin({ email: EMAIL, password: PASSWORD }, actions.login)).toEqual({ status: "cancelled" });
+    expect(await failure(signIn(EMAIL, PASSWORD))).toBeNull();
     expect(describeLoginError(new TorresAuthBusyError())).toBe("Já existe uma operação em andamento. Aguarde.");
     expect(describeLoginError(new Error("algo"))).toBe("Ocorreu um erro inesperado. Tente novamente.");
-  });
-});
-
-describe("login: tela (react-dom/server)", () => {
-  it("rótulos associados, tipos e autocomplete; senha vazia; último erro do estado exibido", async () => {
-    const port = fakePort([{ authenticated: false }]);
-    const runtime = runtimeWith(port);
-    await runtime.controller.start();
-    const markup = renderApp(runtime);
-    for (const [label, type, autocomplete] of [["E-mail", "email", "username"], ["Senha", "password", "current-password"]] as const) {
-      const labelFor = markup.match(new RegExp(`<label for="([^"]+)">${label}</label>`))?.[1];
-      expect(labelFor, label).toBeTruthy();
-      expect(markup).toMatch(new RegExp(`<input[^>]*id="${labelFor!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*type="${type}"[^>]*autoComplete="${autocomplete}"`));
-    }
-    expect(markup).toMatch(/<input[^>]*type="password"[^>]*value=""/);
-    expect(markup).toMatch(/<button type="submit"[^>]*>Entrar<\/button>/);
-    expect(markup).not.toMatch(/role="alert"/); // nada de erro antes de enviar
-
-    port.getSession.mockRejectedValueOnce(apiError("network"));
-    await runtime.controller.revalidate();
-    expect(renderApp(runtime)).toContain(describeAuthStateError("network"));
   });
 });
 
@@ -243,17 +189,6 @@ describe("empresas: listTenants pelo React Query do modo Torres", () => {
     expect(describeTenantsError(apiError("unauthorized"))).toBe("Sua sessão não é mais válida.");
   });
 
-  it("tela de seleção: só carregamento na renderização inicial (nenhuma requisição na renderização)", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const runtime = runtimeWith(fakePort([selecting]));
-    await runtime.controller.start();
-    const markup = renderApp(runtime);
-    expect(markup).toMatch(/<h2[^>]*>Seleção de empresa<\/h2>/);
-    expect(markup).toContain("Carregando empresas…");
-    expect(markup).toContain(">Sair</button>");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
 });
 
 describe("troca de empresa", () => {
@@ -274,28 +209,6 @@ describe("troca de empresa", () => {
     expect(port.switchTenant).toHaveBeenCalledTimes(1);
   });
 
-  it("durante a troca nada da empresa anterior aparece; depois, a nova área com o novo papel", async () => {
-    const port = fakePort([member(TENANT_A)]);
-    const runtime = runtimeWith(port);
-    await runtime.controller.start();
-    expect(renderApp(runtime)).toContain("Super Admin");
-
-    const confirmation = deferred<TorresSessionResponse>();
-    port.getSession.mockImplementationOnce(() => confirmation.promise);
-    const switching = runtime.controller.switchTenant(TENANT_B);
-    await vi.waitFor(() => expect(runtime.controller.getState().status).toBe("transitioning"));
-    const during = renderApp(runtime);
-    expect(during).toContain("Atualizando a sessão…");
-    expect(during).not.toMatch(/Super Admin|Área da empresa|Sair|11111111/);
-
-    confirmation.resolve(member(TENANT_B, UserRole.INSPECTOR));
-    await switching;
-    const after = renderApp(runtime);
-    expect(after).toContain("Área da empresa");
-    expect(after).toContain("Vistoriador");
-    expect(after).not.toContain("Super Admin");
-  });
-
   it("mensagens de erro da troca", () => {
     expect(describeSwitchError(apiError("not_found"))).toBe("Esta empresa não está mais disponível para seleção.");
     expect(describeSwitchError(apiError("network"))).toBe("Não foi possível confirmar a troca de empresa. A sessão está sendo verificada.");
@@ -304,49 +217,22 @@ describe("troca de empresa", () => {
   });
 });
 
-describe("áreas autenticadas, logout e estados", () => {
-  it("área da empresa: papel, troca de empresa, sair; aviso stale sem deslogar", async () => {
-    const port = fakePort([member(TENANT_A, UserRole.INSPECTOR)]);
-    const runtime = runtimeWith(port);
-    await runtime.controller.start();
-    const markup = renderApp(runtime);
-    expect(markup).toContain("Seu papel nesta empresa: <strong>Vistoriador</strong>");
-    expect(markup).toContain(">Trocar de empresa</button>");
-    expect(markup).toContain(">Sair</button>");
-    expect(markup).not.toContain("Sessão possivelmente desatualizada");
-
-    port.getSession.mockRejectedValueOnce(apiError("network"));
-    await runtime.controller.revalidate();
-    const stale = renderApp(runtime);
-    expect(stale).toContain("Sessão possivelmente desatualizada");
-    expect(stale).toContain("Área da empresa");
-    expect(stale).toContain(">Sair</button>");
-  });
-
-  it("área PLATFORM_ADMIN: sem empresa, sem troca de empresa, sem papel de empresa", async () => {
-    const runtime = runtimeWith(fakePort([platform]));
-    await runtime.controller.start();
-    const markup = renderApp(runtime);
-    expect(markup).toMatch(/<h2[^>]*>Área da plataforma \(PLATFORM_ADMIN\)<\/h2>/);
-    expect(markup).toContain("sem empresa ativa");
-    expect(markup).not.toMatch(/Trocar de empresa|Super Admin|Vistoriador|Seu papel nesta empresa/);
-    expect(markup).toContain(">Sair</button>");
-  });
-
+describe("logout e estados sem aplicativo", () => {
   it("logout: sucesso leva ao login; falha de rede mantém a sessão e informa", async () => {
     const port = fakePort([member(TENANT_A)]);
     const runtime = runtimeWith(port);
     await runtime.controller.start();
-    const { actions } = createTorresAuthBindings(runtime, createTorresAuthApi());
+    const { signOut, errors } = appActions(runtime);
 
     port.logout.mockRejectedValueOnce(apiError("network"));
-    const failure = await actions.logout().catch((caught: unknown) => caught);
-    expect(describeLogoutError(failure)).toBe("Não foi possível sair: sem comunicação com o servidor. Sua sessão continua ativa.");
+    await signOut();
+    expect(errors).toEqual([describeLogoutError(apiError("network"))]);
+    expect(errors[0]).toBe("Não foi possível sair: sem comunicação com o servidor. Sua sessão continua ativa.");
     expect(runtime.controller.getState().status).toBe("authenticated");
 
-    await actions.logout();
+    await signOut();
+    expect(errors).toHaveLength(1);
     expect(runtime.controller.getState().status).toBe("unauthenticated");
-    expect(renderApp(runtime)).toMatch(/<h2[^>]*>Entrar<\/h2>/);
   });
 
   it("erro recuperável e cleanup_failed: mensagens sem código técnico e sem conteúdo protegido", async () => {
@@ -374,15 +260,12 @@ describe("áreas autenticadas, logout e estados", () => {
   });
 });
 
-describe("isolamento e segurança (código-fonte das telas)", () => {
-  const files = ["torres-forms.ts", "torres-screens.tsx", "torres-app.tsx"].map((name) => path.join(SRC, "app/torres", name));
-
-  it("sem logs, armazenamento, Supabase, roteador atual, endereço com dados ou chamadas HTTP diretas", () => {
-    for (const file of files) {
-      const source = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-      expect(source, file).not.toMatch(/\bconsole\.|\bfetch\(|pushState|location\.(href|assign|search)|createTorresAuthApi|VISTORIA_LOGIN_PATH/);
-      expect(source, file).not.toMatch(/\b(localStorage|sessionStorage|indexedDB|document\.cookie|caches\.)/);
-      expect(source, file).not.toMatch(/supabase|react-router|infra\/query\/|session-cleanup|finalize-session|runSessionCleanup|@\/(modules|layouts|routes|providers)\//i);
+describe("segurança (código-fonte do modo Torres)", () => {
+  it("sem logs, endereço montado à mão, limpeza paralela ou chamada HTTP direta", () => {
+    const dir = path.join(SRC, "app/torres");
+    for (const file of readdirSync(dir)) {
+      const source = readFileSync(path.join(dir, file), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+      expect(source, file).not.toMatch(/\bconsole\.|\bfetch\(|pushState|location\.(href|assign)|VISTORIA_LOGIN_PATH|runSessionCleanup|finalize-session/);
     }
   });
 });

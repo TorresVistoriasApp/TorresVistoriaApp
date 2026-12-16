@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { LGPD_CONSENT_KEY, readLgpdConsent, saveLgpdConsent, type LgpdConsent } from "@/core/compliance/lgpd";
+import { lgpdConsentKey, readLgpdConsent, saveLgpdConsent, type LgpdConsent } from "@/core/compliance/lgpd";
 
 function subscribe(callback: () => void): () => void {
   const handler = () => callback();
@@ -13,7 +13,7 @@ function subscribe(callback: () => void): () => void {
 
 /** Snapshot primitivo — evita loop infinito (Object.is falha com objetos novos a cada parse). */
 function getSnapshot(): string | null {
-  return localStorage.getItem(LGPD_CONSENT_KEY);
+  return localStorage.getItem(lgpdConsentKey());
 }
 
 export function useLgpdConsent() {

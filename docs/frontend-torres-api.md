@@ -35,8 +35,11 @@ a mesma função às variáveis do build.
   autenticações nunca convivem; o modo escolhe uma só.
 - **Estado atual:** no servidor de desenvolvimento, `torres` carrega a entrada
   isolada `src/main-torres.tsx` (P1.4.3.4c.2, ver "Entrada isolada do modo
-  Torres"), que monta `TorresAuthProvider` (P1.4.3.4c.3), os guards
-  (P1.4.3.4c.4) e as telas mínimas (P1.4.3.4c.5).
+  Torres"), que monta o aplicativo completo (P1.5.3.3), sem alcançar o
+  Supabase. Módulos ainda não integrados mostram indisponibilidade.
+- **`npm run dev`:** com `torres`, a guarda de desenvolvimento aceita um
+  `.env.local` que aponte para o Supabase de produção, porque ele não é usado (ver
+  `docs/operational-guards.md`).
 - **Recusa no build:** está ativa em `vite.config.ts`. Em todo comando
   `build` (`npm run build` ou `vite build` direto), a configuração do Vite:
   1. carrega `VITE_AUTH_PROVIDER` pelo `loadEnv` nativo, no mesmo `envDir` da
@@ -371,34 +374,33 @@ runtime.dispose(); // descarte definitivo (fim da página/testes)
   módulo; cada chamada cria controlador e cache independentes.
 - **React Query próprio:** um `QueryClient` novo, nunca o
   `src/infra/query/query-client.ts` compartilhado com a aplicação Supabase.
-- **Fronteira (`onBoundary`, os quatro motivos):** cancela as consultas em
-  andamento e limpa consultas e mutações do cache Torres, antes de o
-  controlador publicar o estado novo. Falha da limpeza →
-  `error`/`cleanup_failed`, e a próxima transição tenta de novo.
-- **`runSessionCleanup()` não é chamado** (auditoria da P1.4.3.4c.1):
-  - o registro de `src/core/auth/session-cleanup.ts` é global do módulo e
-    executa **todas** as tarefas registradas, de qualquer árvore;
-  - hoje a única tarefa é a da árvore Supabase
-    (`draft-system-provider.tsx`), que apaga **todos** os rascunhos offline
-    (IndexedDB e `localStorage`) sem saber a que identidade ou empresa
-    pertencem;
-  - as falhas são registradas e engolidas, então uma falha nunca chegaria ao
-    controlador como `cleanup_failed`.
+- **Fronteira (`onBoundary`):** nos quatro motivos, cancela as consultas em
+  andamento, limpa consultas e mutações do cache Torres e fecha o espaço local,
+  antes de o controlador publicar o estado novo. O trabalho local depende do motivo:
 
-  Uma limpeza de dados persistentes do modo Torres precisa de registro
-  próprio e de falha propagada; fica para quando houver dados persistentes no
-  modo Torres.
+  | Motivo | Trabalho local |
+  |---|---|
+  | `tenant_changed` (troca de empresa) | preservado |
+  | `signed_in` (login por cima de uma sessão) | preservado |
+  | `session_ended` (expirada, revogada ou encerrada por outra aba) | preservado |
+  | `signed_out` (saída pedida e aceita pelo servidor) | **apagado** (ver "Sair") |
+
+- **Falha ao fechar ou apagar não é silenciosa:** vira `error`/`cleanup_failed`, a
+  interface fica bloqueada, nenhum espaço abre, e a próxima transição tenta de novo.
+- **`runSessionCleanup()` não é chamado:** o registro de
+  `src/core/auth/session-cleanup.ts` é global do módulo, pertence ao fluxo Supabase e
+  tem tarefas de outros subsistemas. Ele também propaga as falhas.
 - **Isolamento verificado em teste**
   (`tests/unit/app/torres/torres-auth-runtime.test.ts`): o fecho de imports
   executáveis de `src/app/torres/` não chega ao Supabase, aos providers
-  atuais, ao `queryClient` compartilhado nem ao `session-cleanup`.
+  dele, ao `queryClient` compartilhado nem ao `session-cleanup`.
 
 ## Entrada isolada do modo Torres (P1.4.3.4c.2)
 
 Com `VITE_AUTH_PROVIDER=torres` no servidor de desenvolvimento, o HTML carrega
 `src/main-torres.tsx` em vez de `src/main.tsx`. A troca acontece **no HTML**,
 antes de o navegador pedir qualquer módulo: nada da entrada Supabase
-(`main.tsx`, `bootstrap`, roteador, cliente Supabase) é carregado.
+(`main.tsx`, `bootstrap`, cliente Supabase) é carregado.
 
 - **Plugin `torres:auth-entry` (`vite.config.ts`):**
   - ativo só em `serve` de desenvolvimento; nunca em `build` (qualquer
@@ -413,12 +415,12 @@ antes de o navegador pedir qualquer módulo: nada da entrada Supabase
     outros scripts e referências ficam intactos. Se essa tag não existir
     exatamente uma vez, a página falha em vez de cair na entrada Supabase.
 - **`src/main-torres.tsx`:**
-  - recusa carregar se o modo não for `torres`;
+  - recusa carregar se o modo não for `torres`, antes de importar o aplicativo;
   - cria `createTorresAuthRuntime()` uma vez, no nível do módulo, fora do
     React, e entrega a instância à árvore (`StrictMode`);
   - não chama `dispose()` e não desmonta;
   - monta `TorresAuthProvider` com a instância (P1.4.3.4c.3) e, dentro dele,
-    `TorresApp` (guards e destinos, P1.4.3.4c.4).
+    `TorresApp` (aplicativo completo, P1.5.3.3).
 - **Build de produção:** inalterado. O plugin não participa; a recusa de
   `torres` continua; nada do modo Torres entra no pacote.
 - **Testes:** `tests/unit/config/vite-torres-entry.test.ts` (servidor real do
@@ -435,7 +437,7 @@ runtime ao React. A lógica fica em `createTorresAuthBindings`
 ```tsx
 <TorresAuthProvider runtime={runtime}>{children}</TorresAuthProvider>
 
-const { state, pendingOperation, login, logout, switchTenant, revalidate, listTenants } = useTorresAuth();
+const { state, pendingOperation, login, logout, switchTenant, revalidate, listTenants, getIdentity } = useTorresAuth();
 ```
 
 - **Contexto (`useTorresAuth`):**
@@ -474,9 +476,8 @@ const { state, pendingOperation, login, logout, switchTenant, revalidate, listTe
 - **React Query:** `QueryClientProvider` com exatamente `runtime.queryClient`.
   A limpeza de fronteira continua na fábrica e no controlador; o provider não
   repete limpeza de cache.
-- **`TorresAuthDevStatus`:** indicador de desenvolvimento, exibido por
-  `TorresApp` abaixo da tela: mostra o estado e a operação pendente. Não é tela de login nem área
-  autenticada.
+- **`TorresAuthDevStatus`:** marca "Modo Torres (desenvolvimento)" no canto da
+  tela. Sem dados da sessão.
 - **Testes** (`tests/unit/app/torres/torres-auth-provider.test.ts`):
   - a ligação, com o controlador real, uma porta falsa e `EventTarget` do Node
     no lugar de `window`/`document`;
@@ -487,114 +488,234 @@ const { state, pendingOperation, login, logout, switchTenant, revalidate, listTe
   montar sobre `connect`. A linha `useEffect(() => bindings.connect(...))` em
   si só é coberta por leitura do código e typecheck.
 
-## Guards e destinos do modo Torres (P1.4.3.4c.4)
+## Conta autenticada (`getIdentity`, P1.5.3.1)
 
-`TorresApp` (`src/app/torres/torres-app.tsx`) aplica os guards sem roteador
-externo: nada de React Router e nada do roteador atual. A lógica é pura, em
-`src/app/torres/torres-routes.ts`.
+`GET /api/v1/vistoria/session/identity` devolve o que a interface exibe e que
+`GET /session` não traz:
 
-**Princípio:** a tela é decidida **só pelo estado do controlador**
-(`resolveTorresAccess`). O endereço é apenas sincronizado com o destino
-permitido, por `history.replaceState` num efeito. Digitar um endereço,
-recarregar ou voltar no histórico nunca mostra outro conteúdo, porque cada
-estado tem um único destino.
+```json
+{
+  "session": { "id": "uuid" },
+  "account": { "id": "uuid", "email": "conta@exemplo.test", "name": null },
+  "tenant": { "id": "uuid", "displayName": "Empresa", "role": "INSPECTOR" }
+}
+```
 
-| Estado do controlador | Tela | Endereço |
+- `session.id` é o id público da sessão (`iam.sessions.id`). Não é o token nem autentica. Muda a cada login e a cada
+  troca de empresa, continua o mesmo na renovação por inatividade e deixa de valer no logout ou na revogação. É o mesmo id
+  que `GET /session/sessions` já mostrava ao dono.
+- Conta e empresa vêm só da sessão; nada é aceito do cliente.
+- `name` é sempre `null`: `iam.accounts` não tem coluna de nome.
+- `tenant` é `null` sem empresa escolhida e para `PLATFORM_ADMIN`.
+- Sem sessão, ou com a identidade recusada por `loadPrincipal` (vínculo, empresa,
+  conta ou MFA) → 401, sem e-mail nem nome.
+- Código: `server/src/modules/auth/session/session-identity.ts` e
+  `session-identity.routes.ts`. Sem migration.
+
+## Sessão esperada (`X-Torres-Session`)
+
+O cookie é do navegador, não da aba. Se outra aba entra com outra conta ou troca a empresa, uma requisição da tela antiga
+sairia com a sessão nova. Cada requisição declara a sessão que a tela mostra, e o **servidor** recusa se não for a do
+cookie: `409 SESSION_MISMATCH`, sem executar nada e sem mexer no cookie.
+
+- **Só restringe.** A identidade continua vindo do cookie. O cabeçalho não escolhe conta nem empresa e não chega ao banco.
+- **Basta a sessão.** Conta e empresa são fixas em cada sessão, e o papel `torres_runtime` nem tem permissão para
+  alterá-las no banco. Trocar de empresa cria outra sessão.
+- **Obrigatório em toda escrita de vistoria** (P1.5.3.4): POST, PUT, PATCH e DELETE de negócio de uma empresa. A exigência
+  é derivada da política da rota (`expectedSessionRequired`, em `route-auth-policy.ts`), não declarada: uma rota nova de
+  escrita, inclusive de upload, já nasce protegida. Hoje são criar, editar, arquivar, desarquivar e excluir vistoria.
+- **Opcional** nas demais rotas com sessão (leituras, logout, troca de empresa, gerenciamento de sessões, MFA e
+  administração da plataforma), e conferido se vier.
+- **CSRF não muda** e roda antes. O cabeçalho foi incluído na lista do CORS, que só vale para as origens já permitidas.
+- **Onde:** todas as rotas com sessão (`auth-plugin.ts`) e o logout, que é rota pública. Não é conferido em
+  `GET /session`, `GET /session/identity` e no login, que servem para descobrir ou criar a sessão.
+
+| Situação | Resposta |
+|---|---|
+| Ausente numa escrita de vistoria | `400 EXPECTED_SESSION_REQUIRED` |
+| Malformado ou repetido | `400 VALIDATION_ERROR` |
+| Diferente da sessão do cookie | `409 SESSION_MISMATCH` |
+| Sem cookie, sessão revogada ou expirada | `401 UNAUTHORIZED`, mesmo com o cabeçalho |
+| Falha de CSRF | `403 FORBIDDEN`, antes de tudo |
+
+Em todas, nada é executado: a recusa vem antes da identidade, do corpo, do handler e de qualquer transação.
+
+No cliente (`http-client.ts`), a opção `session` de cada requisição:
+
+| Valor | Uso | Comportamento |
 |---|---|---|
-| `initializing` | carregamento | mantido (validado quando o estado chegar) |
-| `transitioning` (`tenant_switch`/`sign_in`) | carregamento neutro, sem sessão | mantido |
-| `unauthenticated` | login (mostra `lastError`) | `/login` |
-| `error` (exceto `cleanup_failed`) | erro recuperável, com "Tentar novamente" (`revalidate`); nunca vai para o login | mantido |
-| `error` `cleanup_failed` | bloqueio total, com "Tentar novamente" (o controlador repete a limpeza) | mantido |
-| `authenticated`, membro com `tenantSelectionRequired` | seleção de empresa | `/selecionar-empresa` |
-| `authenticated` `PLATFORM_ADMIN` | área da plataforma (sem empresa) | `/plataforma` |
-| `authenticated`, membro com empresa e papel conhecido | área da empresa | `/empresa` |
-| `authenticated` com `stale` | mesmo destino, com aviso de sessão desatualizada; não desloga | idem |
-| `authenticated` fora das três formas do backend | erro `inconsistent_session` (falha fechada) | mantido |
+| `required` (padrão) | dados de negócio | sem sessão aberta nem sai; resposta que chegar depois de a sessão mudar é descartada |
+| `declared` | logout, listar e trocar empresa | declara a sessão se conhecida |
+| `none` | descobrir ou criar a sessão | não declara |
 
-As três formas aceitas são as que `GET /session` produz: `PLATFORM_ADMIN` sem
-empresa, sem papel e sem seleção; membro com empresa e papel com permissões;
-membro com seleção exigida, sem empresa e sem papel.
+No 409, o erro é `session_changed`, o espaço local desta aba é bloqueado e o controlador consulta o servidor na hora.
+"Sair" numa tela antiga não encerra a outra sessão nem apaga nada, porque a saída não aconteceu: a aba passa a mostrar a
+sessão atual.
 
-- **Endereço:**
-  - só aceita exatamente o caminho do destino. Raiz, caminho desconhecido,
-    barra final, maiúsculas, destino de outro estado, query string e
-    fragmento são trocados pelo caminho do destino;
-  - não há `pushState` e nada de sessão vai para o endereço;
-  - voltar ou avançar no histórico (`popstate`) é reavaliado.
-- **Troca de empresa:**
-  - `transitioning` não carrega sessão, então nada da empresa anterior aparece;
-  - a área protegida usa `key` = identidade + empresa (`torresAreaKey`), e
-    outra empresa monta uma árvore nova; `stale` não muda a chave;
-  - a limpeza de cache continua só na fábrica e no controlador; não há
-    `runSessionCleanup()`.
-- **Destinos:** login, seleção de empresa, área da empresa e área da plataforma
-  ganharam telas mínimas na P1.4.3.4c.5 (seção seguinte).
-- **Defesa de interface:** os guards não substituem a autorização do backend.
-- **Testes** (`tests/unit/app/torres/torres-routes.test.ts`):
-  - a matriz e a navegação com estados do **controlador real** (porta HTTP
-    falsa), incluindo troca de empresa, novo login, sessão encerrada, logout,
-    acesso direto, rota desconhecida e sessões fora do contrato;
-  - o armazenamento de endereço com uma janela falsa;
-  - `TorresApp` renderizado com `react-dom/server`.
-- **Limitação:** sem renderizador com efeitos, a chamada a `replaceState` feita
-  pelo efeito de `TorresApp` só é coberta por leitura de código e typecheck.
-  O que `replace` faz está testado no armazenamento de endereço.
+**Limite:** a conferência é feita no início da requisição. Uma escrita já autorizada conclui mesmo que o logout aconteça
+no meio, sempre na conta e na empresa de origem. **As futuras rotas de rascunhos, fotos e arquivos devem reconferir a
+sessão dentro da transação, antes da gravação**, travando a sessão como `lockActiveSession` faz em `confirmRecentMfa`.
 
-## Telas mínimas do modo Torres (P1.4.3.4c.5)
+## Contextos neutros (P1.5.3.2)
 
-Telas em `src/app/torres/torres-screens.tsx`, montadas por `TorresApp` só no
-destino que a matriz da P1.4.3.4c.4 permite. A lógica fica em
-`src/app/torres/torres-forms.ts`, sem React.
+As telas, os guards e o shell leem `useSession`, `useAuth`, `usePrincipal`,
+`useUser` e `useTenantContext`. Os arquivos desses contextos não importam mais o
+Supabase: cada provedor os preenche.
 
-| Tela | Contrato usado | Conteúdo |
+| Contexto | Supabase | Torres |
 |---|---|---|
-| Login | `login({ email, password })` do provider | e-mail e senha, botão Entrar, envio único, erros por campo e do formulário |
-| Seleção de empresa | `listTenants({ signal })` e `switchTenant(tenantId)` | carregamento, lista vazia, erro com nova tentativa, uma troca por vez |
-| Área da empresa | sessão do controlador | papel na empresa, troca de empresa, sair, aviso `stale` |
-| Área da plataforma | sessão do controlador | `PLATFORM_ADMIN` sem empresa, sair, aviso `stale`; nenhuma ferramenta administrativa |
+| Sessão, identidade e autenticação | `src/core/auth/supabase/` | `src/app/torres/torres-app-session.tsx` |
+| Usuário | `UserProvider`, derivado do perfil | idem |
+| Empresa | `src/core/tenant/supabase-tenant-provider.tsx` | idem |
+| Permissões | `PermissionProvider` (o mesmo) | `PermissionProvider` (o mesmo) |
 
-- **Dados exibidos:** só os do contrato.
-  - A lista de empresas tem `tenantId`, `role` e `displayName` (que pode ser
-    nulo). Sem nome, aparece "Empresa sem nome (id)".
-  - A sessão **não traz o nome da empresa nem dados do usuário** (nome,
-    e-mail). A área da empresa mostra só o papel, com os rótulos de
-    `src/core/rbac/roles.ts`.
-  - `PLATFORM_ADMIN` não tem papel de empresa e não é `SUPER_ADMIN`.
-- **Login:**
-  - validação local mínima, com os limites do backend: e-mail obrigatório com
-    3 a 320 caracteres e "@"; senha obrigatória e nunca aparada;
-  - envia só `{ email, password }` pelo provider;
-  - a senha sai do estado local depois de cada envio ao servidor;
-  - nada em log, endereço, contexto ou cache;
-  - erros pelo `kind` real: credenciais inválidas (`unauthorized`), limite de
-    tentativas (`rate_limited`, com `Retry-After` quando houver),
-    indisponibilidade, validação, recusa de segurança (`forbidden`/CSRF),
-    rede, sessão não confirmada (cookies), operação em andamento e erro
-    inesperado. Nenhuma mensagem técnica ou código interno aparece na tela.
-- **Empresas:**
-  - a lista fica no React Query do modo Torres (`["torres", "session",
-    "tenants"]`, sem nova tentativa automática e `gcTime` 0); as fronteiras
-    já limpam esse cache;
-  - a lista só é pedida quando a seleção aparece;
-  - `unauthorized` na lista → "Tentar novamente" chama `revalidate()`, e o
-    controlador leva ao login;
-  - na troca, o controlador passa por `transitioning` (carregamento neutro) e
-    a área nova monta outra árvore.
-- **Logout:** sai só com a confirmação do servidor. Em falha, a sessão continua e
-  a tela informa.
-- **Acessibilidade:** rótulos associados, `aria-invalid`/`aria-describedby`
-  nos campos, mensagens com `role="alert"` ou `role="status"`, foco no campo
-  com erro e botões desabilitados durante operações.
-- **Fora desta etapa:** recuperação de senha, cadastro e Turnstile. O backend
-  Torres não verifica Turnstile no login hoje: é requisito pendente, que exige
-  contrato no backend antes do frontend.
-- **Testes** (`tests/unit/app/torres/torres-screens.test.ts`): a lógica com o
-  controlador real e `TorresApiError` reais, mais as telas renderizadas com
-  `react-dom/server`.
-- **Limitação:** sem jsdom ou Testing Library, nenhum clique, digitação ou envio
-  real de formulário é executado. `onSubmit`/`onClick` e o carregamento da
-  lista no navegador ficam cobertos por leitura de código e typecheck.
+- O modo Torres não inventa dados: perfil, foto, plano e configurações da empresa
+  são `null`; a empresa tem só identificador e nome.
+- Papel e empresa vêm da sessão do controlador. A identidade só acrescenta
+  e-mail e nomes, e é recusada se for de outra empresa ou trouxer outro papel:
+  uma conta nunca aparece com as permissões de outra.
+- **Fronteiras** (troca de empresa, logout, fim da sessão, novo login): as memórias
+  são esvaziadas e o espaço local é fechado. Só a saída pedida apaga dados (ver a
+  política abaixo). Falha → `cleanup_failed`, com a interface bloqueada.
+- **Outra conta na mesma empresa, ou login novo da mesma conta** (em outra aba),
+  também encerra a sessão anterior: `GET /session` não traz a conta nem a sessão, então a mudança é
+  detectada pelo id da sessão na identidade.
+- A saída pedida alcança só os espaços da conta que saiu, em todas as empresas dela.
+- **Armazenamento separado por provedor** (`src/config/provider-storage.ts`): a
+  origem (`localhost:3000`) é a mesma nos dois modos, então os nomes no IndexedDB e
+  no `localStorage` são diferentes. O Supabase mantém os de sempre, sem migração; o
+  modo Torres usa o prefixo `torres-api:`. Nenhuma limpeza de um modo alcança o
+  outro. O consentimento LGPD também é separado: o aviso aparece uma vez em cada modo.
+
+### Armazenamento por empresa, conta e sessão
+
+As telas de rascunho e foto continuam indisponíveis. O armazenamento abaixo está pronto e testado, sem nenhuma tela que o
+use. Prazo e aviso de retenção (P1.5.3.5): `docs/local-data-encryption-spec.md`.
+
+| Mecanismo | Provedor | Empresa | Conta | Sessão |
+|---|---|---|---|---|
+| IndexedDB (rascunhos, fila de vistorias e de fotos) | no nome | no nome | no nome | registro de encerradas, na transação da gravação |
+| `localStorage` (ponteiros do rascunho) | no nome | no nome | no nome | contexto fechado na troca |
+| Cache de consultas | cliente próprio | esvaziado na troca | esvaziado na troca | esvaziado na troca |
+| Memória registrada (`session-memory.ts`) | esvaziada | esvaziada | esvaziada | esvaziada |
+| Árvore React | entrada própria | remonta | remonta | remonta |
+| Requisições | cliente próprio | pela sessão | pela sessão | conferida pelo servidor |
+| Consentimento LGPD | no nome | é preferência do aparelho | idem | idem |
+
+Nome: `torres-api:<base>:<empresa>:<conta>`. O espaço só abre depois de o servidor confirmar a identidade e fecha em
+toda fronteira. Se o encerramento falhar, nada novo abre até ele concluir.
+
+**Política de preservação (P1.5.3.4).** Os dados pertencem a provedor + conta + empresa. A sessão só controla quem pode
+operá-los agora.
+
+| Situação | Dados no aparelho | Espaço |
+|---|---|---|
+| Troca de empresa | mantidos | o da anterior fecha; abre o da escolhida |
+| Sessão expirada ou revogada | mantidos | fecha; reabre para a mesma conta, confirmada pelo servidor |
+| Login novo da mesma conta | mantidos | reabre na sessão nova; a antiga não grava mais |
+| Outra conta, mesmo da mesma empresa | mantidos | nunca vê o da anterior |
+| Servidor recusa a identidade ou responde 409 | mantidos | bloqueado na hora |
+| Sem rede, aplicativo aberto | mantidos | continua aberto |
+| Recarregar sem rede | mantidos | não abre |
+| Sair, confirmado pelo usuário e pelo servidor | **apagados**, em todas as empresas da conta | fecha |
+| Sair, recusado (409) ou sem resposta | mantidos | 409: fecha; sem resposta: a sessão continua |
+
+Ao fechar sem apagar, a sessão é registrada como encerrada dentro do próprio espaço, na mesma transação das gravações:
+uma aba que não soube da troca é recusada no disco.
+
+O espaço único de antes (`torres-api:<base>`, sem empresa nem conta) não é mais lido, alterado nem apagado. Só existe em
+máquinas de desenvolvimento.
+
+### "Sair" e a limpeza interrompida (P1.5.3.5)
+
+Regra central: **sem confirmação válida da saída solicitada, nenhum dado é apagado.**
+
+1. **Verificação** do trabalho guardado em todas as empresas da conta. São três resultados: vazio, encontrado ou
+   **desconhecido**. É desconhecido quando o navegador não tem `indexedDB.databases()`, quando a consulta falha ou quando
+   ela omite um espaço que existe. Nesse caso a saída não começa, o servidor não é chamado e nada é apagado: o usuário só
+   pode tentar de novo ou continuar conectado.
+2. **Pergunta**, se houver trabalho: mostra o que será apagado, por empresa. Cancelar mantém a sessão e os dados.
+3. **Pedido**, com identidade própria (conta, sessão e empresas alcançadas). É gravado no registro do aparelho
+   (`torres-exit-register.ts`) e autorizado dentro do espaço de cada empresa. Sem conseguir gravar, a saída não começa.
+4. **Servidor.** Recusa ou falha de rede retira o pedido, e nada é apagado. O 204 confirma só aquele pedido.
+5. **Limpeza.** Cada espaço confere a autorização daquele pedido **na mesma transação que apaga**, e a consome.
+
+A autorização é cancelada quando a conta entra de novo, e também pela primeira gravação de outra sessão no espaço. Uma aba
+que ficou suspensa no meio da saída não apaga o trabalho novo, nem retira ou substitui uma saída mais recente. Uma aba
+antiga que só peça a saída depois do login novo tem o pedido recusado. Espaço que o pedido não alcançou nunca é aberto.
+
+Antes de publicar qualquer resposta de `GET /session`, e de novo ao identificar a conta, `settleTorresExits` trata o que
+ficou pendente:
+
+| Registro encontrado | O que acontece |
+|---|---|
+| Confirmado pelo servidor | limpa antes de abrir qualquer coisa, seja quem for que esteja entrando; até concluir, bloqueia |
+| Só pedido: sem sessão, sessão expirada, outra conta ou a mesma sessão | preserva; o pedido não autoriza nada |
+| Só pedido, e a mesma conta em login novo | preserva, e o pedido perde o efeito |
+| Ilegível | com sessão, bloqueia; sem sessão, o login aparece |
+
+**Consequências aceitas:**
+- Se a página fechar depois de o servidor aceitar e antes de a resposta chegar, os dados ficam no aparelho. Só a mesma
+  conta os abre, e ela pode sair de novo para apagá-los.
+- Num navegador sem `indexedDB.databases()` não é possível sair pela interface.
+- O logout é idempotente: o servidor também responde 204 quando a sessão já tinha acabado. Se o usuário pediu para sair,
+  esse 204 vale como confirmação do pedido dele.
+
+### Antes de habilitar rascunhos e fotos
+
+- **Salvamento em andamento:** a pergunta ao sair conta o que está guardado no aparelho. Quando houver salvamento
+  automático neste modo, uma alteração ainda só em memória também precisa contar.
+- **Rotas:** reconferir a sessão dentro da transação, antes da gravação.
+- **Criptografia:** depende de KMS e de migration (`docs/local-data-encryption-spec.md`).
+- **Módulo de rascunhos:** `assertSender` e os serviços ainda importam o cliente Supabase. Precisam de uma porta própria.
+- **URLs assinadas:** a API Torres ainda não as emite. Ao criar, a chave do cache deve ter empresa e conta, e o cache deve
+  ser registrado em `session-memory.ts`.
+
+## Aplicativo completo no modo Torres (P1.5.3.3)
+
+`TorresApp` espera um estado conclusivo do controlador e a identidade, e só
+então monta o roteador do aplicativo.
+
+| Estado do controlador | Interface |
+|---|---|
+| `initializing`, `transitioning` | carregamento neutro, sem rotas montadas |
+| `error` | erro recuperável; nunca vai para o login |
+| `error` `cleanup_failed` | bloqueio total, com nova tentativa |
+| `unauthenticated` | aplicativo sem sessão (páginas públicas e login) |
+| `authenticated` | aplicativo com a sessão; `stale` só mostra um aviso |
+| `authenticated` fora do contrato | erro `inconsistent_session` (falha fechada) |
+
+- **Rotas:** `createAppRoutes` (`src/routes/app-routes.tsx`) define a hierarquia,
+  os guards e os layouts dos dois modos. Os manifestos Torres ficam em
+  `torres-app-routes.tsx`, com os mesmos caminhos e permissões dos originais
+  (conferidos por teste).
+- **Módulos não integrados** continuam no menu e mostram "Ainda não disponível no
+  modo Torres". A página antiga não é importada nem carregada.
+- **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
+  permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
+  vistoria (leitura) e páginas institucionais.
+- **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
+- **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
+  não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
+  não confere (requisito pendente, que exige contrato no backend).
+- **MFA (pendente, P1.5.3.6):** conta com MFA ativo **não conclui o login**. A
+  resposta `mfaRequired` vira o erro `mfa_required`, nenhuma sessão é criada e a
+  tela informa a limitação. Não há desvio.
+- **Três barreiras contra o Supabase:** o teste do grafo de imports de
+  `main-torres.tsx` (inclui `import()`), os manifestos próprios e
+  `src/infra/supabase/client.ts`, que recusa ser inicializado no modo Torres.
+- **Testes:** `tests/unit/app/torres/`, `tests/unit/config/main-torres-entry.test.ts`
+  e `tests/server/session-identity.test.ts`. Sem jsdom no projeto, os testes
+  automatizados não executam cliques; o fluxo no navegador foi conferido à mão
+  com a API simulada.
+
+### Para integrar um módulo
+
+1. Troque a entrada do módulo em `torres-app-routes.tsx` pela página nova.
+2. Use só `src/infra/torres-api`; o teste do grafo reprova qualquer caminho até
+   o Supabase.
+3. Dados novos guardados no navegador precisam usar `providerStorageName` e entrar em
+   `clearLocalDraftsForExit` (o que a saída confirmada apaga).
 
 ## Catálogo de tipos de vistoria (P1.4.4.2)
 
@@ -611,7 +732,7 @@ RLS estão em `docs/backend-business-data.md`.
 - **Opção `query` do cliente HTTP:** nomes simples, valores texto ou número
   finito, `undefined` omitido. Nome que identifique empresa (`tenantId`,
   `tenant_id`...) → `TypeError`. O caminho continua sem `?`.
-- **Tela:** `TorresInspectionTypesCatalog`, na área da empresa.
+- **Tela:** `TorresInspectionTypesCatalog`, em Configurações.
   - mostra carregamento, catálogo vazio, erro com "Tentar novamente" (sessão
     inválida chama `revalidate()`) e paginação de 20 em 20;
   - a lista fica no React Query do modo Torres

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { KeyRound, LockKeyhole } from "lucide-react";
-import { useUpdatePassword } from "@/core/auth/use-auth";
+import { useUpdatePassword } from "@/core/auth/use-auth-actions";
 import { useToast } from "@/shared/hooks/use-toast";
 import { changePasswordSchema, type ChangePasswordInput } from "@/core/auth/schemas/auth";
 import { PasswordStrengthInput } from "@/core/auth/components/password-strength-input";

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useTenantContext } from "@/core/tenant";
+import { useTenantContext } from "@/core/tenant/tenant-context";
 import { getPlanLimits, planHasFeature } from "@/core/subscription/plan-catalog";
 import { canAddUser, canCreateInspection, canUseFeature } from "@/core/subscription/plan-limit-service";
 import type { PlanUsageSnapshot, SaasFeature } from "@/core/subscription/types";

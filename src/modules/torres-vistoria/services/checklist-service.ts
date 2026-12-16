@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { buildChecklistSeedRows } from "@/modules/torres-vistoria/domain/checklist/checklist-catalog";
 import { queries } from "@/infra/supabase/queries";
 import { mutations } from "@/modules/torres-vistoria/repositories/vistoria-mutations";
@@ -29,6 +30,7 @@ export const checklistService = {
   /** Insere itens do catálogo atual que ainda não existem na vistoria. */
   async syncWithCatalog(inspectionId: string, tenantId: string): Promise<ChecklistItem[]> {
     try {
+      const sameSession = captureSession();
       const existing = await this.listByInspection(inspectionId);
       const existingKeys = new Set(existing.map((i) => `${i.category}::${i.item_name}`));
       const missing = buildChecklistSeedRows(tenantId, inspectionId).filter(
@@ -36,10 +38,12 @@ export const checklistService = {
       );
 
       if (missing.length > 0) {
+        sameSession();
         const { error } = await db.from("inspection_checklists").insert(missing);
         if (error) throw error;
       }
 
+      sameSession();
       return this.listByInspection(inspectionId);
     } catch (error) {
       throw new AppError(getErrorMessage(error));

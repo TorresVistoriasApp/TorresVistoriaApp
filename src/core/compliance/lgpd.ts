@@ -1,4 +1,6 @@
-export const LGPD_CONSENT_KEY = "torres-lgpd-consent-v1";
+import { providerStorageName } from "@/config/provider-storage";
+
+export const lgpdConsentKey = () => providerStorageName("torres-lgpd-consent-v1");
 export const LGPD_CONSENT_VERSION = "1.0";
 
 export type LgpdConsent = {
@@ -10,7 +12,7 @@ export type LgpdConsent = {
 
 export function readLgpdConsent(): LgpdConsent | null {
   try {
-    const raw = localStorage.getItem(LGPD_CONSENT_KEY);
+    const raw = localStorage.getItem(lgpdConsentKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LgpdConsent;
     if (parsed.version !== LGPD_CONSENT_VERSION) return null;
@@ -27,10 +29,10 @@ export function saveLgpdConsent(analytics: boolean): LgpdConsent {
     analytics,
     essential: true,
   };
-  localStorage.setItem(LGPD_CONSENT_KEY, JSON.stringify(consent));
+  localStorage.setItem(lgpdConsentKey(), JSON.stringify(consent));
   return consent;
 }
 
 export function clearLgpdConsent(): void {
-  localStorage.removeItem(LGPD_CONSENT_KEY);
+  localStorage.removeItem(lgpdConsentKey());
 }

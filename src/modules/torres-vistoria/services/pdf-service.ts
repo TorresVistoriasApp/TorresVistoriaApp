@@ -1,4 +1,6 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
+import { registerSessionMemory } from "@/shared/lib/session-memory";
 import { AppError, getErrorMessage, throwIfEdgeError } from "@/core/errors/app-error";
 import { invokeCreateReport } from "@/modules/torres-vistoria/services/create-report-client";
 import type { Inspection } from "@/modules/torres-vistoria/services/inspection-service";
@@ -57,6 +59,8 @@ type StaticLaudoAssets = {
 let staticAssetsCache: Promise<StaticLaudoAssets> | null = null;
 /** Evita re-embed ao clicar nos dois botões ou reemitir na mesma sessão. */
 const photoEmbedCache = new Map<string, string>();
+// São fotos de vistoria: não podem sobrar na memória depois do fim da sessão.
+registerSessionMemory(() => photoEmbedCache.clear());
 
 function photoEmbedCacheKey(photo: InspectionPhoto): string {
   return photo.id || photo.storage_path || photo.public_url || "";
@@ -185,12 +189,14 @@ function isUsablePhotoUrl(url: string | null | undefined): url is string {
  */
 async function loadPhotoDataUrls(photos: InspectionPhoto[]): Promise<LaudoPhoto[]> {
   if (photos.length === 0) return [];
+  const sameSession = captureSession();
 
   const allHaveEmbed = photos.every((photo) => Boolean((photo as LaudoPhoto).dataUrl));
   let sourcePhotos = photos;
 
   if (!allHaveEmbed) {
     const refreshed = await withSignedPhotoUrls(photos);
+    sameSession();
     sourcePhotos = photos.map((photo, index) => {
       const next = refreshed[index] ?? photo;
       return {
@@ -211,6 +217,7 @@ async function loadPhotoDataUrls(photos: InspectionPhoto[]): Promise<LaudoPhoto[
   }
 
   return mapWithConcurrency(sourcePhotos, PHOTO_EMBED_CONCURRENCY, async (photo) => {
+    sameSession();
     const existing = (photo as LaudoPhoto).dataUrl;
     if (existing) return { ...photo, dataUrl: existing };
 
@@ -229,6 +236,7 @@ async function loadPhotoDataUrls(photos: InspectionPhoto[]): Promise<LaudoPhoto[
       });
     }
 
+    sameSession();
     if (!dataUrl && photo.storage_path) {
       const full = await downloadStorageBlob(photo.storage_path);
       if (full) dataUrl = await embedBlobWithRetry(full, photo.mime_type);
@@ -241,6 +249,7 @@ async function loadPhotoDataUrls(photos: InspectionPhoto[]): Promise<LaudoPhoto[
       });
     }
 
+    sameSession();
     if (!dataUrl && photo.storage_path) {
       const thumb = await downloadStorageBlob(
         buildInspectionPhotoThumbnailPath(photo.storage_path),
@@ -248,6 +257,7 @@ async function loadPhotoDataUrls(photos: InspectionPhoto[]): Promise<LaudoPhoto[
       if (thumb) dataUrl = await embedBlobWithRetry(thumb, photo.mime_type);
     }
 
+    sameSession();
     if (dataUrl && cacheKey) {
       photoEmbedCache.set(cacheKey, dataUrl);
     }
@@ -511,10 +521,12 @@ export const pdfService = {
     settings?: LaudoSettings | null;
     inspector?: LaudoInspector | null;
   }): Promise<{ verificationCode: string; integrityHash: string; storagePath: string }> {
+    const sameSession = captureSession();
     const { generateLaudoPdf, laudoPdfBlobToBase64 } = await import(
       "@/modules/torres-vistoria/services/laudo-pdf-download"
     );
     try {
+      sameSession();
       const prepared = await invokeCreateReport({ inspectionId: params.inspection.id });
       const verificationCode = String(prepared.verificationCode ?? "");
       const validationUrl = String(prepared.validationUrl ?? "");
@@ -526,6 +538,7 @@ export const pdfService = {
         );
       }
 
+      sameSession();
       const blob = await generateLaudoPdf({
         mode: "official",
         ...params,
@@ -535,6 +548,8 @@ export const pdfService = {
       });
       const pdfBase64 = await laudoPdfBlobToBase64(blob);
 
+      // A geração leva de segundos a minutos: é a janela mais longa do aplicativo.
+      sameSession();
       const sealed = await invokeCreateReport({
         inspectionId: params.inspection.id,
         pdfBase64,
@@ -548,11 +563,14 @@ export const pdfService = {
         throw new AppError("O servidor não registrou o laudo oficial.");
       }
 
+      sameSession();
       const officialBlob = await withTimeout(
         this.downloadPdf(storagePath),
         90_000,
         "Download do laudo oficial",
       );
+      // O arquivo é da sessão que pediu: não pode ser baixado na tela da seguinte.
+      sameSession();
       await this.downloadPdfBlob(officialBlob, `laudo-${params.inspection.inspection_number}-${params.inspection.plate}.pdf`);
 
       return { verificationCode, integrityHash, storagePath };

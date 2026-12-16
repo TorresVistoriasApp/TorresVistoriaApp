@@ -18,7 +18,7 @@ import { productFromPath } from "../products.ts";
  *   `API_CORS_ORIGINS` não vale nessas rotas.
  * - Demais rotas (ex.: /health): `API_CORS_ORIGINS`, como antes.
  * - Cabeçalhos aceitos de forma explícita (sem refletir o que o navegador
- *   pedir): `Content-Type` e `X-Torres-Request`. Exposto: `x-request-id`.
+ *   pedir): `Content-Type`, `X-Torres-Request` e `X-Torres-Session`. Exposto: `x-request-id`.
  *
  * O produto vem do padrão da rota atendida; no preflight (rota OPTIONS
  * genérica do plugin) ou em 404, do caminho pedido. Rotas de produto ficam
@@ -26,7 +26,7 @@ import { productFromPath } from "../products.ts";
  */
 
 export const CORS_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
-export const CORS_ALLOWED_HEADERS = ["Content-Type", "X-Torres-Request"] as const;
+export const CORS_ALLOWED_HEADERS = ["Content-Type", "X-Torres-Request", "X-Torres-Session"] as const;
 export const CORS_EXPOSED_HEADERS = ["x-request-id"] as const;
 
 export interface CorsPolicyConfig {

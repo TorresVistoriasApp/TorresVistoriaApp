@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { buildChecklistSeedRows } from "@/modules/torres-vistoria/domain/checklist/checklist-catalog";
 import { queries } from "@/infra/supabase/queries";
 import { mutations } from "@/modules/torres-vistoria/repositories/vistoria-mutations";
@@ -195,12 +196,15 @@ export const inspectionService = {
     meta: { tenantId: string; inspectorId: string },
   ): Promise<Inspection> {
     try {
+      const sameSession = captureSession();
       const payload = await withInspectionPurpose(input);
+      sameSession();
       const inspection = throwIfError(
         await mutations.inspections.create(payload, meta.inspectorId, meta.tenantId),
         "Erro ao criar vistoria",
       );
 
+      sameSession();
       const checklistRows = buildChecklistSeed(meta.tenantId, inspection.id);
       const { error: checklistError } = await db
         .from("inspection_checklists")
@@ -220,9 +224,13 @@ export const inspectionService = {
       last_auto_saved_at?: string;
       draft_expires_at?: string | null;
     },
+    { assertSession }: { assertSession?: () => Promise<void> } = {},
   ): Promise<Inspection> {
     try {
+      const sameSession = captureSession();
       const payload = await withInspectionPurpose(input);
+      await assertSession?.();
+      sameSession();
       return throwIfError(
         await mutations.inspections.update(id, payload),
         "Erro ao atualizar vistoria",
@@ -234,7 +242,9 @@ export const inspectionService = {
 
   async softDelete(id: string): Promise<void> {
     try {
+      const sameSession = captureSession();
       await photoService.purgeInspectionPhotoObjects(id);
+      sameSession();
       const { error } = await mutations.inspections.softDelete(id);
       if (error) throw error;
     } catch (error) {

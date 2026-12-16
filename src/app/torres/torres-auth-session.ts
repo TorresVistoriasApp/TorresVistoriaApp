@@ -5,7 +5,10 @@ import type {
   TorresLoginInput,
   TorresRequestOptions,
 } from "@/core/auth/torres";
+import { createTorresIdentityLoader, type TorresIdentityLoader } from "@/app/torres/torres-identity";
 import type { TorresAuthApi, TorresSelectableTenant } from "@/infra/torres-api";
+import { settleTorresExits } from "@/app/torres/torres-local-data";
+import { openTorresStorage, suspendTorresStorage } from "@/shared/lib/session-storage";
 import type { TorresAuthRuntime } from "@/app/torres/torres-auth-runtime";
 
 /**
@@ -43,10 +46,12 @@ export interface TorresAuthActions {
   revalidate(options?: TorresRequestOptions): Promise<TorresAuthState>;
   /** Empresas selecionáveis pela sessão (cliente HTTP real, validação Zod do contrato). Sem cache. */
   listTenants(options?: TorresRequestOptions): Promise<TorresSelectableTenant[]>;
+  /** Conta e empresa da sessão informada (P1.5.3.1); detecta troca de conta. Sem cache. */
+  getIdentity: TorresIdentityLoader;
 }
 
 /** O que o provider usa do cliente HTTP real (`createTorresAuthApi()`). */
-export type TorresTenantsApi = Pick<TorresAuthApi, "listTenants">;
+export type TorresTenantsApi = Pick<TorresAuthApi, "listTenants" | "getIdentity">;
 
 /** Alvos de eventos do navegador (no provider: `window` e `document`). */
 export interface TorresBrowserEnv {
@@ -124,6 +129,13 @@ export function createTorresAuthBindings(runtime: TorresAuthRuntime, tenantsApi:
     switchTenant: (tenantId: string, options?: TorresRequestOptions) => tracked(() => controller.switchTenant(tenantId, options)),
     revalidate: (options?: TorresRequestOptions) => controller.revalidate(options),
     listTenants: (options?: TorresRequestOptions) => tenantsApi.listTenants(options),
+    getIdentity: createTorresIdentityLoader({
+      getIdentity: (options) => tenantsApi.getIdentity(options),
+      onSessionChanged: () => runtime.endPreviousSession(),
+      onRefused: suspendTorresStorage,
+      settleExits: ({ accountId, sessionId }, askedAt) => settleTorresExits({ kind: "identified", accountId, sessionId, askedAt }),
+      onSession: openTorresStorage,
+    }),
   });
 
   return Object.freeze({

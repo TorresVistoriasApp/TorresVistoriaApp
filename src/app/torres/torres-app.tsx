@@ -1,100 +1,128 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, type ReactNode } from "react";
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { createTorresAppRoutes } from "@/app/torres/torres-app-routes";
+import type { TorresAppSession } from "@/app/torres/torres-app-contexts";
+import { TorresAppSessionProviders } from "@/app/torres/torres-app-session";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
-import { TorresAuthDevStatus } from "@/app/torres/torres-auth-dev-status";
 import { describeAuthStateError } from "@/app/torres/torres-forms";
-import {
-  createTorresLocationStore,
-  resolveTorresNavigation,
-  torresAreaKey,
-  type TorresAccess,
-  type TorresLocationStore,
-} from "@/app/torres/torres-routes";
-import {
-  TorresLoginScreen,
-  TorresPanel,
-  TorresPlatformHomeScreen,
-  TorresTenantHomeScreen,
-  TorresTenantSelectionScreen,
-} from "@/app/torres/torres-screens";
+import { resolveTorresIdentityView, TorresIdentityCleanupError, torresIdentityQueryKey } from "@/app/torres/torres-identity";
+import { resolveTorresAccess, torresAreaKey } from "@/app/torres/torres-routes";
+import { torresErrorKind, type TorresSessionView } from "@/core/auth/torres";
+import { Button } from "@/shared/ui/button";
+import { LoadingSpinner } from "@/shared/components/loading-spinner";
 
 /**
- * Aplicação do modo Torres (P1.4.3.4c.4; telas mínimas na P1.4.3.4c.5): guards e
- * destinos, sem roteador externo. A tela vem SÓ de
- * `resolveTorresNavigation(state, ...)`; o endereço é apenas sincronizado depois
- * (efeito com `replaceState`), então um endereço digitado nunca escolhe o
- * conteúdo. As áreas protegidas usam `key` = identidade + empresa: outra empresa
- * monta uma árvore nova.
+ * Aplicativo completo no modo Torres (P1.5.3.3).
+ *
+ * O roteador só é montado com um estado conclusivo da sessão e, se houver
+ * sessão, com a identidade carregada. Trocar de empresa ou de conta desmonta a
+ * árvore inteira (estado `transitioning` e `key`).
  */
 
-/** Sem `window` (renderização no servidor/testes): endereço vazio e imutável. */
-const NO_LOCATION: TorresLocationStore = Object.freeze({
-  subscribe: () => () => undefined,
-  getSnapshot: () => "",
-  replace: () => undefined,
-});
+let router: ReturnType<typeof createBrowserRouter> | null = null;
+/** Um roteador por página, criado só no navegador: o endereço sobrevive às remontagens da árvore. */
+const torresRouter = () => (router ??= createBrowserRouter(createTorresAppRoutes()));
 
 export function TorresApp() {
-  const { state } = useTorresAuth();
-  const store = useMemo(() => (typeof window === "undefined" ? NO_LOCATION : createTorresLocationStore(window)), []);
-  const address = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const { access, redirectTo } = resolveTorresNavigation(state, address);
+  const { state, revalidate } = useTorresAuth();
+  const access = resolveTorresAccess(state);
 
-  useEffect(() => {
-    if (redirectTo !== null) store.replace(redirectTo);
-  }, [redirectTo, store]);
-
-  return (
-    <>
-      <TorresScreen access={access} />
-      <TorresAuthDevStatus />
-    </>
-  );
-}
-
-function TorresScreen({ access }: { access: TorresAccess }) {
   switch (access.screen) {
     case "loading":
-      return (
-        <TorresPanel title="Carregando">
-          <p role="status">{access.reason === "initializing" ? "Verificando a sessão…" : "Atualizando a sessão…"}</p>
-        </TorresPanel>
-      );
+      return <Loading label={access.reason === "initializing" ? "Verificando a sessão…" : "Atualizando a sessão…"} />;
     case "error":
-      return (
-        <TorresPanel title="Não foi possível verificar a sessão">
-          <p role="alert">{describeAuthStateError(access.error)}</p>
-          <p>Nenhum dado protegido é exibido.</p>
-          <RetryButton />
-        </TorresPanel>
-      );
+      return <Problem title="Não foi possível verificar a sessão" message={describeAuthStateError(access.error)} onRetry={() => void revalidate()} />;
     case "blocked":
-      return (
-        <TorresPanel title="Sessão bloqueada">
-          <p role="alert">
-            A limpeza dos dados da sessão anterior falhou. Nenhum conteúdo protegido é exibido até ela ser concluída.
-          </p>
-          <RetryButton />
-        </TorresPanel>
-      );
-    case "route":
-      switch (access.route) {
-        case "login":
-          return <TorresLoginScreen lastError={access.lastError} />;
-        case "tenant-selection":
-          return <TorresTenantSelectionScreen key={torresAreaKey(access.session)} stale={access.stale} />;
-        case "tenant-home":
-          return <TorresTenantHomeScreen key={torresAreaKey(access.session)} session={access.session} stale={access.stale} />;
-        case "platform-home":
-          return <TorresPlatformHomeScreen key={torresAreaKey(access.session)} stale={access.stale} />;
-      }
+      return <Blocked onRetry={() => void revalidate()} />;
+    case "app":
+      return access.session ? <AuthenticatedApp session={access.session} /> : <AppTree key="anonymous" current={null} />;
   }
 }
 
-function RetryButton() {
-  const { revalidate } = useTorresAuth();
+function AppTree({ current }: { current: TorresAppSession | null }) {
   return (
-    <button type="button" onClick={() => void revalidate()}>
-      Tentar novamente
-    </button>
+    <TorresAppSessionProviders current={current}>
+      <RouterProvider router={torresRouter()} />
+    </TorresAppSessionProviders>
+  );
+}
+
+function AuthenticatedApp({ session }: { session: Readonly<TorresSessionView> }) {
+  const { getIdentity, revalidate } = useTorresAuth();
+  const query = useQuery({
+    queryKey: torresIdentityQueryKey(session),
+    queryFn: ({ signal }) => getIdentity(session, { signal }),
+    retry: false,
+    staleTime: 0,
+  });
+  const { refetch } = query;
+  const view = resolveTorresIdentityView(query);
+
+  // Cada confirmação da sessão (foco, rede de volta) confirma também a conta.
+  const confirmed = useRef(session);
+  useEffect(() => {
+    if (confirmed.current === session) return;
+    confirmed.current = session;
+    void refetch();
+  }, [session, refetch]);
+
+  // Sessão recusada ou de outra empresa: o servidor decide. Uma vez por falha, sem laço.
+  const recheck = view.status === "error" && view.recheck;
+  const rechecked = useRef(false);
+  useEffect(() => {
+    if (!recheck) {
+      if (view.status === "ready") rechecked.current = false;
+      return;
+    }
+    if (rechecked.current) return;
+    rechecked.current = true;
+    void revalidate();
+  }, [recheck, view.status, revalidate]);
+
+  if (view.status === "loading") return <Loading label="Carregando sua conta…" />;
+  if (view.status === "error") {
+    const retry = () => void revalidate().then(() => refetch());
+    if (view.error instanceof TorresIdentityCleanupError) return <Blocked onRetry={retry} />;
+    return <Problem title="Não foi possível carregar sua conta" message={describeAuthStateError(torresErrorKind(view.error))} onRetry={retry} />;
+  }
+  return <AppTree key={torresAreaKey(session, { accountId: view.identity.account.id, sessionId: view.identity.session.id })} current={{ session, identity: view.identity }} />;
+}
+
+function Centered({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-dvh items-center justify-center bg-canvas p-6">{children}</div>;
+}
+
+function Loading({ label }: { label: string }) {
+  return (
+    <Centered>
+      <LoadingSpinner label={label} />
+    </Centered>
+  );
+}
+
+function Blocked({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Problem
+      title="Sessão bloqueada"
+      message="Não foi possível encerrar a sessão anterior neste aparelho. Nenhum conteúdo protegido é exibido até o encerramento ser concluído."
+      onRetry={onRetry}
+    />
+  );
+}
+
+function Problem({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
+  return (
+    <Centered>
+      <div className="surface w-full max-w-md space-y-4 p-8 text-center">
+        <h1 className="text-lg font-semibold text-foreground">{title}</h1>
+        <p role="alert" className="text-sm text-muted-foreground">
+          {message}
+        </p>
+        <Button type="button" className="w-full" onClick={onRetry}>
+          Tentar novamente
+        </Button>
+      </div>
+    </Centered>
   );
 }

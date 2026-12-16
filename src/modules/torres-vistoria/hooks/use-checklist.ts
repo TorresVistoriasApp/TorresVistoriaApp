@@ -3,6 +3,7 @@ import { queryKeys } from "@/infra/supabase/queries";
 import { checklistService, type ChecklistItem } from "@/modules/torres-vistoria/services/checklist-service";
 import type { ChecklistItemInput } from "@/modules/torres-vistoria/schemas/checklist";
 import { invalidateInspectionQueries } from "@/infra/query/cache-invalidation";
+import { useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { useUser } from "@/core/auth/user-context";
 
 export function useInspectionChecklist(inspectionId: string | undefined) {
@@ -22,6 +23,8 @@ export function useInspectionChecklist(inspectionId: string | undefined) {
 
 export function useUpdateChecklistItem(inspectionId: string) {
   const qc = useQueryClient();
+  // Resposta atrasada de uma sessão encerrada: não toca no cache da atual.
+  const storageContext = useStorageContext();
 
   return useMutation({
     mutationFn: ({
@@ -42,12 +45,13 @@ export function useUpdateChecklistItem(inspectionId: string) {
       return { previous };
     },
     onSuccess: (data) => {
+      if (!storageContext.isCurrent()) return;
       qc.setQueryData<ChecklistItem[]>(queryKeys.checklist(inspectionId), (items) =>
         (items ?? []).map((item) => (item.id === data.id ? data : item)),
       );
     },
     onError: (_error, _variables, context) => {
-      if (context?.previous) {
+      if (context?.previous && storageContext.isCurrent()) {
         qc.setQueryData(queryKeys.checklist(inspectionId), context.previous);
       }
     },

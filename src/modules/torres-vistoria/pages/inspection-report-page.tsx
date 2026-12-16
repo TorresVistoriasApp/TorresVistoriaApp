@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { LaudoReviewPanel } from "@/modules/torres-vistoria/components/laudo/laudo-review-panel";
 import { getLaudoBlockerMessages, buildLaudoReadiness } from "@/modules/torres-vistoria/components/laudo/laudo-readiness";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
-import { useTenantContext } from "@/core/tenant";
+import { useTenantContext, type Company } from "@/core/tenant";
 import { useInspectionContext } from "@/modules/torres-vistoria/hooks/use-inspection-context";
 import { useToast } from "@/shared/hooks/use-toast";
 import { Button } from "@/shared/ui/button";
@@ -45,7 +45,7 @@ export function InspectionReportPage() {
   const [generating, setGenerating] = useState(false);
   const emissionGateRef = useRef(createExclusiveGate());
 
-  const laudoCompany = useMemo(() => companyToLaudoCompany(company), [company]);
+  const laudoCompany = useMemo(() => companyToLaudoCompany(company as Company | null), [company]);
   const laudoInspector = useMemo(
     () => inspectorToLaudoInspector(inspection?.inspector),
     [inspection?.inspector],

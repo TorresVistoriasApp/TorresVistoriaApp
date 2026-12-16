@@ -1,8 +1,5 @@
-export {
-  TenantProvider,
-  useTenantContext,
-  type TenantContextValue,
-} from "@/core/tenant/tenant-context";
+export { SupabaseTenantProvider } from "@/core/tenant/supabase-tenant-provider";
+export { useTenantContext, type TenantContextValue } from "@/core/tenant/tenant-context";
 
 export {
   useTenant,

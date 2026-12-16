@@ -104,6 +104,13 @@ export interface RouteAuthPolicy {
   readonly access: RouteAccess;
   /** N4: exige elevação MFA recente da sessão (P1.5.2.5.3). */
   readonly recentMfa: boolean;
+  /**
+   * Exige `X-Torres-Session` (expected-session.ts, P1.5.3.4). DERIVADO, nunca declarado: toda rota mutável
+   * de negócio de uma empresa (`allow: ["TENANT_MEMBER"]`). Uma rota nova de escrita já nasce protegida.
+   * Ficam de fora a sessão (login, logout, troca de empresa, gerenciamento, MFA) e a administração da
+   * plataforma: nelas o cabeçalho continua opcional, e conferido se vier.
+   */
+  readonly expectedSessionRequired: boolean;
 }
 
 export interface RouteValidationOptions {
@@ -121,6 +128,7 @@ export interface ValidatedRoute {
   readonly allow: readonly AuthoritativePrincipalType[] | null;
   readonly roles: readonly TenantRole[] | null;
   readonly recentMfa: boolean;
+  readonly expectedSessionRequired: boolean;
 }
 
 declare module "fastify" {
@@ -341,6 +349,7 @@ export function validateRouteAuthConfig(
     csrfExempt: csrfExempt !== undefined,
     access: !product ? "unscoped" : allow !== null ? "principal" : requireSession !== undefined ? "session" : "public",
     recentMfa: recentMfa === true,
+    expectedSessionRequired: allow !== null && allow.has("TENANT_MEMBER") && methodsOf(route).some(isMutatingMethod),
   });
   validatedPolicies.add(policy);
   return policy;
@@ -375,6 +384,7 @@ export function registerRouteAuthValidation(app: FastifyInstance, options: { env
           allow: policy.allow,
           roles: policy.roles,
           recentMfa: policy.recentMfa,
+          expectedSessionRequired: policy.expectedSessionRequired && isMutatingMethod(method),
         }),
       );
     }

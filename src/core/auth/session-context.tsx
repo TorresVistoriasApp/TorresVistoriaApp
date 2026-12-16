@@ -1,75 +1,14 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
-import type { Session, User } from "@supabase/supabase-js";
-import { db } from "@/infra/supabase/client";
+import { createContext, useContext } from "react";
+import type { AuthSession, AuthUser } from "@/core/auth/session-types";
 
-interface SessionContextValue {
-  session: Session | null;
-  user: User | null;
+export interface SessionContextValue {
+  session: AuthSession | null;
+  user: AuthUser | null;
   loading: boolean;
 }
 
-const SessionContext = createContext<SessionContextValue | undefined>(undefined);
-
-export function SessionProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const finishLoading = () => {
-      if (isMounted) setLoading(false);
-    };
-
-    const sessionTimeoutId = window.setTimeout(finishLoading, 8_000);
-
-    void db.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!isMounted) return;
-        setSession(data.session);
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setSession(null);
-      })
-      .finally(() => {
-        window.clearTimeout(sessionTimeoutId);
-        finishLoading();
-      });
-
-    const {
-      data: { subscription },
-    } = db.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      finishLoading();
-    });
-
-    return () => {
-      isMounted = false;
-      window.clearTimeout(sessionTimeoutId);
-      subscription.unsubscribe();
-    };
-  }, []);
-
-  const value = useMemo(
-    () => ({
-      session,
-      user: session?.user ?? null,
-      loading,
-    }),
-    [session, loading],
-  );
-
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
-}
+/** Preenchido pelo provedor de autenticação da composição (Supabase ou Torres). */
+export const SessionContext = createContext<SessionContextValue | undefined>(undefined);
 
 export function useSessionContext() {
   const context = useContext(SessionContext);

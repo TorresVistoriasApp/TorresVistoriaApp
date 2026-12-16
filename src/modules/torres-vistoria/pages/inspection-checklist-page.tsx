@@ -12,6 +12,7 @@ import type { ChecklistStatus} from "@/modules/torres-vistoria/domain/enums";
 import { InspectionStatus } from "@/modules/torres-vistoria/domain/enums";
 import { useToast } from "@/shared/hooks/use-toast";
 import { ROUTES, withNewInspectionFlow } from "@/config/routes";
+import { useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { rememberActiveDraftId } from "@/modules/torres-vistoria/draft/services/draft-service";
 import { prepareVistoriaFormForSave } from "@/modules/torres-vistoria/domain/vistoria-form-defaults";
 import type { VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
@@ -50,12 +51,13 @@ export function InspectionChecklistPage() {
     });
   }, [isLoading, items.length]);
 
+  const storageContext = useStorageContext();
   const handleSaveInspection = useCallback(
     async (data: VistoriaInput) => {
       await updateInspection.mutateAsync(prepareVistoriaFormForSave(data) as VistoriaInput);
-      rememberActiveDraftId(inspectionId);
+      rememberActiveDraftId(storageContext, inspectionId);
     },
-    [inspectionId, updateInspection],
+    [inspectionId, storageContext, updateInspection],
   );
 
   const handleContinue = useCallback(() => {

@@ -3,13 +3,14 @@ import { AppError } from "@/core/errors/app-error";
 import { getTurnstileSiteKey, isTurnstileEnabled } from "@/config/turnstile";
 import { TurnstileWidget } from "@/core/security/turnstile-widget";
 
-export function useTurnstile(action: string): {
+/** `enabled: false`: o provedor de autenticação não confere captcha (API Torres). */
+export function useTurnstile(action: string, { enabled = true }: { enabled?: boolean } = {}): {
   field: ReactNode;
   token: string | null;
   required: boolean;
   ensureToken: () => string | undefined;
 } {
-  const required = isTurnstileEnabled();
+  const required = enabled && isTurnstileEnabled();
   const [token, setToken] = useState<string | null>(null);
   const siteKey = getTurnstileSiteKey();
 

@@ -3,7 +3,7 @@ import path from "node:path";
 import { StrictMode, isValidElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as TorresApp from "@/app/torres";
 
 /**
@@ -25,12 +25,14 @@ const mocks = vi.hoisted(() => ({
   render: vi.fn(),
   unmount: vi.fn(),
   createTorresAuthRuntime: vi.fn(),
+  /** Chamado quando o aplicativo é carregado. */
+  appLoaded: vi.fn(),
 }));
 vi.mock("react-dom/client", () => ({ createRoot: mocks.createRoot }));
-vi.mock("@/app/torres", async (importOriginal) => ({
-  ...(await importOriginal<typeof TorresApp>()),
-  createTorresAuthRuntime: mocks.createTorresAuthRuntime,
-}));
+vi.mock("@/app/torres", async (importOriginal) => {
+  mocks.appLoaded();
+  return { ...(await importOriginal<typeof TorresApp>()), createTorresAuthRuntime: mocks.createTorresAuthRuntime };
+});
 
 function fakeRuntime() {
   return {
@@ -50,7 +52,6 @@ function fakeRuntime() {
 const container = { id: "root" };
 
 beforeEach(() => {
-  vi.resetModules();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.createRoot.mockReturnValue({ render: mocks.render, unmount: mocks.unmount });
   vi.stubGlobal("document", { getElementById: vi.fn((id: string) => (id === "root" ? container : null)) });
@@ -62,8 +63,14 @@ afterEach(() => {
 });
 
 describe("main-torres.tsx: criação do runtime", () => {
+  // O aplicativo inteiro é carregado uma vez só, aqui: o prazo é do carregamento, não do que os testes verificam.
+  beforeAll(async () => {
+    await import("@/app/torres");
+  }, 60_000);
+
   it("cria o runtime UMA vez no carregamento, fora do React, com o cliente real (sem opções), e entrega à árvore", async () => {
     vi.stubEnv("VITE_AUTH_PROVIDER", "torres");
+    vi.resetModules();
     const runtime = fakeRuntime();
     mocks.createTorresAuthRuntime.mockReturnValue(runtime);
 
@@ -89,9 +96,7 @@ describe("main-torres.tsx: criação do runtime", () => {
     renderToStaticMarkup(element);
     renderToStaticMarkup(element);
     expect(mocks.createTorresAuthRuntime).toHaveBeenCalledTimes(1);
-    expect(markup).toContain("Modo de autenticação Torres (desenvolvimento)");
-    expect(markup).toContain("initializing");
-    expect(markup).toContain("ainda não foram implementadas");
+    expect(markup).toContain("Verificando a sessão…");
     expect(runtime.controller.getState).toHaveBeenCalled();
     // Tela transitória: não simula login nem área autenticada.
     expect(markup).not.toMatch(/senha|password|<form|<input/i);
@@ -109,9 +114,12 @@ describe("main-torres.tsx: criação do runtime", () => {
     expect(mocks.createTorresAuthRuntime).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[undefined], ["supabase"], ["Torres"]])("VITE_AUTH_PROVIDER=%j → recusa carregar, sem criar runtime nem montar React", async (value) => {
+  it.each([[undefined], ["supabase"], ["Torres"]])("VITE_AUTH_PROVIDER=%j → recusa carregar, sem carregar o aplicativo, criar runtime nem montar React", async (value) => {
+    // Registro vazio: se a entrada importasse o aplicativo, ele seria carregado de novo.
+    vi.resetModules();
     vi.stubEnv("VITE_AUTH_PROVIDER", value);
     await expect(import("@/main-torres")).rejects.toThrow(/só pode ser carregada com VITE_AUTH_PROVIDER=torres/);
+    expect(mocks.appLoaded).not.toHaveBeenCalled();
     expect(mocks.createTorresAuthRuntime).not.toHaveBeenCalled();
     expect(mocks.createRoot).not.toHaveBeenCalled();
   });
@@ -125,6 +133,12 @@ describe("main-torres.tsx: criação do runtime", () => {
   });
 });
 
+/**
+ * Regra B1 revisada (P1.5.3.3): o modo Torres usa o roteador, os layouts, os
+ * guards e os módulos do aplicativo, mas não pode ALCANÇAR o Supabase. O grafo
+ * segue também os `import()` (páginas sob demanda): uma rota Torres que aponte
+ * para uma página antiga reprova aqui, com o caminho até o Supabase.
+ */
 describe("main-torres.tsx: grafo de imports isolado do Supabase", () => {
   function runtimeClosure(start: string): { files: string[]; external: string[] } {
     const files = new Set<string>();
@@ -158,20 +172,32 @@ describe("main-torres.tsx: grafo de imports isolado do Supabase", () => {
     return { files: [...files].map((file) => path.relative(SRC, file).split(path.sep).join("/")), external: [...external] };
   }
 
-  it("não chega à entrada Supabase, ao bootstrap, ao roteador, ao Supabase nem ao queryClient compartilhado", () => {
+  it("monta o aplicativo completo", () => {
+    const { files } = runtimeClosure(ENTRY);
+    for (const file of ["config/auth-mode.ts", "app/torres/torres-auth-runtime.ts", "routes/app-routes.tsx", "layouts/components/app-shell.tsx", "core/auth/pages/login-page.tsx"]) {
+      expect(files).toContain(file);
+    }
+  });
+
+  it("não alcança o Supabase nem a composição dele, por import estático ou dinâmico", () => {
     const { files, external } = runtimeClosure(ENTRY);
-    expect(files).toContain("main-torres.tsx");
-    expect(files).toContain("app/torres/torres-auth-runtime.ts");
-    expect(files).toContain("config/auth-mode.ts");
     expect(files.filter((file) => /supabase/i.test(file))).toEqual([]);
     expect(external.filter((spec) => /supabase/i.test(spec))).toEqual([]);
-    const forbidden = /^(main\.tsx|app\/bootstrap|app\/router|router|infra\/query\/|providers\/|core\/auth\/(?!torres\/)|core\/tenant\/|modules\/|layouts\/|routes\/)/;
+    const forbidden = /^(main\.tsx|app\/(app|bootstrap)\.tsx|providers\/|routes\/router\.tsx|infra\/(?!torres-api\/|storage\/paths\.ts)|core\/auth\/(auth-service|finalize-session|session-cleanup|principal-resolver)\.ts)/;
     expect(files.filter((file) => forbidden.test(file))).toEqual([]);
-    // Só a entrada, a composição c.1, o núcleo puro, o cliente HTTP Torres e as configurações puras.
-    expect(
-      files.filter((file) => !/^(main-torres\.tsx$|app\/torres\/|core\/|infra\/torres-api\/|config\/(torres-api|auth-mode)\.ts$)/.test(file)),
-    ).toEqual([]);
-    expect(files.filter((file) => file.startsWith("core/") && !/^core\/(auth\/torres\/|rbac\/|errors\/app-error\.ts$|subscription\/)/.test(file))).toEqual([]);
-    expect(external.sort()).toEqual(["@tanstack/react-query", "react", "react-dom/client", "zod"]);
+  });
+
+  it("o verificador enxerga o Supabase onde ele existe (entrada Supabase)", () => {
+    const { files, external } = runtimeClosure(path.join(SRC, "main.tsx"));
+    expect(files).toContain("infra/supabase/client.ts");
+    expect(external).toContain("@supabase/supabase-js");
+  });
+});
+
+describe("cliente Supabase no modo Torres", () => {
+  it("recusa ser inicializado", async () => {
+    vi.resetModules();
+    vi.stubEnv("VITE_AUTH_PROVIDER", "torres");
+    await expect(import("@/infra/supabase/client")).rejects.toThrow(/não pode ser inicializado no modo Torres/);
   });
 });

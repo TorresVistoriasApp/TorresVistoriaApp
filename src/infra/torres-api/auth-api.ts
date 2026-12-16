@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TorresApiError } from "@/infra/torres-api/errors";
 import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/http-client";
 
 /**
@@ -15,6 +16,9 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  * - PUT  /api/v1/vistoria/session/active-tenant (P1.4.3.3) corpo `{ tenantId }` →
  *   200 `{ session: { activeTenantId, idleExpiresAt, absoluteExpiresAt } }` + novo
  *   cookie; 404 `TENANT_NOT_SELECTABLE` para qualquer empresa não selecionável.
+ * - GET  /api/v1/vistoria/session/identity (P1.5.3.1) → 200
+ *   `{ session: { id }, account: { id, email, name }, tenant: { id, displayName, role } | null }`;
+ *   401 sem sessão ou sem identidade válida. `name` é `null` (o banco não guarda nome).
  *
  * Não há refresh no frontend: a renovação por inatividade é feita pelo backend
  * a cada requisição autenticada. Ainda não substitui o Supabase nas telas:
@@ -28,6 +32,8 @@ export const VISTORIA_SESSION_PATH = "/vistoria/session";
 export const VISTORIA_SESSION_TENANTS_PATH = "/vistoria/session/tenants";
 /** P1.4.3.3: troca da empresa ativa (gira o token da sessão; o backend emite o novo cookie). */
 export const VISTORIA_SESSION_ACTIVE_TENANT_PATH = "/vistoria/session/active-tenant";
+/** P1.5.3.1: conta autenticada e empresa ativa (dados de exibição). */
+export const VISTORIA_SESSION_IDENTITY_PATH = "/vistoria/session/identity";
 
 const TENANT_ROLES = ["SUPER_ADMIN", "INSPECTOR"] as const;
 
@@ -83,6 +89,21 @@ const activeTenantSwitchResponseSchema = z.object({
   }),
 });
 
+/** P1.5.3.1: mesmo formato do `identityResponseSchema` do backend. */
+export const torresIdentitySchema = z.object({
+  /** Id público da sessão: novo a cada login e a cada troca de empresa. Não é o token. */
+  session: z.object({ id: z.guid() }),
+  account: z.object({
+    id: z.guid(),
+    email: z.string().min(1).max(320),
+    name: z.string().min(1).max(200).nullable(),
+  }),
+  tenant: z
+    .object({ id: z.guid(), displayName: z.string().min(1).max(200).nullable(), role: z.enum(TENANT_ROLES) })
+    .nullable(),
+});
+export type TorresIdentity = z.infer<typeof torresIdentitySchema>;
+
 /** Validação do `tenantId` antes da requisição: mesmo critério do format "uuid" do backend. */
 const tenantIdSchema = z.guid();
 
@@ -105,6 +126,7 @@ export interface TorresAuthApi {
   /**
    * Cria a sessão (cookie definido pelo backend). Lança `TorresApiError`:
    * `unauthorized` (credenciais inválidas, sem distinguir o motivo),
+   * `mfa_required` (senha aceita, falta o segundo fator; nenhuma sessão criada),
    * `rate_limited` (com `retryAfterSeconds`), `unavailable`, `forbidden`, `network`...
    */
   login(input: TorresLoginInput, options?: { signal?: AbortSignal }): Promise<TorresAuthenticatedSession>;
@@ -139,11 +161,28 @@ export interface TorresAuthApi {
    * `server`, `network`, `invalid_response`.
    */
   switchTenant(tenantId: string, options?: { signal?: AbortSignal }): Promise<TorresActiveTenantSwitch>;
+  /**
+   * Conta autenticada e empresa ativa (P1.5.3.1). Só para exibição: permissões
+   * continuam vindo de `getSession()`. Sem sessão válida → `unauthorized`.
+   */
+  getIdentity(options?: { signal?: AbortSignal }): Promise<TorresIdentity>;
 }
 
 const parseSession = (body: unknown): TorresSession => torresSessionSchema.parse(body);
 const parseTenantList = (body: unknown): TorresTenantList => torresTenantListSchema.parse(body);
-const parseAuthenticated = (body: unknown): TorresAuthenticatedSession => authenticatedSessionSchema.parse(body);
+const parseIdentity = (body: unknown): TorresIdentity => torresIdentitySchema.parse(body);
+/**
+ * Login de conta com MFA (P1.5.2.4): senha aceita, nenhuma sessão criada. A
+ * conclusão com o código pertence à P1.5.3.6; até lá o login é recusado aqui
+ * com `mfa_required`, sem tratar o usuário como autenticado.
+ */
+const mfaRequiredSchema = z.object({
+  authenticated: z.literal(false),
+  mfaRequired: z.literal(true),
+  mfaExpiresAt: z.iso.datetime({ offset: true }),
+});
+const parseLogin = (body: unknown): TorresAuthenticatedSession | "mfa_required" =>
+  mfaRequiredSchema.safeParse(body).success ? "mfa_required" : authenticatedSessionSchema.parse(body);
 
 export function createTorresAuthApi(client: TorresApiClient = createTorresApiClient()): TorresAuthApi {
   return {
@@ -152,16 +191,22 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
         throw new TypeError("login exige email e password como texto.");
       }
       // Exatamente os dois campos do contrato (o backend recusa qualquer outro).
-      return client.request("POST", VISTORIA_LOGIN_PATH, {
+      const result = await client.request("POST", VISTORIA_LOGIN_PATH, {
         body: { email: input.email, password: input.password },
-        parse: parseAuthenticated,
+        parse: parseLogin,
+        session: "none",
         ...(options.signal ? { signal: options.signal } : {}),
       });
+      if (result === "mfa_required") {
+        throw new TorresApiError({ kind: "mfa_required", status: 200, code: "MFA_REQUIRED", path: VISTORIA_LOGIN_PATH });
+      }
+      return result;
     },
 
     async logout(options = {}) {
       await client.request("POST", VISTORIA_LOGOUT_PATH, {
         body: {},
+        session: "declared",
         ...(options.signal ? { signal: options.signal } : {}),
       });
     },
@@ -169,6 +214,7 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
     async getSession(options = {}) {
       return client.request("GET", VISTORIA_SESSION_PATH, {
         parse: parseSession,
+        session: "none",
         ...(options.signal ? { signal: options.signal } : {}),
       });
     },
@@ -177,9 +223,18 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
       // Sem corpo, query ou identificador de empresa: GET puro, só com o cookie da sessão.
       const list = await client.request("GET", VISTORIA_SESSION_TENANTS_PATH, {
         parse: parseTenantList,
+        session: "declared",
         ...(options.signal ? { signal: options.signal } : {}),
       });
       return list.tenants;
+    },
+
+    async getIdentity(options = {}) {
+      return client.request("GET", VISTORIA_SESSION_IDENTITY_PATH, {
+        parse: parseIdentity,
+        session: "none",
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     },
 
     async switchTenant(tenantId, options = {}) {
@@ -198,6 +253,7 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
       const session = await client.request("PUT", VISTORIA_SESSION_ACTIVE_TENANT_PATH, {
         body: { tenantId },
         parse: parseSwitch,
+        session: "declared",
         ...(options.signal ? { signal: options.signal } : {}),
       });
       return {

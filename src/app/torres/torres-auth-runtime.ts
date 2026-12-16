@@ -1,6 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
+import { clearTorresLocalData, endTorresLocalSession, recordTorresExit, settleTorresExits } from "@/app/torres/torres-local-data";
+import { isTorresIdentityQueryKey } from "@/app/torres/torres-identity";
 import { createTorresAuthController, type TorresAuthController, type TorresAuthPort } from "@/core/auth/torres";
-import { createTorresAuthApi } from "@/infra/torres-api";
+import { createTorresAuthApi, onTorresSessionMismatch } from "@/infra/torres-api";
+import { clearSessionMemory } from "@/shared/lib/session-memory";
+import { suspendTorresStorage } from "@/shared/lib/session-storage";
 
 /**
  * Composição da autenticação Torres (P1.4.3.4c.1).
@@ -18,15 +22,14 @@ import { createTorresAuthApi } from "@/infra/torres-api";
  * em variável de módulo: cada chamada cria uma instância independente.
  *
  * Fronteira de identidade/empresa (`onBoundary`, os quatro motivos do
- * controlador): cancela as consultas em andamento e limpa TODO o cache do React
- * Query do modo Torres, antes de o controlador publicar o estado novo. Se a
- * limpeza falhar, o erro chega ao controlador, que publica `cleanup_failed`
+ * controlador): cancela as consultas em andamento, limpa TODO o cache do React
+ * Query do modo Torres e fecha o espaço local, antes de o controlador publicar o
+ * estado novo. Rascunhos e filas só são APAGADOS na saída pedida (`signed_out`);
+ * nos outros motivos ficam guardados para a mesma conta e empresa (P1.5.3.4). Se a limpeza falhar, o erro chega ao controlador, que publica `cleanup_failed`
  * (sem principal) e tenta de novo na próxima transição.
  *
  * NÃO chama `runSessionCleanup()` (src/core/auth/session-cleanup.ts): o registro
- * é global do módulo, executa tarefas de outros subsistemas (hoje só o apagamento
- * de TODOS os rascunhos offline, registrado pela árvore Supabase) e engole as
- * falhas, o que quebraria o contrato de `cleanup_failed`. Ver
+ * é do fluxo Supabase, global do módulo e com tarefas de outros subsistemas. Ver
  * docs/frontend-torres-api.md.
  *
  * Nada aqui guarda credenciais, token ou cookie: a sessão é só o cookie
@@ -38,6 +41,12 @@ export interface TorresAuthRuntime {
   readonly controller: TorresAuthController;
   /** React Query exclusivo do modo Torres (limpo a cada fronteira). */
   readonly queryClient: QueryClient;
+  /**
+   * Outra sessão detectada pela identidade (outra conta, ou login novo em outra aba):
+   * limpa as memórias, menos a própria consulta de identidade, e fecha o espaço local
+   * da anterior, preservando o que ela guardou.
+   */
+  endPreviousSession(): Promise<void>;
   /** Descarte definitivo (fim da página/testes): cancela requisições e limpa o cache. Idempotente. */
   dispose(): void;
 }
@@ -45,6 +54,10 @@ export interface TorresAuthRuntime {
 export interface TorresAuthRuntimeOptions {
   /** Implementação da porta. Padrão: cliente real `createTorresAuthApi()`. */
   api?: TorresAuthPort;
+  /** Saída pedida: apaga os dados locais da conta. Padrão: `clearTorresLocalData`. */
+  clearLocalData?: () => Promise<void>;
+  /** Demais fins de sessão: fecha o espaço e preserva. Padrão: `endTorresLocalSession`. */
+  endLocalSession?: () => Promise<void>;
 }
 
 /** Instância NOVA de React Query para o modo Torres (mesmos padrões do produto atual). */
@@ -65,28 +78,69 @@ export function createTorresQueryClient(): QueryClient {
  * sessão/empresa anterior não volte ao cache) e esvazia consultas e mutações.
  */
 export async function clearTorresQueryCache(queryClient: QueryClient): Promise<void> {
+  clearSessionMemory();
   await queryClient.cancelQueries();
   queryClient.clear();
 }
 
+/** Como `clearTorresQueryCache`, preservando a consulta de identidade em andamento. */
+export async function clearTorresAccountCache(queryClient: QueryClient): Promise<void> {
+  clearSessionMemory();
+  const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => !isTorresIdentityQueryKey(queryKey);
+  await queryClient.cancelQueries({ predicate });
+  queryClient.removeQueries({ predicate });
+  queryClient.getMutationCache().clear();
+}
+
 export function createTorresAuthRuntime(options: TorresAuthRuntimeOptions = {}): TorresAuthRuntime {
-  const api = options.api ?? createTorresAuthApi();
+  const port = options.api ?? createTorresAuthApi();
+  // "Sair" fica registrado no aparelho antes de falar com o servidor: se a limpeza for interrompida, ela é retomada.
+  const api: TorresAuthPort = {
+    getSession: (request) => port.getSession(request),
+    login: (input, request) => port.login(input, request),
+    switchTenant: (tenantId, request) => port.switchTenant(tenantId, request),
+    logout: (request) => recordTorresExit(() => port.logout(request)),
+  };
+  const clearLocalData = options.clearLocalData ?? clearTorresLocalData;
+  const endLocalSession = options.endLocalSession ?? endTorresLocalSession;
   const queryClient = createTorresQueryClient();
   let disposed = false;
 
   const controller = createTorresAuthController({
     api,
-    // Os quatro motivos (tenant_changed, signed_in, signed_out, session_ended)
-    // invalidam todos os dados da sessão/empresa anterior: a limpeza é a mesma.
-    onBoundary: () => clearTorresQueryCache(queryClient),
+    // Os quatro motivos encerram a sessão anterior e esvaziam as memórias. Só a saída pedida apaga o trabalho local.
+    onBoundary: async ({ reason }) => {
+      await clearTorresQueryCache(queryClient);
+      await (reason === "signed_out" ? clearLocalData() : endLocalSession());
+    },
+    beforePublish: async ({ authenticated }) => {
+      try {
+        await settleTorresExits({ kind: authenticated ? "signed_in" : "signed_out" });
+      } catch (error) {
+        suspendTorresStorage();
+        throw error;
+      }
+    },
+  });
+
+  // Outra aba trocou a sessão do navegador: perguntar ao servidor em vez de esperar o próximo foco.
+  const stopListening = onTorresSessionMismatch(() => {
+    // O cookie já é de outra sessão: o espaço desta fica bloqueado até a identidade ser confirmada de novo.
+    suspendTorresStorage();
+    void controller.revalidate();
   });
 
   return Object.freeze({
     controller,
     queryClient,
+    async endPreviousSession() {
+      await clearTorresAccountCache(queryClient);
+      await endLocalSession();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopListening();
       controller.dispose();
       queryClient.clear();
     },

@@ -9,7 +9,7 @@ import { useUiStore } from "@/shared/stores/ui-store";
 import { MAIN_CONTENT_ID, SkipLink } from "@/shared/components/skip-link";
 import { cn } from "@/shared/lib/utils";
 
-export function AppShell({ children }: { children?: ReactNode }) {
+export function AppShell({ children, headerActions }: { children?: ReactNode; headerActions?: ReactNode }) {
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
 
   return (
@@ -37,7 +37,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
           sidebarCollapsed ? "md:pl-[76px]" : "md:pl-[280px]",
         )}
       >
-        <Header />
+        <Header actions={headerActions} />
         <main
           id={MAIN_CONTENT_ID}
           className="w-full min-w-0 max-w-full flex-1 overflow-x-clip px-4 py-6 pb-28 sm:px-6 md:pb-10 lg:px-8 lg:py-8"

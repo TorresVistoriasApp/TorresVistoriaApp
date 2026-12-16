@@ -17,13 +17,15 @@ const PAGE = {
   page: { limit: 20, offset: 0, total: 2 },
 };
 
+const session = () => ({ id: "44444444-4444-4444-8444-444444444444", isCurrent: () => true });
+
 function setup(responder: (url: string, init: RequestInit) => Response) {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetch = vi.fn<FetchLike>(async (url, init) => {
     calls.push({ url, init });
     return responder(url, init);
   });
-  const client = createTorresApiClient({ baseUrl: "", fetch });
+  const client = createTorresApiClient({ baseUrl: "", fetch, session });
   return { api: createTorresVistoriaApi(client), client, calls, fetch };
 }
 
@@ -100,7 +102,7 @@ describe("listInspectionTypes", () => {
     const fetch = vi.fn<FetchLike>(async () => {
       throw new TypeError("Failed to fetch");
     });
-    const api = createTorresVistoriaApi(createTorresApiClient({ baseUrl: "", fetch }));
+    const api = createTorresVistoriaApi(createTorresApiClient({ baseUrl: "", fetch, session }));
     expect((await rejection(api.listInspectionTypes())).kind).toBe("network");
   });
 });

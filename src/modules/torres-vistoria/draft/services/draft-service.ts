@@ -1,20 +1,20 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { mutations } from "@/modules/torres-vistoria/repositories/vistoria-mutations";
 import { queries } from "@/infra/supabase/queries";
 import { buildChecklistSeedRows } from "@/modules/torres-vistoria/domain/checklist/checklist-catalog";
 import { computeInspectionCompletionPercent } from "@/modules/torres-vistoria/draft/lib/completion-percent";
 import { buildEmptyDraftInput } from "@/modules/torres-vistoria/draft/lib/draft-defaults";
 import { syncLogger } from "@/modules/torres-vistoria/draft/lib/sync-logger";
-import { ACTIVE_DRAFT_STORAGE_KEY } from "@/modules/torres-vistoria/draft/lib/constants";
+import { activeDraftServiceKey, activeDraftStorageKey } from "@/modules/torres-vistoria/draft/lib/constants";
 import type { ActiveDraftSummary } from "@/modules/torres-vistoria/draft/types";
+import { assertSender } from "@/modules/torres-vistoria/draft/lib/operation-session";
+import { currentStorageContext, type StorageContext } from "@/shared/lib/session-storage";
 import { AppError, getErrorMessage, throwIfError } from "@/core/errors/app-error";
 import { InspectionStatus } from "@/modules/torres-vistoria/domain/enums";
 import type { VistoriaInput, VistoriaUpdateInput } from "@/modules/torres-vistoria/schemas/vistoria";
 import { inspectionService, type Inspection } from "@/modules/torres-vistoria/services/inspection-service";
 import { photoService } from "@/modules/torres-vistoria/services/photo-service";
-
-/** Chave para persistir o serviço selecionado junto ao draft ativo. */
-export const ACTIVE_DRAFT_SERVICE_KEY = "torres_active_draft_service_id";
 
 function draftSelectFields() {
   return `
@@ -28,39 +28,35 @@ function isDraftExpired(draft: { draft_expires_at: string | null }): boolean {
   return new Date(draft.draft_expires_at).getTime() <= Date.now();
 }
 
-export function rememberActiveDraftId(id: string | null) {
+/**
+ * Ponteiros do rascunho ativo, no espaço do contexto que INICIOU a operação
+ * (capture-o antes do primeiro `await`). Com a sessão já trocada, nada é gravado.
+ */
+export function rememberActiveDraftId(context: StorageContext, id: string | null) {
+  if (!context.isCurrent()) return;
   if (id) {
-    localStorage.setItem(ACTIVE_DRAFT_STORAGE_KEY, id);
+    localStorage.setItem(activeDraftStorageKey(context), id);
   } else {
-    localStorage.removeItem(ACTIVE_DRAFT_STORAGE_KEY);
+    localStorage.removeItem(activeDraftStorageKey(context));
   }
 }
 
-export function getRememberedActiveDraftId(): string | null {
-  return localStorage.getItem(ACTIVE_DRAFT_STORAGE_KEY);
+export function getRememberedActiveDraftId(context: StorageContext): string | null {
+  return localStorage.getItem(activeDraftStorageKey(context));
 }
 
 /** Persiste o platform_service_id escolhido junto ao draft ativo. */
-export function rememberActiveDraftServiceId(serviceId: string | null) {
+export function rememberActiveDraftServiceId(context: StorageContext, serviceId: string | null) {
+  if (!context.isCurrent()) return;
   if (serviceId) {
-    localStorage.setItem(ACTIVE_DRAFT_SERVICE_KEY, serviceId);
+    localStorage.setItem(activeDraftServiceKey(context), serviceId);
   } else {
-    localStorage.removeItem(ACTIVE_DRAFT_SERVICE_KEY);
+    localStorage.removeItem(activeDraftServiceKey(context));
   }
 }
 
-export function getRememberedActiveDraftServiceId(): string | null {
-  return localStorage.getItem(ACTIVE_DRAFT_SERVICE_KEY);
-}
-
-/** Remove apenas o ponteiro local do draft — não apaga rascunhos no servidor. */
-export function clearActiveDraftLocalState(): void {
-  try {
-    localStorage.removeItem(ACTIVE_DRAFT_STORAGE_KEY);
-    localStorage.removeItem(ACTIVE_DRAFT_SERVICE_KEY);
-  } catch {
-    // localStorage indisponível (modo privado restrito)
-  }
+export function getRememberedActiveDraftServiceId(context: StorageContext): string | null {
+  return localStorage.getItem(activeDraftServiceKey(context));
 }
 
 export const draftService = {
@@ -104,6 +100,7 @@ export const draftService = {
      */
     idempotencyKey?: string;
   }): Promise<Inspection> {
+    const context = currentStorageContext();
     try {
       const input = buildEmptyDraftInput();
 
@@ -112,18 +109,21 @@ export const draftService = {
         ? { ...input, platform_service_id: meta.platformServiceId }
         : input;
 
+      await assertSender(context);
       const inspection = throwIfError(
         await mutations.inspections.create(createPayload as VistoriaInput, meta.inspectorId, meta.tenantId),
         "Erro ao criar rascunho",
       );
 
       const checklistRows = buildChecklistSeedRows(meta.tenantId, inspection.id);
+      await assertSender(context);
       const { error: checklistError } = await db.from("inspection_checklists").insert(checklistRows);
       if (checklistError) throw checklistError;
 
       // Cria inspection_order se o serviço foi informado.
       // O trigger do banco busca o preço oficial e sobrescreve qualquer amount enviado.
       if (meta.platformServiceId && meta.idempotencyKey) {
+        await assertSender(context);
         const { error: orderError } = await db.from("inspection_orders").insert({
           inspection_id: inspection.id,
           tenant_id: meta.tenantId,
@@ -142,9 +142,9 @@ export const draftService = {
         }
       }
 
-      rememberActiveDraftId(inspection.id);
+      rememberActiveDraftId(context, inspection.id);
       if (meta.platformServiceId) {
-        rememberActiveDraftServiceId(meta.platformServiceId);
+        rememberActiveDraftServiceId(context, meta.platformServiceId);
       }
       syncLogger.info("Rascunho criado", {
         inspectionId: inspection.id,
@@ -161,6 +161,7 @@ export const draftService = {
     id: string,
     input: Partial<VistoriaUpdateInput>,
     completionPercent?: number,
+    options: { assertSession?: () => Promise<void> } = {},
   ): Promise<Inspection> {
     try {
       const payload: Partial<VistoriaInput> & {
@@ -179,7 +180,7 @@ export const draftService = {
         delete payload.inspection_type_id;
       }
 
-      const updated = await inspectionService.update(id, payload);
+      const updated = await inspectionService.update(id, payload, options);
 
       syncLogger.info("Auto-save concluído", { inspectionId: id });
       return updated;
@@ -189,12 +190,14 @@ export const draftService = {
   },
 
   async updateCompletionPercent(id: string): Promise<number> {
+    const sameSession = captureSession();
     try {
       const inspection = throwIfError(
         await queries.inspections.byId(id),
         "Vistoria não encontrada",
       ) as Inspection;
 
+      sameSession();
       const [{ data: photos }, { data: checklist }] = await Promise.all([
         queries.photos.byInspection(id),
         queries.checklist.byInspection(id),
@@ -209,6 +212,7 @@ export const draftService = {
         })) as never[],
       });
 
+      sameSession();
       await mutations.inspections.update(id, {
         completion_percent: percent,
         last_auto_saved_at: new Date().toISOString(),
@@ -221,15 +225,18 @@ export const draftService = {
   },
 
   async deleteDraft(id: string): Promise<void> {
+    const context = currentStorageContext();
     try {
+      await assertSender(context);
       await photoService.purgeInspectionPhotoObjects(id);
+      await assertSender(context);
 
       const { error } = await mutations.inspections.softDelete(id);
       if (error) throw error;
 
-      if (getRememberedActiveDraftId() === id) {
-        rememberActiveDraftId(null);
-        rememberActiveDraftServiceId(null);
+      if (context.isCurrent() && getRememberedActiveDraftId(context) === id) {
+        rememberActiveDraftId(context, null);
+        rememberActiveDraftServiceId(context, null);
       }
 
       syncLogger.info("Rascunho excluído", { inspectionId: id });
@@ -239,6 +246,7 @@ export const draftService = {
   },
 
   async cleanupExpiredDrafts(): Promise<number> {
+    const context = currentStorageContext();
     try {
       const { data: expired } = await db
         .from("inspections")
@@ -249,9 +257,11 @@ export const draftService = {
         .is("deleted_at", null);
 
       for (const draft of expired ?? []) {
+        await assertSender(context);
         await photoService.purgeInspectionPhotoObjects(draft.id);
       }
 
+      await assertSender(context);
       const { data, error } = await db.rpc("cleanup_expired_inspection_drafts");
       if (error) throw error;
       const removed = typeof data === "number" ? data : 0;

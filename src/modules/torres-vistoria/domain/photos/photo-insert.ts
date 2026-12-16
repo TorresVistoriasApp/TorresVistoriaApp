@@ -1,3 +1,4 @@
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { mutations } from "@/modules/torres-vistoria/repositories/vistoria-mutations";
 import { getErrorMessage } from "@/core/errors/app-error";
 
@@ -73,10 +74,12 @@ export function isMissingColumnSchemaError(error: unknown): boolean {
  * quando a migration ainda não foi aplicada no Supabase.
  */
 export async function insertInspectionPhoto(row: ExtendedPhotoInsertRow) {
+  const sameSession = captureSession();
   const extended = await mutations.photos.create(row);
   if (!extended.error) return extended;
 
   if (!isMissingColumnSchemaError(extended.error)) return extended;
 
+  sameSession();
   return mutations.photos.create(toLegacyPhotoInsert(row));
 }

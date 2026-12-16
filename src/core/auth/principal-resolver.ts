@@ -2,33 +2,16 @@ import { authService } from "@/core/auth/auth-service";
 import { consumerProfileService } from "@/core/auth/consumer-profile-service";
 import { inspectorRegistrationService } from "@/core/auth/inspector-registration-service";
 import { platformAdminService } from "@/core/auth/platform-admin-service";
-import type { ConsumerProfile, InspectorRegistration, PlatformAdmin, Profile } from "@/core/auth/types";
+import type { PrincipalResolution } from "@/core/auth/principal";
 import { InspectorRegistrationStatus } from "@/core/auth/types";
-import { PrincipalType, type PrincipalType as PrincipalTypeValue } from "@/core/rbac/roles";
+import { PrincipalType } from "@/core/rbac/roles";
 
-export type PrincipalResolution =
-  | {
-      status: "resolved";
-      principalType: typeof PrincipalType.PLATFORM_ADMIN;
-      platformAdmin: PlatformAdmin;
-    }
-  | {
-      status: "resolved";
-      principalType: typeof PrincipalType.TENANT_MEMBER;
-      profile: Profile;
-    }
-  | {
-      status: "resolved";
-      principalType: typeof PrincipalType.CUSTOMER;
-      consumerProfile: ConsumerProfile;
-    }
-  | {
-      status: "resolved";
-      principalType: typeof PrincipalType.PENDING_INSPECTOR;
-      inspectorRegistration: InspectorRegistration;
-    }
-  | { status: "anonymous" }
-  | { status: "unknown" };
+export {
+  getPrincipalType,
+  isPrincipalType,
+  resolvePrincipalFromSession,
+  type PrincipalResolution,
+} from "@/core/auth/principal";
 
 /**
  * Resolve a identidade de negócio de um usuário autenticado.
@@ -80,26 +63,4 @@ export async function resolvePrincipal(userId: string): Promise<PrincipalResolut
   }
 
   return { status: "unknown" };
-}
-
-export function resolvePrincipalFromSession(
-  hasSession: boolean,
-  userId: string | undefined,
-): PrincipalResolution {
-  if (!hasSession || !userId) {
-    return { status: "anonymous" };
-  }
-  return { status: "unknown" };
-}
-
-export function getPrincipalType(resolution: PrincipalResolution): PrincipalTypeValue | null {
-  if (resolution.status !== "resolved") return null;
-  return resolution.principalType;
-}
-
-export function isPrincipalType(
-  resolution: PrincipalResolution,
-  type: PrincipalTypeValue,
-): boolean {
-  return resolution.status === "resolved" && resolution.principalType === type;
 }

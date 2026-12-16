@@ -6,6 +6,7 @@ import { buildApp } from "../../server/src/app.ts";
 import { loadConfig, type ApiConfig } from "../../server/src/config/env.ts";
 import { runMigrations } from "../../server/src/infra/database/migrations.ts";
 import { LIST_TENANTS_URL } from "../../server/src/modules/auth/session/active-tenant.routes.ts";
+import { SESSION_IDENTITY_URL } from "../../server/src/modules/auth/session/session-identity.routes.ts";
 import { generateSessionToken, hashSessionToken } from "../../server/src/modules/auth/session/session-token.ts";
 import {
   assertTemporaryDatabaseName,
@@ -141,6 +142,29 @@ describe.skipIf(resolution.status === "absent")("displayName na listagem de empr
     for (const hidden of ["Empresa Suspensa", "Empresa Cancelada", "Vinculo Suspenso", "Vinculo Revogado", "Empresa Alheia"]) {
       expect(response.body).not.toContain(hidden);
     }
+  });
+
+  // P1.5.3.1: dados da conta autenticada, com o SQL e o papel reais.
+  it("identidade da sessão: conta e empresa ativa; vínculo revogado → 401 sem dados", async () => {
+    const id = await account();
+    const tenantId = await tenant("Empresa Ativa");
+    await membership(id, tenantId);
+    const token = await session(id);
+    const identity = () => test.inject({ method: "GET", url: SESSION_IDENTITY_URL, headers: { cookie: `torres_vistoria_sid=${token}` } });
+    const email = `stn-${id.slice(0, 8)}@exemplo.test`;
+
+    const publicSession = { id: expect.stringMatching(/^[0-9a-f-]{36}$/) };
+    expect((await identity()).json()).toEqual({ session: publicSession, account: { id, email, name: null }, tenant: null });
+    await admin.query("UPDATE iam.sessions SET active_tenant_id = $2 WHERE account_id = $1", [id, tenantId]);
+    expect((await identity()).json()).toEqual({
+      session: publicSession,
+      account: { id, email, name: null },
+      tenant: { id: tenantId, displayName: "Empresa Ativa", role: "INSPECTOR" },
+    });
+    await admin.query("UPDATE iam.memberships SET status = 'revoked' WHERE account_id = $1", [id]);
+    const refused = await identity();
+    expect(refused.statusCode).toBe(401);
+    expect(refused.body).not.toContain(email);
   });
 
   it("sem sessão válida → 401, sem nenhum nome", async () => {

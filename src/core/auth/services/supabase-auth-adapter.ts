@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { AppError, getErrorMessage, throwIfEdgeError } from "@/core/errors/app-error";
 import { formatUserFacingError } from "@/core/errors/user-facing-errors";
 import { sanitizeEmail } from "@/shared/lib/sanitize";
@@ -144,12 +145,15 @@ export const supabaseAuthAdapter = {
    * Sem sessão (confirmação de e-mail pendente) o trigger já apagou no banco.
    */
   async stripOwnAuthDocumentMetadata(): Promise<void> {
+    const sameSession = captureSession();
     const session = await supabaseAuthAdapter.getSession();
     if (!session) return;
+    sameSession();
 
     const { error } = await db.rpc("strip_own_auth_document_metadata");
     if (error) throw new AppError(formatUserFacingError(getErrorMessage(error)));
 
+    sameSession();
     const { error: refreshError } = await db.auth.refreshSession();
     if (refreshError) throw new AppError(formatUserFacingError(getErrorMessage(refreshError)));
   },

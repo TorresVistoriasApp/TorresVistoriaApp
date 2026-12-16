@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../server/src/app.ts";
 import { loadConfig, type ApiConfig } from "../../server/src/config/env.ts";
 import { runMigrations } from "../../server/src/infra/database/migrations.ts";
-import { LOGIN_URL } from "../../server/src/modules/auth/login/auth.routes.ts";
+import { LOGIN_URL, LOGOUT_URL } from "../../server/src/modules/auth/login/auth.routes.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
+import { SWITCH_TENANT_URL } from "../../server/src/modules/auth/session/active-tenant.routes.ts";
+import { SESSION_IDENTITY_URL } from "../../server/src/modules/auth/session/session-identity.routes.ts";
 import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/inspections.routes.ts";
 import { buildSeedPlan, executeSeedPlan, parseSeedArgs } from "../../server/scripts/seed-dev-account-core.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
@@ -29,6 +31,9 @@ const ORIGIN = "http://localhost:3000";
 const COOKIE = "torres_vistoria_sid";
 const PASSWORD = "Senha-Vistorias-Ficticia-123";
 const write = { origin: ORIGIN, "x-torres-request": "1", "content-type": "application/json" };
+/** Id público da sessão de cada cookie: toda escrita de vistoria precisa declará-lo. */
+const sessionIds = new Map<string, string>();
+const writeAs = (cookie: string) => ({ ...write, cookie, "x-torres-session": sessionIds.get(cookie)! });
 const sink = { write: () => undefined };
 
 describe.skipIf(resolution.status === "absent")("vistorias no PostgreSQL local (integração, banco temporário)", () => {
@@ -92,11 +97,16 @@ describe.skipIf(resolution.status === "absent")("vistorias no PostgreSQL local (
   async function login(email: string): Promise<string> {
     const response = await app.inject({ method: "POST", url: LOGIN_URL, headers: write, payload: { email, password: PASSWORD } });
     expect(response.statusCode, email).toBe(200);
-    return `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    const cookie = `${COOKIE}=${response.cookies.find((cookie) => cookie.name === COOKIE)!.value}`;
+    // Como o cliente real: o id público da sessão vem de GET /session/identity.
+    const identity = await app.inject({ method: "GET", url: SESSION_IDENTITY_URL, headers: { cookie } });
+    expect(identity.statusCode, email).toBe(200);
+    sessionIds.set(cookie, identity.json().session.id);
+    return cookie;
   }
 
   const create = (cookie: string, payload: Record<string, unknown> = {}) =>
-    app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie }, payload });
+    app.inject({ method: "POST", url: INSPECTIONS_URL, headers: writeAs(cookie), payload });
   const get = (cookie: string, id: string) => app.inject({ method: "GET", url: `${INSPECTIONS_URL}/${id}`, headers: { cookie } });
   const list = (cookie: string, query = "") => app.inject({ method: "GET", url: `${INSPECTIONS_URL}${query}`, headers: { cookie } });
   const countAs = async (tenantId: string, table: string) =>
@@ -295,6 +305,106 @@ describe.skipIf(resolution.status === "absent")("vistorias no PostgreSQL local (
     await expect(insert([ids.tenantA, 90001, ids.adminB, ids.adminA, null])).rejects.toMatchObject({ code: "23503" });
     await expect(insert([ids.tenantA, 90002, ids.adminA, ids.adminB, null])).rejects.toMatchObject({ code: "23503" });
     await expect(insert([ids.tenantA, 90003, ids.adminA, ids.adminA, ids.typeB])).rejects.toMatchObject({ code: "23503" });
+  });
+
+  // P1.5.3.4: X-Torres-Session obrigatório nas escritas.
+  /** Tudo o que uma escrita de vistoria pode alterar na empresa. */
+  const everything = (tenantId: string) =>
+    asTenant(tenantId, async () => ({
+      inspections: (await admin.query("SELECT * FROM vistoria.inspections ORDER BY id")).rows,
+      events: (await admin.query("SELECT * FROM vistoria.inspection_events ORDER BY id")).rows,
+      counters: (await admin.query("SELECT * FROM vistoria.inspection_counters")).rows,
+    }));
+  const writesOn = (draft: { id: string }, archived: { id: string }) =>
+    [
+      ["POST", INSPECTIONS_URL, { clientName: "Não deve ficar" }],
+      ["PATCH", `${INSPECTIONS_URL}/${draft.id}`, { rowVersion: 1, clientName: "Não deve ficar" }],
+      ["POST", `${INSPECTIONS_URL}/${draft.id}/archive`, { rowVersion: 1 }],
+      ["POST", `${INSPECTIONS_URL}/${archived.id}/unarchive`, { rowVersion: 2 }],
+      ["DELETE", `${INSPECTIONS_URL}/${draft.id}?rowVersion=1`, {}],
+    ] as const;
+
+  it("sessão ausente, malformada ou de outra tela: nenhuma das cinco escritas altera o banco; com a correta, todas funcionam", async () => {
+    const draft = (await create(cookies.adminA, { clientName: "Alvo" })).json();
+    const archived = (await create(cookies.adminA, { clientName: "Arquivada" })).json();
+    expect((await app.inject({ method: "POST", url: `${INSPECTIONS_URL}/${archived.id}/archive`, headers: writeAs(cookies.adminA), payload: { rowVersion: 1 } })).statusCode).toBe(200);
+    const before = { a: await everything(ids.tenantA), b: await everything(ids.tenantB) };
+    const attempts: Array<[Record<string, string>, number, string]> = [
+      [{}, 400, "EXPECTED_SESSION_REQUIRED"],
+      [{ "x-torres-session": "1" }, 400, "VALIDATION_ERROR"],
+      // Outra conta da MESMA empresa, e conta de outra empresa.
+      [{ "x-torres-session": sessionIds.get(cookies.inspector1)! }, 409, "SESSION_MISMATCH"],
+      [{ "x-torres-session": sessionIds.get(cookies.adminB)! }, 409, "SESSION_MISMATCH"],
+    ];
+    for (const [headers, status, code] of attempts) {
+      for (const [method, url, payload] of writesOn(draft, archived)) {
+        const response = await app.inject({ method, url, headers: { ...write, cookie: cookies.adminA, ...headers }, payload });
+        expect(response.statusCode, `${method} ${url}`).toBe(status);
+        expect(response.json().error.code).toBe(code);
+      }
+    }
+    expect({ a: await everything(ids.tenantA), b: await everything(ids.tenantB) }).toEqual(before);
+
+    const versions: Record<string, number> = { [draft.id]: 1 };
+    for (const [method, url, payload] of writesOn(draft, archived)) {
+      const version = versions[draft.id]!;
+      const target = url.includes(draft.id);
+      const response = await app.inject({
+        method,
+        url: url.replace("rowVersion=1", `rowVersion=${version}`),
+        headers: writeAs(cookies.adminA),
+        payload: target && "rowVersion" in payload ? { ...payload, rowVersion: version } : payload,
+      });
+      expect(response.statusCode, `${method} ${url}`).toBeLessThan(300);
+      if (target && method !== "DELETE") versions[draft.id] = version + 1;
+    }
+  });
+
+  it("novo login da mesma conta, logout e sessão revogada: a sessão antiga não grava mais nada", async () => {
+    const old = await login(emails.inspector2);
+    const current = await login(emails.inspector2);
+    const before = await everything(ids.tenantA);
+    const post = (cookie: string, sessionId: string) =>
+      app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie, "x-torres-session": sessionId }, payload: { clientName: "Não deve ficar" } });
+    expect((await post(current, sessionIds.get(old)!)).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: LOGOUT_URL, headers: writeAs(old), payload: {} })).statusCode).toBe(204);
+    expect((await post(old, sessionIds.get(old)!)).statusCode).toBe(401);
+    await admin.query("UPDATE iam.sessions SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE id = $1", [sessionIds.get(current)]);
+    expect((await post(current, sessionIds.get(current)!)).statusCode).toBe(401);
+    expect(await everything(ids.tenantA)).toEqual(before);
+  });
+
+  it("troca de empresa: a tela da empresa antiga não grava na nova, nem com a troca acontecendo ao mesmo tempo", async () => {
+    const email = `insp-duas-${randomUUID().slice(0, 8)}@exemplo.test`;
+    const accountId = await addMember(email, ids.tenantA, "INSPECTOR");
+    await admin.query("INSERT INTO iam.memberships (account_id, tenant_id, role, status) VALUES ($1, $2, 'INSPECTOR', 'active')", [accountId, ids.tenantB]);
+    const switchTo = async (cookie: string, tenantId: string) => {
+      const response = await app.inject({ method: "PUT", url: SWITCH_TENANT_URL, headers: writeAs(cookie), payload: { tenantId } });
+      expect(response.statusCode).toBe(200);
+      const next = `${COOKIE}=${response.cookies.find((item) => item.name === COOKIE)!.value}`;
+      const identity = (await app.inject({ method: "GET", url: SESSION_IDENTITY_URL, headers: { cookie: next } })).json();
+      sessionIds.set(next, identity.session.id);
+      expect(identity.tenant.id).toBe(tenantId);
+      return next;
+    };
+    const inA = await switchTo(await login(email), ids.tenantA);
+    const ownedBy = (tenantId: string) =>
+      asTenant(tenantId, async () => (await admin.query<{ n: number }>("SELECT count(*)::int AS n FROM vistoria.inspections WHERE responsible_account_id = $1", [accountId])).rows[0]!.n);
+
+    const beforeB = await everything(ids.tenantB);
+    // O cookie é único no navegador; aqui cada requisição leva o que havia quando saiu da tela antiga.
+    const racing = Promise.all(Array.from({ length: 10 }, () => create(inA, { clientName: "Corrida" })));
+    const inB = await switchTo(inA, ids.tenantB);
+    const statuses = (await racing).map((response) => response.statusCode);
+    expect(statuses.every((status) => status === 201 || status === 401)).toBe(true);
+    expect(await ownedBy(ids.tenantA)).toBe(statuses.filter((status) => status === 201).length);
+
+    // A tela de A já com o cookie de B: recusada.
+    const late = await app.inject({ method: "POST", url: INSPECTIONS_URL, headers: { ...write, cookie: inB, "x-torres-session": sessionIds.get(inA)! }, payload: { clientName: "Não deve ficar" } });
+    expect(late.json()).toMatchObject({ error: { code: "SESSION_MISMATCH" } });
+    expect(await everything(ids.tenantB)).toEqual(beforeB);
+    expect((await create(inB, { clientName: "De B" })).statusCode).toBe(201);
+    expect(await ownedBy(ids.tenantB)).toBe(1);
   });
 
   it("banco: nasce só como DRAFT; nenhuma transição para COMPLETED; identidade imutável", async () => {

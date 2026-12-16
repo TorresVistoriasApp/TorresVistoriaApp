@@ -587,6 +587,13 @@ Regras:
    próprios de segurança e de isolamento por tenant.
 8. O funcionamento atual do produto não pode ser interrompido por esta etapa.
 
+**Revisão (P1.5.3, 2026-12-15).** A regra 4 foi revista: o modo Torres pode usar
+o roteador, os layouts, os guards, os componentes e os módulos do aplicativo
+completo. Continua proibido importar, inicializar ou chamar o cliente Supabase
+(regras 2, 3 e 5), o que o teste do grafo de imports verifica. Módulos ainda não
+migrados ficam visíveis, com indisponibilidade explícita, sem carregar as páginas
+antigas nem simular dados. A regra 6 (recusa no build) não mudou.
+
 **Consequência para a P1.4.3.** As subetapas seguintes validam o fluxo de
 autenticação Torres (login, sessão atual, seleção e troca de empresa, logout,
 guards) nesse ambiente isolado. Elas **não** fazem o corte do produto.
@@ -752,3 +759,44 @@ Resolve a pendência "API" da P1.4.2.1.
 - **Nenhum dado interno novo:** nada de `membershipId`, `accountId` ou status.
 - **Compatibilidade:** campo aditivo. Hoje o frontend não consome esta rota;
   isso fica para a P1.4.3.2.
+
+---
+
+## P1.5.3 — Identificador público da sessão e sessão esperada
+
+**Identificador.** `iam.sessions.id` (UUID aleatório do banco), que já existia e já era devolvido ao dono em
+`GET /session/sessions`. Agora também em `GET /session/identity`, como `session.id`. As alternativas foram descartadas:
+
+- `family_id`: continua igual na troca de empresa, então não separa empresas.
+- Hash do token: é derivado do segredo e muda em qualquer rotação.
+- Coluna nova: exigiria migration sem ganho.
+
+**Quando muda:** login, troca de empresa e `rotateSession`. Esta última não é chamada por nenhum fluxo hoje. Se um dia for
+usada como renovação normal, o id mudaria nela, e esta decisão precisa ser revista.
+
+**Sessão esperada.** Cabeçalho `X-Torres-Session`, obrigatório nas escritas de vistoria desde a P1.5.3.4 (ausência →
+`400 EXPECTED_SESSION_REQUIRED`) e opcional nas demais rotas, conferido contra a sessão do cookie depois do CSRF e antes da
+identidade e do handler. Divergência → `409 SESSION_MISMATCH`, sem apagar o cookie, que é da outra aba. O 401 foi evitado
+porque significa "sem sessão", e o cliente encerraria a tela. Detalhes em `docs/frontend-torres-api.md`.
+
+**Migration:** nenhuma.
+
+**Pendente de PostgreSQL:** o teste de integração de `GET /session/identity`
+(`session-tenants-display-name.integration.test.ts`) foi atualizado para o campo novo e ainda não foi executado.
+
+---
+
+## P1.5.3.5 — Chave dos dados locais (contrato, entrega desligada)
+
+`POST /api/v1/vistoria/local-data/key` está registrada e protegida, mas responde `503 LOCAL_DATA_KEY_UNAVAILABLE`: não há
+KMS nem tabela de chaves. `buildApp` só recebe o serviço em testes, e `main.ts` não o informa. Não existe variável de
+ambiente para ligar a entrega. Contrato, envelope e proposta de migration em `docs/local-data-encryption-spec.md`.
+
+**Numeração oficial:**
+
+- P1.5.3.4: preservação de dados e vínculo obrigatório de sessão.
+- P1.5.3.5: contrato da chave local, retenção e segurança da saída.
+- P1.5.3.6: MFA no frontend Torres (TOTP e código de recuperação no login, e elevação). As rotas HTTP de cadastro, consulta
+  de situação e desativação ficam para uma etapa posterior.
+
+Registros anteriores não foram renumerados.

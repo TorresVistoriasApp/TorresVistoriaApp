@@ -17,6 +17,8 @@ const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 type CacheEntry = { url: string; expiresAt: number };
 
 const cache = new Map<string, CacheEntry>();
+/** Muda a cada limpeza: uma resposta pedida antes dela não pode repor URLs da sessão anterior. */
+let generation = 0;
 
 function cacheKey(bucket: string, path: string): string {
   return `${bucket}:${path}`;
@@ -50,10 +52,11 @@ export async function getSignedUrl(
   const cached = readCache(bucket, path);
   if (cached) return cached;
 
+  const requestedIn = generation;
   const { data, error } = await db.storage.from(bucket).createSignedUrl(path, ttlSeconds);
   if (error || !data?.signedUrl) return null;
 
-  writeCache(bucket, path, data.signedUrl, ttlSeconds);
+  if (requestedIn === generation) writeCache(bucket, path, data.signedUrl, ttlSeconds);
   return data.signedUrl;
 }
 
@@ -109,12 +112,13 @@ export async function getSignedUrls(
 
   if (pending.length === 0) return resolved;
 
+  const requestedIn = generation;
   const { data, error } = await db.storage.from(bucket).createSignedUrls(pending, ttlSeconds);
   if (error || !data) return resolved;
 
   for (const item of data) {
     if (item.path && item.signedUrl) {
-      writeCache(bucket, item.path, item.signedUrl, ttlSeconds);
+      if (requestedIn === generation) writeCache(bucket, item.path, item.signedUrl, ttlSeconds);
       resolved.set(item.path, item.signedUrl);
     }
   }
@@ -124,6 +128,7 @@ export async function getSignedUrls(
 
 /** Chamado no logout: as URLs assinadas herdam a sessão de quem as gerou. */
 export async function clearSignedUrlCache(): Promise<void> {
+  generation += 1;
   cache.clear();
   if (typeof caches === "undefined") return;
   try {

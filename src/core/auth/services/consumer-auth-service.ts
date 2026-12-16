@@ -111,8 +111,7 @@ export const consumerAuthService = {
   },
 
   async signOut(): Promise<void> {
-    await supabaseAuthAdapter.signOut();
-    await finalizeSession();
+    await finalizeSession(() => supabaseAuthAdapter.signOut());
   },
 
   async resetPassword(

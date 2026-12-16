@@ -20,18 +20,22 @@ import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { ROUTES } from "@/config/routes";
 import { homeForPrincipal } from "@/routes/panel";
 
-export function LoginPage() {
+/**
+ * Os padrões são os do fluxo Supabase. `schema`: validação local do formulário;
+ * `captcha`: exige o Turnstile conferido pelo Supabase Auth.
+ */
+export function LoginPage({ schema = loginSchema, captcha = true }: { schema?: typeof loginSchema; captcha?: boolean } = {}) {
   const { signIn, session, loading, mfaPending, mfaAssuranceUnknown, completeMfa, retryMfaCheck, signOut } =
     useAuth();
   const { principalType, loading: principalLoading } = usePrincipal();
   const [error, setError] = useState<string | null>(null);
-  const turnstile = useTurnstile("login-tenant");
+  const turnstile = useTurnstile("login-tenant", { enabled: captcha });
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<LoginInput>({
-    resolver: zodResolver(loginSchema),
+    resolver: zodResolver(schema),
     defaultValues: { acceptTerms: false },
   });
 

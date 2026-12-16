@@ -89,7 +89,7 @@ describe("Fase F — Turnstile fail-closed e rate limit", () => {
 
 describe("Fase F — MFA administrativo", () => {
   it("painel do tenant e da plataforma exigem TOTP para contas privilegiadas", () => {
-    const router = readRepo("src/routes/router.tsx");
+    const router = readRepo("src/routes/app-routes.tsx");
     expect(router).toContain("RequirePrivilegedMfa");
     expect(readRepo("src/core/auth/components/mfa-totp-section.tsx")).toContain("lockLastFactor");
     expect(readRepo("src/core/auth/mfa.ts")).toContain("hasVerifiedTotpFactor");

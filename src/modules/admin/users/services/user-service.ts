@@ -1,4 +1,5 @@
 import { db } from "@/infra/supabase/client";
+import { captureSession } from "@/infra/supabase/session-bound-fetch";
 import { queries } from "@/infra/supabase/queries";
 import { mutations } from "@/modules/admin/users/repositories/profile-mutations";
 import { AppError, getErrorMessage, throwIfError } from "@/core/errors/app-error";
@@ -78,17 +79,21 @@ export const userService = {
 
   async updateAvatar(userId: string, file: File): Promise<string> {
     try {
+      const sameSession = captureSession();
       const { compressToWebP } = await import("@/shared/lib/compress-image");
       const compressed = await compressToWebP(file);
       const path = `${userId}/avatar.webp`;
+      sameSession();
       const { error: uploadError } = await db.storage
         .from(AVATARS_BUCKET)
         .upload(path, compressed, { contentType: "image/webp", upsert: true });
       if (uploadError) throw uploadError;
 
+      sameSession();
       // Persiste o path (não URL pública). A UI resolve com URL assinada.
       const { error } = await db.from("profiles").update({ avatar_url: path }).eq("id", userId);
       if (error) throw error;
+      sameSession();
       return (await getSignedUrl(AVATARS_BUCKET, path)) ?? path;
     } catch (error) {
       throw new AppError(getErrorMessage(error));

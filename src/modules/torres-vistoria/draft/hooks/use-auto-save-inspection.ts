@@ -4,7 +4,8 @@ import {
   AUTO_SAVE_DEBOUNCE_MS,
   AUTO_SAVE_INTERVAL_MS,
 } from "@/modules/torres-vistoria/draft/lib/constants";
-import { offlineStore } from "@/modules/torres-vistoria/draft/lib/offline-store";
+import { offlineStoreFor } from "@/modules/torres-vistoria/draft/lib/offline-store";
+import { assertSender, useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { queueInspectionUpdate } from "@/modules/torres-vistoria/draft/lib/sync-queue";
 import { computeInspectionCompletionPercent } from "@/modules/torres-vistoria/draft/lib/completion-percent";
 import { draftService } from "@/modules/torres-vistoria/draft/services/draft-service";
@@ -32,6 +33,7 @@ export function useAutoSaveInspection({
   inspectionId,
   enabled = true,
 }: AutoSaveOptions) {
+  const context = useStorageContext();
   const online = useNetworkStatus();
   const markSaving = useSyncStore((s) => s.markSaving);
   const markSynced = useSyncStore((s) => s.markSynced);
@@ -47,6 +49,7 @@ export function useAutoSaveInspection({
       const payload = sanitizeDraftPayload(data);
       const completionPercent = computeInspectionCompletionPercent({ inspection: data });
 
+      const offlineStore = offlineStoreFor(context);
       await offlineStore.saveFormSnapshot({
         inspectionId,
         data: payload as Record<string, unknown>,
@@ -54,7 +57,7 @@ export function useAutoSaveInspection({
       });
 
       if (!online) {
-        await queueInspectionUpdate(inspectionId, {
+        await queueInspectionUpdate(context, inspectionId, {
           ...payload,
           completion_percent: completionPercent,
         });
@@ -64,7 +67,9 @@ export function useAutoSaveInspection({
       }
 
       markSaving();
-      await draftService.autoSave(inspectionId, payload, completionPercent);
+      await draftService.autoSave(inspectionId, payload, completionPercent, {
+        assertSession: () => assertSender(context),
+      });
       await offlineStore.removeInspectionUpdate(inspectionId);
       markSynced();
       return { offline: false as const };
@@ -82,10 +87,11 @@ export function useAutoSaveInspection({
       lastPayloadRef.current = serialized;
       dirtyRef.current = false;
       void mutateAsyncRef.current(data).catch(() => {
-        markPending();
+        // O indicador é da sessão atual: a falha de uma sessão encerrada não é dela.
+        if (context.isCurrent()) markPending();
       });
     },
-    [markPending],
+    [context, markPending],
   );
 
   const scheduleSave = useCallback(

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { draftService, rememberActiveDraftId } from "@/modules/torres-vistoria/draft/services/draft-service";
+import { useStorageContext } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import { useUser } from "@/core/auth/user-context";
 import { requireTenantId, requireUserId } from "@/core/tenant/tenant";
 import { ROUTES, withNewInspectionFlow } from "@/config/routes";
@@ -46,8 +47,7 @@ export function useCreateDraftInspection() {
         platformServiceId: params.platformServiceId,
         idempotencyKey: params.idempotencyKey,
       }),
-    onSuccess: (inspection) => {
-      rememberActiveDraftId(inspection.id);
+    onSuccess: () => {
       invalidateInspectionQueries(qc);
       void qc.invalidateQueries({
         queryKey: draftQueryKeys.active(tenantId ?? undefined, userId ?? undefined),
@@ -72,12 +72,13 @@ export function useDeleteDraft() {
 }
 
 export function useDraftRecoveryActions() {
+  const context = useStorageContext();
   const navigate = useNavigate();
   const deleteDraft = useDeleteDraft();
   const createDraft = useCreateDraftInspection();
 
   const continueDraft = (draft: ActiveDraftSummary) => {
-    rememberActiveDraftId(draft.id);
+    rememberActiveDraftId(context, draft.id);
     navigate(withNewInspectionFlow(ROUTES.inspectionPhotos(draft.id)));
   };
 
