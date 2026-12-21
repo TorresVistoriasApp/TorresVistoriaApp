@@ -37,7 +37,8 @@ export function describeInspectionError(error: unknown): string {
   }
 }
 
-const SITUATION_LABELS: Readonly<Record<string, string>> = {
+/** Situações aceitas pelo backend e o nome de cada uma na tela. */
+export const SITUATION_LABELS: Readonly<Record<string, string>> = {
   PARTICULAR: "Particular",
   LOJA: "Loja / revenda",
   LEILAO: "Leilão",

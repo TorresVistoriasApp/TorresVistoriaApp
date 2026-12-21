@@ -843,3 +843,19 @@ Só os métodos do cliente. **Nenhuma tela os usa ainda.**
   `INSPECTION_INVALID_STATE`, `INSPECTION_TYPE_UNAVAILABLE`). O 409 não traz a versão atual.
 - **Testes:** `tests/unit/infra/torres-api-inspection-write.test.ts` e
   `tests/integration/torres-inspection-write.test.ts`.
+
+## Regras do formulário de vistoria (P1.6.4.2)
+
+`src/app/torres/torres-inspection-form.ts`: funções puras, sem React. **Nenhuma tela as usa ainda.**
+
+- **Valores:** no formulário todo campo é texto. Ausente (`undefined`) não é enviado; `""` vira `null`; `"0"` é zero.
+- **Regras:** as de `inspection-input.ts` do backend, comparadas por teste campo a campo com o validador real.
+  CPF, CNPJ e telefone vão sem pontuação. Letras no documento são mantidas (CNPJ alfanumérico); no telefone
+  são recusadas, para não juntar um ramal ao número. Quilometragem aceita ponto só como milhar.
+- **`prepareInspectionCreation(values)`:** só os campos preenchidos, ou `invalid` com os erros, ou `empty`.
+- **`prepareInspectionEdit(original, values)`:** `{ rowVersion, changes }` só com o que mudou, comparando valores
+  normalizados; ou `invalid`; ou `unchanged`. Campo em que ninguém mexeu não é validado. Para enviar:
+  `updateInspection(id, { rowVersion, ...changes })`.
+- **`rebaseInspectionEdit(original, values, current)`:** depois de um 409, reaplica as edições à versão atual e lista
+  os campos mudados pelos dois lados. Não envia nada; o próximo `prepareInspectionEdit` usa `current`.
+- **Testes:** `tests/unit/app/torres/torres-inspection-form.test.ts`.
