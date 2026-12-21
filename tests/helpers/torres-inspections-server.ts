@@ -7,13 +7,23 @@ import type { PrincipalLoader, TenantRole } from "../../server/src/modules/auth/
 import { createSessionIdentityService } from "../../server/src/modules/auth/session/session-identity.ts";
 import { createSessionService } from "../../server/src/modules/auth/session/session-service.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
-import { COUNT_INSPECTIONS_SQL, GET_INSPECTION_SQL } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
+import {
+  ACTIVE_TYPE_EXISTS_SQL,
+  COUNT_INSPECTIONS_SQL,
+  GET_INSPECTION_SQL,
+  INSERT_CREATED_EVENT_SQL,
+  INSERT_INSPECTION_EVENT_SQL,
+  INSERT_INSPECTION_SQL,
+  LOCK_INSPECTION_SQL,
+  NEXT_NUMBER_SQL,
+  UPDATE_INSPECTION_CONTENT_SQL,
+} from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
- * resposta) sobre dados em memória. O "banco" só interpreta a listagem e o detalhe de vistorias, pelos
- * mesmos parâmetros das consultas. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
+ * resposta) sobre dados em memória. O "banco" só interpreta a listagem, o detalhe, a criação e a edição
+ * de vistorias, pelos mesmos parâmetros das consultas. Não há rollback nem trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
  */
 
 const UNSET = {
@@ -25,6 +35,17 @@ const UNSET = {
   model: null,
   situation: null,
   deleted_at: null,
+};
+/** Colunas de conteúdo, na ordem dos parâmetros do INSERT ($4...) e do UPDATE ($5...). */
+const CONTENT_COLUMNS = [
+  "inspection_type_id", "inspection_date", "inspection_time", "location", "client_name", "client_document", "client_phone", "client_email",
+  "plate", "chassis", "renavam", "brand", "model", "version", "color", "fuel", "manufacture_year", "model_year", "mileage", "situation",
+];
+const contentOf = (values: unknown[]) => {
+  const content = Object.fromEntries(CONTENT_COLUMNS.map((column, index) => [column, values[index]]));
+  // Como o tipo `time` do PostgreSQL devolve.
+  const time = content.inspection_time;
+  return { ...content, inspection_time: typeof time === "string" && time.length === 5 ? `${time}:00` : time };
 };
 interface Row {
   id: string;
@@ -42,7 +63,7 @@ interface Row {
 type ListValues = [string, string | null, string | null, null, string | null, string | null, null, number, number];
 
 export async function createInspectionsServer(origin: string) {
-  const config = loadConfig({ NODE_ENV: "test", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
+  const config = loadConfig({ NODE_ENV: "test", API_LOG_LEVEL: "info", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
   const fake = createFakeSessionDb(Date.now());
   const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
   const members = new Map<string, { id: string; tenantId: string }>();
@@ -79,6 +100,26 @@ export async function createInspectionsServer(origin: string) {
 
   const rows: Row[] = [];
   const state = { failing: false };
+  const activeTypes = new Set<string>();
+  const logs: string[] = [];
+  const addRow = (tenantId: string, responsible: string, fields: Partial<Row>): Row => {
+    const at = new Date(Date.UTC(2026, 11, 1) + rows.length * 60_000).toISOString();
+    const row: Row = {
+      ...UNSET,
+      id: randomUUID(),
+      tenant_id: tenantId,
+      number: rows.filter((existing) => existing.tenant_id === tenantId).length + 1,
+      status: "DRAFT",
+      responsible_account_id: responsible,
+      created_by_account_id: responsible,
+      row_version: 1,
+      created_at: at,
+      updated_at: at,
+      ...fields,
+    };
+    rows.push(row);
+    return row;
+  };
   const database = {
     query: async () => {
       throw new Error("Consulta fora de transação.");
@@ -93,7 +134,22 @@ export async function createInspectionsServer(origin: string) {
             context = values[0];
             return result([]);
           }
-          if (text === GET_INSPECTION_SQL) {
+          if (text === ACTIVE_TYPE_EXISTS_SQL) return result(values[0] === context && activeTypes.has(`${String(values[0])}:${String(values[1])}`) ? [{}] : []);
+          if (text === NEXT_NUMBER_SQL) return result([{ last_number: rows.filter((row) => row.tenant_id === values[0]).length + 1 }]);
+          if (text === INSERT_CREATED_EVENT_SQL || text === INSERT_INSPECTION_EVENT_SQL) return result([]);
+          if (text === INSERT_INSPECTION_SQL) {
+            const [tenantId, number, accountId, ...content] = values as [string, number, string, ...unknown[]];
+            if (tenantId !== context) throw new Error("Fora do contexto da empresa.");
+            return result([addRow(tenantId, accountId, { number, ...contentOf(content) })]);
+          }
+          if (text === UPDATE_INSPECTION_CONTENT_SQL) {
+            const [tenantId, id, version, responsible, ...content] = values;
+            const row = rows.find((existing) => existing.id === id && existing.tenant_id === tenantId && existing.tenant_id === context);
+            if (!row || row.row_version !== version || row.status !== "DRAFT" || row.deleted_at !== null || (responsible !== null && row.responsible_account_id !== responsible)) return result([]);
+            Object.assign(row, contentOf(content), { row_version: Number(version) + 1 });
+            return result([{ ...row }]);
+          }
+          if (text === GET_INSPECTION_SQL || text === LOCK_INSPECTION_SQL) {
             const [tenantId, id, responsible] = values;
             return result(
               rows.filter(
@@ -127,12 +183,20 @@ export async function createInspectionsServer(origin: string) {
     principals,
     login,
     sessionIdentity: createSessionIdentityService({ db: identityDb, principals }),
-    logDestination: { write: () => undefined },
+    logDestination: { write: (chunk) => void logs.push(chunk) },
   });
   const tenants = { X: fake.addTenant("active"), Y: fake.addTenant("active") };
   return {
     app,
     tenants,
+    /** Linhas do log do servidor. */
+    logs,
+    /** Tipo de vistoria ativo da empresa. */
+    activeType(tenant: keyof typeof tenants): string {
+      const id = randomUUID();
+      activeTypes.add(`${tenants[tenant]}:${id}`);
+      return id;
+    },
     /** `failing`: o banco recusa toda transação (500). */
     state,
     /** Conta com os papéis indicados; entra na primeira empresa da lista. */
@@ -145,23 +209,7 @@ export async function createInspectionsServer(origin: string) {
     },
     /** Vistoria gravada: a mais nova é a última adicionada. */
     add(tenant: keyof typeof tenants, responsible: string, fields: Partial<Row> = {}): Row {
-      const at = new Date(Date.UTC(2026, 11, 1) + rows.length * 60_000).toISOString();
-      const number = rows.filter((row) => row.tenant_id === tenants[tenant]).length + 1;
-      const row: Row = {
-        ...UNSET,
-        id: randomUUID(),
-        tenant_id: tenants[tenant],
-        number,
-        status: "DRAFT",
-        responsible_account_id: responsible,
-        created_by_account_id: responsible,
-        row_version: 1,
-        created_at: at,
-        updated_at: at,
-        ...fields,
-      };
-      rows.push(row);
-      return row;
+      return addRow(tenants[tenant], responsible, fields);
     },
   };
 }

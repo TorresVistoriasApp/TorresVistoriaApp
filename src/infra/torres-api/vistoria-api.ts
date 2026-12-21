@@ -20,6 +20,12 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  *   arquivadas ficam de fora. `plate` busca pelo começo da placa.
  * - GET /api/v1/vistoria/inspections/:id → 200 com a vistoria. 404 para inexistente,
  *   excluída, de outra empresa ou (INSPECTOR) de outro responsável, sem distinguir.
+ * - POST /api/v1/vistoria/inspections com os campos de conteúdo → 201 com a vistoria
+ *   (rascunho). Não é idempotente: repetir cria outra.
+ * - PATCH /api/v1/vistoria/inspections/:id com `rowVersion` e os campos a mudar → 200
+ *   com a vistoria. Ausente mantém; `null` limpa. 404 como no detalhe.
+ *   Erros das escritas: 400 com os campos recusados, 409 (`INSPECTION_VERSION_CONFLICT`,
+ *   `INSPECTION_INVALID_STATE`) e 422 (`INSPECTION_TYPE_UNAVAILABLE`).
  */
 
 export const VISTORIA_INSPECTION_TYPES_PATH = "/vistoria/inspection-types";
@@ -123,6 +129,39 @@ export type TorresInspectionSummary = z.infer<typeof inspectionSummarySchema>;
 export type TorresInspection = z.infer<typeof torresInspectionSchema>;
 export type TorresInspectionPage = z.infer<typeof torresInspectionPageSchema>;
 
+/** Campos de conteúdo aceitos na criação e na edição (os mesmos do backend). */
+export const INSPECTION_CONTENT_FIELDS = [
+  "inspectionTypeId",
+  "inspectionDate",
+  "inspectionTime",
+  "location",
+  "clientName",
+  "clientDocument",
+  "clientPhone",
+  "clientEmail",
+  "plate",
+  "chassis",
+  "renavam",
+  "brand",
+  "model",
+  "version",
+  "color",
+  "fuel",
+  "manufactureYear",
+  "modelYear",
+  "mileage",
+  "situation",
+] as const satisfies ReadonlyArray<keyof TorresInspection>;
+export type TorresInspectionContentField = (typeof INSPECTION_CONTENT_FIELDS)[number];
+export const INSPECTION_MAX_ROW_VERSION = 2_147_483_647;
+
+/** Campo ausente (ou `undefined`) não é enviado; `null` deixa o campo vazio. */
+export type TorresInspectionInput = Partial<Pick<TorresInspection, TorresInspectionContentField>>;
+export interface TorresInspectionUpdate extends TorresInspectionInput {
+  /** Versão que a tela mostrava. */
+  rowVersion: number;
+}
+
 export interface ListInspectionsOptions {
   limit?: number;
   offset?: number;
@@ -141,6 +180,13 @@ export interface TorresVistoriaApi {
   listInspections(options?: ListInspectionsOptions): Promise<TorresInspectionPage>;
   /** Uma vistoria no mesmo escopo da listagem. Fora dele ou inexistente: `not_found`. */
   getInspection(id: string, options?: { signal?: AbortSignal }): Promise<TorresInspection>;
+  /**
+   * Cria um rascunho. Sem resposta válida (`network`, `server`, `unavailable`, `invalid_response`),
+   * ele pode ter sido criado: nunca repita sozinho.
+   */
+  createInspection(input: TorresInspectionInput): Promise<TorresInspection>;
+  /** Edita um rascunho na versão informada. Só os campos presentes são enviados. */
+  updateInspection(id: string, input: TorresInspectionUpdate): Promise<TorresInspection>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -158,6 +204,21 @@ function assertInspectionFilters({ status, plate, clientName }: ListInspectionsO
   if (clientName !== undefined && clientName.length > INSPECTION_CLIENT_FILTER_MAX) throw new RangeError("clientName longo demais.");
 }
 
+/** Só os campos de conteúdo presentes. Outro nome é erro de programação: não sai nem é descartado em silêncio. */
+function inspectionContent(input: TorresInspectionInput): TorresInspectionInput {
+  const unknown = Object.keys(input).filter((name) => !(INSPECTION_CONTENT_FIELDS as readonly string[]).includes(name));
+  if (unknown.length > 0) throw new TypeError(`Campo não aceito na vistoria: ${unknown.join(", ")}.`);
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+}
+
+/** Id impossível (ex.: endereço digitado): não existe, e nem chega ao servidor. */
+function inspectionPath(id: string): string {
+  if (!z.guid().safeParse(id).success) {
+    throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTIONS_PATH });
+  }
+  return `${VISTORIA_INSPECTIONS_PATH}/${id}`;
+}
+
 function assertPage(options: ListInspectionTypesOptions): void {
   const { sort } = options;
   assertRange(options, INSPECTION_TYPE_MAX_LIMIT, INSPECTION_TYPE_MAX_OFFSET);
@@ -165,6 +226,12 @@ function assertPage(options: ListInspectionTypesOptions): void {
 }
 
 const parsePage = (body: unknown): TorresInspectionTypePage => torresInspectionTypePageSchema.parse(body);
+/** A vistoria completa, e a mesma do pedido. */
+const parseInspection = (id: string) => (body: unknown): TorresInspection => {
+  const inspection = torresInspectionSchema.parse(body);
+  if (inspection.id.toLowerCase() !== id.toLowerCase()) throw new Error("Vistoria diferente da pedida.");
+  return inspection;
+};
 const parseInspectionPage = (body: unknown): TorresInspectionPage => torresInspectionPageSchema.parse(body);
 
 export function createTorresVistoriaApi(client: TorresApiClient = createTorresApiClient()): TorresVistoriaApi {
@@ -191,18 +258,21 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
     },
 
     async getInspection(id, { signal } = {}) {
-      // Endereço digitado com um id impossível: não existe, e nem chega ao servidor.
-      if (!z.guid().safeParse(id).success) {
-        throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTIONS_PATH });
-      }
-      return client.request("GET", `${VISTORIA_INSPECTIONS_PATH}/${id}`, {
-        parse: (body) => {
-          const inspection = torresInspectionSchema.parse(body);
-          if (inspection.id.toLowerCase() !== id.toLowerCase()) throw new Error("Vistoria diferente da pedida.");
-          return inspection;
-        },
-        ...(signal ? { signal } : {}),
+      return client.request("GET", inspectionPath(id), { parse: parseInspection(id), ...(signal ? { signal } : {}) });
+    },
+
+    async createInspection(input) {
+      return client.request("POST", VISTORIA_INSPECTIONS_PATH, {
+        body: inspectionContent(input),
+        parse: (body) => torresInspectionSchema.parse(body),
       });
+    },
+
+    async updateInspection(id, { rowVersion, ...input }) {
+      if (!Number.isInteger(rowVersion) || rowVersion < 1 || rowVersion > INSPECTION_MAX_ROW_VERSION) throw new RangeError("rowVersion inválida.");
+      const content = inspectionContent(input);
+      if (Object.keys(content).length === 0) throw new RangeError("Informe ao menos um campo para alterar.");
+      return client.request("PATCH", inspectionPath(id), { body: { ...content, rowVersion }, parse: parseInspection(id) });
     },
   };
 }

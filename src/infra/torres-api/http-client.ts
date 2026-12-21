@@ -1,6 +1,6 @@
 import { getTorresApiBaseUrl, TORRES_API_PREFIX } from "@/config/torres-api";
 import { parseRetryAfterSeconds } from "@/core/errors/app-error";
-import { defaultMessageFor, kindForStatus, TorresApiError } from "@/infra/torres-api/errors";
+import { defaultMessageFor, kindForStatus, TorresApiError, type TorresApiErrorDetail } from "@/infra/torres-api/errors";
 import {
   currentTorresSession,
   EXPECTED_SESSION_HEADER,
@@ -110,6 +110,19 @@ interface ErrorEnvelope {
   message: string;
   requestId: string | null;
   retryAfterSeconds: number | null;
+  details: TorresApiErrorDetail[];
+}
+
+/** Só itens no formato de validação do backend; qualquer outro conteúdo de `details` é descartado. */
+function readErrorDetails(details: unknown): TorresApiErrorDetail[] {
+  if (!Array.isArray(details)) return [];
+  return details.slice(0, 50).flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { location, path, rule, message } = item as Record<string, unknown>;
+    const texts = [location, path, rule, message];
+    if (!texts.every((text): text is string => typeof text === "string" && text.length <= 200)) return [];
+    return /^\/[\w./-]*$/.test(path as string) ? [{ location, path, rule, message } as TorresApiErrorDetail] : [];
+  });
 }
 
 /** Envelope `{ error: { code, message, requestId, details? } }` do backend, se for exatamente isso. */
@@ -126,6 +139,7 @@ function readErrorEnvelope(body: unknown): ErrorEnvelope | null {
     message,
     requestId: typeof requestId === "string" && requestId.length <= 200 ? requestId : null,
     retryAfterSeconds: typeof retry === "number" && Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : null,
+    details: readErrorDetails(details),
   };
 }
 
@@ -220,6 +234,7 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
         message: envelope?.message ?? defaultMessageFor(kind),
         requestId: envelope?.requestId ?? headerRequestId,
         retryAfterSeconds: parseRetryAfterSeconds(response.headers.get("retry-after")) ?? envelope?.retryAfterSeconds ?? null,
+        details: envelope?.details ?? [],
         path,
       });
     }

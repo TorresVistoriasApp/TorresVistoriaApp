@@ -15,7 +15,7 @@ export {
   type TorresApiRequestOptions,
 } from "@/infra/torres-api/http-client";
 export { currentTorresSession, EXPECTED_SESSION_HEADER, onTorresSessionMismatch, type TorresRequestSession } from "@/infra/torres-api/session-binding";
-export { isMfaElevationRequired, isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api/errors";
+export { isMfaElevationRequired, isTorresApiError, TorresApiError, type TorresApiErrorDetail, type TorresApiErrorKind } from "@/infra/torres-api/errors";
 export {
   createTorresAuthApi,
   torresIdentitySchema,
@@ -45,8 +45,10 @@ export {
 export {
   createTorresVistoriaApi,
   INSPECTION_CLIENT_FILTER_MAX,
+  INSPECTION_CONTENT_FIELDS,
   INSPECTION_MAX_LIMIT,
   INSPECTION_MAX_OFFSET,
+  INSPECTION_MAX_ROW_VERSION,
   INSPECTION_PLATE_FILTER_MAX,
   INSPECTION_TYPE_MAX_LIMIT,
   INSPECTION_TYPE_MAX_OFFSET,
@@ -60,11 +62,14 @@ export {
   type ListInspectionsOptions,
   type ListInspectionTypesOptions,
   type TorresInspection,
+  type TorresInspectionContentField,
+  type TorresInspectionInput,
   type TorresInspectionPage,
   type TorresInspectionStatus,
   type TorresInspectionSummary,
   type TorresInspectionType,
   type TorresInspectionTypePage,
   type TorresInspectionTypeSort,
+  type TorresInspectionUpdate,
   type TorresVistoriaApi,
 } from "@/infra/torres-api/vistoria-api";

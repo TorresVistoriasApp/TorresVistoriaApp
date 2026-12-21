@@ -8,7 +8,8 @@ import { AppError } from "@/core/errors/app-error";
  *
  * O erro NUNCA carrega o corpo da requisição (senha, e-mail), cookies,
  * cabeçalhos ou o corpo bruto da resposta: só status, código, mensagem
- * segura, `requestId`, caminho (sem query) e `Retry-After`.
+ * segura, `requestId`, caminho (sem query), `Retry-After` e os itens de validação
+ * no formato do backend (campo e regra, nunca o valor).
  *
  * Falha de rede (`network`) significa "sem resposta do servidor": NUNCA
  * equivale a sessão encerrada nem a logout confirmado.
@@ -54,6 +55,18 @@ const DEFAULT_MESSAGES: Record<TorresApiErrorKind, string> = {
   invalid_response: "Resposta inesperada do servidor.",
 };
 
+/** Um item de validação recusado pelo backend (`details` do 400). O backend nunca repete o valor. */
+export interface TorresApiErrorDetail {
+  /** Parte da requisição: `body`, `querystring`, `params`... */
+  location: string;
+  /** Ponteiro JSON: `/plate`; `/` para a requisição inteira (ex.: nome de campo desconhecido). */
+  path: string;
+  /** Regra violada (`type`, `maxLength`, `custom`...). */
+  rule: string;
+  /** Texto técnico, às vezes em inglês: a tela deve usar mensagem própria. */
+  message: string;
+}
+
 export interface TorresApiErrorInit {
   kind: TorresApiErrorKind;
   /** Status HTTP; `null` quando não houve resposta. */
@@ -64,6 +77,7 @@ export interface TorresApiErrorInit {
   message?: string;
   requestId?: string | null;
   retryAfterSeconds?: number | null;
+  details?: readonly TorresApiErrorDetail[];
   /** Caminho da API (sem query), para diagnóstico. */
   path: string;
 }
@@ -75,6 +89,8 @@ export class TorresApiError extends AppError {
   readonly requestId: string | null;
   readonly retryAfterSeconds: number | null;
   readonly path: string;
+  /** Itens recusados na validação; vazio nos demais erros. Fora de `toJSON`. */
+  readonly details: readonly TorresApiErrorDetail[];
 
   constructor(init: TorresApiErrorInit) {
     super(init.message ?? DEFAULT_MESSAGES[init.kind], init.code);
@@ -85,6 +101,13 @@ export class TorresApiError extends AppError {
     this.requestId = init.requestId ?? null;
     this.retryAfterSeconds = init.retryAfterSeconds ?? null;
     this.path = init.path;
+    this.details = init.details ?? [];
+  }
+
+  /** Campos do corpo recusados pelo backend (`/plate` → `plate`), sem repetição. */
+  get invalidFields(): readonly string[] {
+    const fields = this.details.flatMap(({ location, path }) => (location === "body" && path.length > 1 ? [path.slice(1)] : []));
+    return [...new Set(fields)];
   }
 
   /** Só metadados seguros (para logs/telemetria). */

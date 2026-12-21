@@ -822,3 +822,24 @@ Tela `/vistorias/:id`, só leitura.
   devolvidos. `rowVersion` é recebido e não é exibido (serve à edição futura).
 - **Voltar** abre a listagem do início: filtros e página não são guardados.
 - **Testes:** os da listagem e `tests/unit/app/torres/torres-inspection-detail.test.ts`.
+
+## Criação e edição de vistoria: cliente (P1.6.4.1)
+
+Só os métodos do cliente. **Nenhuma tela os usa ainda.**
+
+- **`createInspection(input)`:** `POST /api/v1/vistoria/inspections`, 201 com a vistoria completa.
+- **`updateInspection(id, { rowVersion, ...campos })`:** `PATCH /api/v1/vistoria/inspections/:id`, 200 com a
+  vistoria completa e a versão nova.
+- **Campos:** só os de `INSPECTION_CONTENT_FIELDS`. Outro nome (empresa, status, responsável...) lança
+  `TypeError`, sem requisição. Ausente ou `undefined` não é enviado; `null` limpa o campo.
+- **Normalização** (CPF e telefone só com dígitos) e a exigência de ao menos um campo para criar cabem ao
+  formulário. O cliente envia o que recebe.
+- **Repetição:** o cliente nunca repete uma escrita. A criação não é idempotente: sem resposta válida, a
+  vistoria pode ter sido criada. A edição repetida é segura, porque a versão antiga dá 409.
+- **Erros por campo:** no 400, `error.details` traz `{ location, path, rule, message }` e `error.invalidFields`, os
+  nomes dos campos do corpo. Qualquer outro conteúdo de `details` é descartado. `message` é técnica: a tela usa
+  texto próprio. `details` não entra em `toJSON`.
+- **409 e 422:** continuam com `kind: "http"`; use `error.code` (`INSPECTION_VERSION_CONFLICT`,
+  `INSPECTION_INVALID_STATE`, `INSPECTION_TYPE_UNAVAILABLE`). O 409 não traz a versão atual.
+- **Testes:** `tests/unit/infra/torres-api-inspection-write.test.ts` e
+  `tests/integration/torres-inspection-write.test.ts`.
