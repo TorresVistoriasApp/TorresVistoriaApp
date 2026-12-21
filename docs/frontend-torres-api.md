@@ -849,7 +849,7 @@ Só os métodos do cliente. A tela de criação (P1.6.4.3) usa `createInspection
 
 `src/app/torres/torres-inspection-form.ts`: funções puras, sem React. A tela de criação (P1.6.4.3) usa
 `emptyInspectionForm` e `prepareInspectionCreation`; a de edição (P1.6.4.4), `toInspectionForm` e `prepareInspectionEdit`.
-`rebaseInspectionEdit` ainda não tem tela.
+`rebaseInspectionEdit` é usado na resolução de conflitos (P1.6.4.5).
 
 - **Valores:** no formulário todo campo é texto. Ausente (`undefined`) não é enviado; `""` vira `null`; `"0"` é zero.
 - **Regras:** as de `inspection-input.ts` do backend, comparadas por teste campo a campo com o validador real.
@@ -892,8 +892,8 @@ Tela `/vistorias/:id/editar`, aberta pelo detalhe. Depois de salvar, volta ao de
   Sem alterações, não há requisição.
 - **Falhas:** os dados digitados ficam. Recusa clara (4xx) diz que nada foi salvo. Rede, 5xx e resposta inválida não
   confirmam nada, mas, ao contrário da criação, repetir é seguro: se a tentativa anterior gravou, a versão antiga dá 409.
-- **Conflito (409):** a tela avisa, mantém os dados e não envia mais. A versão nunca é trocada sozinha. Comparar e
-  reaplicar as alterações (`rebaseInspectionEdit`) fica para a P1.6.4.5.
+- **Conflito (409):** a tela avisa, mantém os dados e não envia mais. A versão nunca é trocada sozinha. A resolução
+  está na seção seguinte (P1.6.4.5).
 - **Tipo atual:** sempre aparece, mesmo inativo ou com o catálogo fora do ar, e só é enviado se for trocado. A API não
   informa o nome de um tipo inativo: a tela mostra "Tipo atual (não está mais ativo)". Tipo novo recusado (422): se
   não estiver mais na lista, volta o que a vistoria já tem.
@@ -902,3 +902,26 @@ Tela `/vistorias/:id/editar`, aberta pelo detalhe. Depois de salvar, volta ao de
   `tests/integration/torres-inspection-edit.test.ts` e, no Chrome,
   `tests/integration/torres-inspection-edit.browser.test.ts` (mesma variável da criação; a preparação das duas suítes
   está em `tests/helpers/torres-browser-app.ts`).
+
+## Conflito de versão: resolução (P1.6.4.5)
+
+Na edição, depois de um 409 `INSPECTION_VERSION_CONFLICT`. Regras em `src/app/torres/torres-inspection-conflict.ts`
+(sem React), sobre `rebaseInspectionEdit`.
+
+- **Só a pedido:** o aviso do 409 oferece "Buscar a versão atual". A busca é sempre pela rede (`getInspection`), e o
+  cliente descarta a resposta que chega depois de trocar empresa, conta ou sair. Falha: os dados ficam, com "Buscar de
+  novo". Outro 409 depois da resolução repete o fluxo.
+- **Três valores por campo:** o aberto, o atual e o digitado. Mudou só aqui: fica o digitado. Mudou só no servidor, ou
+  igual nos dois lados: vale o servidor, e o campo só é citado pelo nome. Mudou nos dois com valores diferentes: a tela
+  mostra os dois e a pessoa escolhe "Manter minha alteração" ou "Usar o valor atual do servidor". Nada é escolhido sozinho.
+- **Durante a resolução** os campos ficam travados, com o texto digitado, e salvar fica desligado. "Aplicar ao
+  formulário" só é liberado com todas as decisões.
+- **Aplicar** não envia: o formulário passa a ser o reconciliado e o editor adota a versão atual (`adopt`, que recusa
+  outra vistoria, outro estado ou versão que não é mais nova). O próximo "Salvar alterações" envia só o que difere da
+  versão atual, com o `rowVersion` dela.
+- **Descarte:** a proteção continua durante a busca e as decisões. Depois de aplicar, a referência é a versão atual:
+  o que difere dela continua protegido; se tudo ficou igual a ela, não há o que descartar.
+- **Arquivada ou concluída** no meio do caminho: a busca mostra que não é mais rascunho, e nada é liberado.
+- **Testes:** `tests/unit/app/torres/torres-inspection-conflict.test.ts`,
+  `tests/integration/torres-inspection-conflict.test.ts` e, no Chrome,
+  `tests/integration/torres-inspection-conflict.browser.test.ts`.

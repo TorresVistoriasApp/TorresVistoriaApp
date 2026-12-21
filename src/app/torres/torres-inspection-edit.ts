@@ -7,6 +7,9 @@ import { INSPECTION_CONTENT_FIELDS, isTorresApiError, type TorresInspection, typ
  * Diferente da criação, repetir é seguro: se a tentativa anterior chegou a gravar, a versão antiga é recusada (409)
  * e nada é sobrescrito. Por isso uma falha sem confirmação não tranca o envio. O 409 tranca: a versão usada é
  * sempre a que a pessoa abriu, nunca uma mais nova buscada em silêncio.
+ *
+ * Depois do conflito (P1.6.4.5), só `adopt` muda a versão: chamado quando a pessoa termina de decidir sobre a versão
+ * atual que ela mesma pediu para buscar. Ele não envia nada.
  */
 export type InspectionEditOutcome =
   | { status: "saved"; inspection: TorresInspection }
@@ -68,6 +71,11 @@ export interface InspectionEditor {
   prepare(values: Partial<InspectionFormValues>): InspectionEdit;
   /** `null` na hora, sem requisição, enquanto há um envio em andamento e depois de um 409. */
   save(values: Partial<InspectionFormValues>): Promise<InspectionEditOutcome> | null;
+  /**
+   * Passa a editar sobre `current` (a versão atual, buscada depois de um conflito) e libera o envio. Recusa, sem
+   * mudar nada, outra vistoria, uma que não é mais rascunho, uma versão que não é mais nova, ou com envio em andamento.
+   */
+  adopt(current: TorresInspection): boolean;
 }
 
 /** Um por vistoria aberta para edição. */
@@ -75,12 +83,13 @@ export function createInspectionEditor(api: Pick<TorresVistoriaApi, "updateInspe
   let original = inspection;
   let locked = false;
   let unconfirmed = false;
+  let sending = false;
 
   const send = async (values: Partial<InspectionFormValues>): Promise<InspectionEditOutcome> => {
     const prepared = prepareInspectionEdit(original, values);
     if (!prepared.ok) return prepared.reason === "unchanged" ? { status: "unchanged", unconfirmed } : { status: "invalid", errors: prepared.errors };
     // Antes do primeiro `await`: outro clique já encontra o envio trancado.
-    locked = true;
+    [locked, sending] = [true, true];
     try {
       original = await api.updateInspection(original.id, { rowVersion: prepared.rowVersion, ...prepared.changes });
       [locked, unconfirmed] = [false, false];
@@ -90,11 +99,19 @@ export function createInspectionEditor(api: Pick<TorresVistoriaApi, "updateInspe
       locked = failure.status === "conflict";
       if (failure.status === "failed") unconfirmed = true;
       return failure;
+    } finally {
+      sending = false;
     }
   };
   return {
     original: () => original,
     prepare: (values) => prepareInspectionEdit(original, values),
     save: (values) => (locked ? null : send(values)),
+    adopt(current) {
+      if (sending || current.id !== original.id || current.status !== "DRAFT" || current.rowVersion <= original.rowVersion) return false;
+      // A versão buscada é a referência: o que ela tem está confirmado no servidor.
+      [original, locked, unconfirmed] = [current, false, false];
+      return true;
+    },
   };
 }
