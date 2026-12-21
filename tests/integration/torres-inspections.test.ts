@@ -1,0 +1,249 @@
+// @vitest-environment node
+import { QueryObserver } from "@tanstack/react-query";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeIndexedDb, fakeLocalStorage } from "../helpers/fake-browser-storage";
+import { createInspectionsServer } from "../helpers/torres-inspections-server";
+
+/**
+ * P1.6.2 — listagem de vistorias no modo Torres, com o servidor REAL sobre dados em memória e o
+ * cliente HTTP, o controlador, a identidade e o React Query REAIS. Uma "aba" por teste.
+ */
+
+const ORIGIN = "http://localhost:3000";
+const PATH = "/api/v1/vistoria/inspections";
+const cleanups: Array<() => unknown> = [];
+
+// Cada teste carrega o servidor e o frontend do zero: com a máquina ocupada, o primeiro passa dos 5 s padrão.
+vi.setConfig({ testTimeout: 20_000 });
+
+beforeEach(() => {
+  vi.stubGlobal("indexedDB", fakeIndexedDb());
+  vi.stubGlobal("localStorage", fakeLocalStorage(new Map()));
+  vi.stubEnv("VITE_AUTH_PROVIDER", "torres");
+});
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+/** Navegador: cookies e rede. `hold` segura as respostas da listagem, já processadas pelo servidor. */
+function browser(app: FastifyInstance) {
+  const jar = new Map<string, string>();
+  const requests: string[] = [];
+  let held: Promise<void> | null = null;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const response = await app.inject({
+      method: init.method as "GET",
+      url,
+      headers: {
+        ...(init.headers as Record<string, string>),
+        ...(init.method === "GET" ? {} : { origin: ORIGIN }),
+        ...(jar.size ? { cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; ") } : {}),
+      },
+      ...(init.body ? { payload: init.body as string } : {}),
+    });
+    for (const cookie of [response.headers["set-cookie"] ?? []].flat()) {
+      const [pair = "", ...attributes] = String(cookie).split("; ");
+      const [name = "", value = ""] = pair.split("=");
+      if (attributes.includes("Max-Age=0")) jar.delete(name);
+      else jar.set(name, value);
+    }
+    if (url.startsWith(PATH)) {
+      requests.push(url);
+      if (held) await held;
+    }
+    return new Response(response.statusCode === 204 ? null : response.body, { status: response.statusCode, headers: { "content-type": "application/json" } });
+  });
+  return {
+    requests,
+    hold() {
+      let release!: () => void;
+      held = new Promise((resolve) => (release = resolve));
+      return () => {
+        held = null;
+        release();
+      };
+    },
+  };
+}
+
+async function setup() {
+  const server = await createInspectionsServer(ORIGIN);
+  cleanups.push(() => server.app.close());
+  const net = browser(server.app);
+  vi.resetModules();
+  const [{ createTorresAuthRuntime }, { createTorresAuthBindings }, api, list, { torresErrorKind }] = await Promise.all([
+    import("@/app/torres/torres-auth-runtime"),
+    import("@/app/torres/torres-auth-session"),
+    import("@/infra/torres-api"),
+    import("@/app/torres/torres-inspections"),
+    import("@/core/auth/torres"),
+  ]);
+  const runtime = createTorresAuthRuntime();
+  cleanups.push(() => runtime.dispose());
+  const { actions } = createTorresAuthBindings(runtime, api.createTorresAuthApi());
+  const vistoria = api.createTorresVistoriaApi();
+  /** O que `TorresApp` faz a cada sessão publicada. */
+  const identify = async () => {
+    const state = runtime.controller.getState();
+    if (state.status === "authenticated") await actions.getIdentity(state.session);
+  };
+  const options = (filters = {}, offset = 0) => list.inspectionsQueryOptions(vistoria, filters, offset);
+  return {
+    server,
+    net,
+    runtime,
+    actions,
+    identify,
+    options,
+    errorKind: torresErrorKind,
+    login: async (email: string) => {
+      await actions.login({ email, password: "x" });
+      await identify();
+    },
+    /** Consulta como a tela faz. */
+    page: (filters = {}, offset = 0) => runtime.queryClient.fetchQuery(options(filters, offset)),
+    /** Tudo o que há de vistorias na memória da aba. */
+    cached: () => JSON.stringify(runtime.queryClient.getQueriesData({ queryKey: list.TORRES_INSPECTIONS_QUERY_KEY })),
+  };
+}
+
+describe("dados e escopo", () => {
+  it("mostra as vistorias do servidor, da mais nova para a mais antiga; INSPECTOR só as dele", async () => {
+    const tab = await setup();
+    const admin = tab.server.person("admin@x.test", { X: "SUPER_ADMIN" });
+    const inspector = tab.server.person("vistoriador@x.test", { X: "INSPECTOR" });
+    tab.server.add("X", admin, { client_name: "Ana" });
+    const own = tab.server.add("X", inspector, { client_name: "Bruno", plate: "ABC1D23", brand: "Fiat", model: "Argo", inspection_date: "2026-12-20" });
+    tab.server.add("Y", admin, { client_name: "De outra empresa" });
+
+    await tab.login("admin@x.test");
+    const all = await tab.page();
+    expect(all.items.map((item) => item.clientName)).toEqual(["Bruno", "Ana"]);
+    expect(all.page).toEqual({ limit: 25, offset: 0, total: 2 });
+
+    await tab.actions.logout();
+    await tab.login("vistoriador@x.test");
+    const mine = await tab.page();
+    expect(mine.items).toEqual([expect.objectContaining({ id: own.id, plate: "ABC1D23", inspectionDate: "2026-12-20", situation: null })]);
+  });
+
+  it("paginação e filtros aceitos pelo servidor; nenhum pedido identifica a empresa", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "SUPER_ADMIN" });
+    for (let i = 1; i <= 30; i += 1) tab.server.add("X", id, { client_name: i % 2 ? "Maria" : "João", plate: `ABC${1000 + i}` });
+    tab.server.add("X", id, { client_name: "Maria", status: "ARCHIVED", plate: "XYZ0001" });
+    await tab.login("a@x.test");
+
+    expect((await tab.page()).items).toHaveLength(25);
+    const second = await tab.page({}, 25);
+    expect(second.items.map((item) => item.number)).toEqual([5, 4, 3, 2, 1]);
+    expect(second.page).toEqual({ limit: 25, offset: 25, total: 30 });
+    expect((await tab.page({ status: "ARCHIVED" })).items.map((item) => item.plate)).toEqual(["XYZ0001"]);
+    expect((await tab.page({ status: "COMPLETED" })).page.total).toBe(0);
+    expect((await tab.page({ plate: "ABC103" })).items.map((item) => item.plate)).toEqual(["ABC1030"]);
+    expect((await tab.page({ clientName: "mari", status: "DRAFT" })).page.total).toBe(15);
+    expect(tab.net.requests).toHaveLength(6);
+    for (const url of tab.net.requests) {
+      expect(url).not.toMatch(/tenant|account|responsible/i);
+      expect(url).not.toContain(tab.server.tenants.X);
+    }
+  });
+});
+
+describe("estados da consulta", () => {
+  it("carregando → erro sem repetir sozinho → nova tentativa traz os dados", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "SUPER_ADMIN" });
+    tab.server.add("X", id, { client_name: "Ana" });
+    await tab.login("a@x.test");
+    tab.server.state.failing = true;
+
+    const observer = new QueryObserver(tab.runtime.queryClient, tab.options());
+    cleanups.push(observer.subscribe(() => undefined));
+    expect(observer.getCurrentResult()).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+    await vi.waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+    expect(tab.errorKind(observer.getCurrentResult().error)).toBe("server");
+    expect(tab.net.requests).toHaveLength(1);
+
+    tab.server.state.failing = false;
+    await observer.refetch();
+    expect(observer.getCurrentResult()).toMatchObject({ status: "success", error: null });
+    expect(observer.getCurrentResult().data?.items[0]?.clientName).toBe("Ana");
+  });
+
+  it("sem vistorias: página vazia, não erro", async () => {
+    const tab = await setup();
+    tab.server.person("a@x.test", { X: "INSPECTOR" });
+    await tab.login("a@x.test");
+    expect(await tab.page()).toEqual({ items: [], page: { limit: 25, offset: 0, total: 0 } });
+  });
+});
+
+describe("troca de empresa, de conta e saída", () => {
+  it("troca de empresa: a memória é esvaziada e a nova mostra só o que é dela", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "SUPER_ADMIN", Y: "SUPER_ADMIN" });
+    tab.server.add("X", id, { client_name: "Cliente da X" });
+    tab.server.add("Y", id, { client_name: "Cliente da Y" });
+    await tab.login("a@x.test");
+    await tab.page();
+    expect(tab.cached()).toContain("Cliente da X");
+
+    await tab.actions.switchTenant(tab.server.tenants.Y);
+    expect(tab.cached()).toBe("[]");
+    await tab.identify();
+    expect((await tab.page()).items.map((item) => item.clientName)).toEqual(["Cliente da Y"]);
+    expect(tab.cached()).not.toContain("Cliente da X");
+  });
+
+  it("resposta da empresa anterior que chega depois da troca é descartada", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "SUPER_ADMIN", Y: "SUPER_ADMIN" });
+    tab.server.add("X", id, { client_name: "Cliente da X" });
+    tab.server.add("Y", id, { client_name: "Cliente da Y" });
+    await tab.login("a@x.test");
+    const release = tab.net.hold();
+    // Pelo cache (como a tela) e direto no cliente, sem o cancelamento do React Query.
+    const viaCache = tab.page().then(
+      () => "dados",
+      () => "descartada",
+    );
+    const direct = tab
+      .options()
+      .queryFn({ signal: new AbortController().signal })
+      .then(() => "dados", tab.errorKind);
+    await vi.waitFor(() => expect(tab.net.requests).toHaveLength(2));
+
+    await tab.actions.switchTenant(tab.server.tenants.Y);
+    await tab.identify();
+    release();
+    expect(await viaCache).toBe("descartada");
+    expect(await direct).toBe("session_changed");
+    expect(tab.cached()).not.toContain("Cliente da X");
+    expect((await tab.page()).items.map((item) => item.clientName)).toEqual(["Cliente da Y"]);
+  });
+
+  it("saída e entrada de outra conta da mesma empresa: nada da anterior fica na memória", async () => {
+    const tab = await setup();
+    const a = tab.server.person("a@x.test", { X: "INSPECTOR" });
+    const b = tab.server.person("b@x.test", { X: "INSPECTOR" });
+    tab.server.add("X", a, { client_name: "Cliente de A" });
+    tab.server.add("X", b, { client_name: "Cliente de B" });
+    await tab.login("a@x.test");
+    expect((await tab.page()).items.map((item) => item.clientName)).toEqual(["Cliente de A"]);
+
+    await tab.actions.logout();
+    expect(tab.cached()).toBe("[]");
+    // Sem sessão, o pedido nem sai.
+    const sent = tab.net.requests.length;
+    expect(await tab.page().then(() => "dados", tab.errorKind)).toBe("session_changed");
+    expect(tab.net.requests).toHaveLength(sent);
+
+    await tab.login("b@x.test");
+    expect((await tab.page()).items.map((item) => item.clientName)).toEqual(["Cliente de B"]);
+    expect(tab.cached()).not.toContain("Cliente de A");
+  });
+});

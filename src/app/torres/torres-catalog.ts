@@ -1,5 +1,5 @@
 import { torresErrorKind } from "@/core/auth/torres";
-import type { TorresInspectionTypePage, TorresVistoriaApi } from "@/infra/torres-api";
+import type { TorresVistoriaApi } from "@/infra/torres-api";
 
 /**
  * Catálogo de tipos de vistoria no modo Torres (P1.4.4.2), sem React.
@@ -40,7 +40,8 @@ export interface CatalogPagination {
   nextOffset: number | null;
 }
 
-export function catalogPagination(page: TorresInspectionTypePage): CatalogPagination {
+/** Vale para qualquer lista paginada por `offset` da API (tipos e vistorias). */
+export function catalogPagination(page: { items: readonly unknown[]; page: { limit: number; offset: number; total: number } }): CatalogPagination {
   const { limit, offset, total } = page.page;
   const shown = page.items.length;
   return {

@@ -695,7 +695,7 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura) e páginas institucionais.
+  vistoria (leitura), listagem de vistorias (P1.6.2) e páginas institucionais.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
@@ -787,3 +787,22 @@ RLS estão em `docs/backend-business-data.md`.
   - Não há cadastro nem edição nesta etapa.
 - **Testes:** `tests/unit/infra/torres-api-vistoria.test.ts` e
   `tests/unit/app/torres/torres-inspection-types.test.ts`.
+
+## Listagem de vistorias (P1.6.2)
+
+Tela `/vistorias`, só leitura. Rota, escopo e regras estão em `docs/backend-business-data.md`.
+
+- **Cliente:** `createTorresVistoriaApi().listInspections({ limit, offset, status, plate, clientName, signal })`.
+  A resposta é validada por Zod. Opção fora dos limites → `RangeError`, sem requisição. Empresa e
+  responsável vêm da sessão e nunca são enviados.
+- **Filtros:** status, começo da placa e trecho do nome do cliente, os que o backend atende. Sem
+  status, as arquivadas ficam de fora. Período e busca geral dependem do backend.
+- **Paginação:** 25 por página. O backend aceita `offset` até 10.000; depois disso a tela pede filtros.
+- **Campos vazios** aparecem como "Não informado". A data é formatada sem `Date`, que mudaria o dia
+  conforme o fuso.
+- **Troca de empresa ou conta:** a fronteira da sessão esvazia o React Query, o cliente descarta a
+  resposta atrasada e a tela é remontada, sem os filtros anteriores.
+- **Fora desta etapa:** detalhe (os itens não têm link), criação, edição, arquivamento e exclusão.
+- **Testes:** `tests/unit/infra/torres-api-inspections.test.ts`,
+  `tests/unit/app/torres/torres-inspections.test.ts` e `tests/integration/torres-inspections.test.ts`
+  (rotas reais do servidor sobre dados em memória, sem PostgreSQL).

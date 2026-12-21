@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { Navigate, Outlet, type RouteObject } from "react-router-dom";
 import { ROUTE_PATTERNS, ROUTES } from "@/config/routes";
 import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
+import { TorresInspectionsPage } from "@/app/torres/torres-inspections-page";
 import { TorresRoot } from "@/app/torres/torres-root";
 import { TorresSettingsPage } from "@/app/torres/torres-settings-page";
 import { TorresTenantGuard, TorresTenantSelectionPage, TorresTenantSwitchLink } from "@/app/torres/torres-tenant-selection";
@@ -63,11 +64,12 @@ const torresAuthRoutes: ModuleRoutes = {
   ],
 };
 
-const torresVistoriaPendingRoutes: ModuleRoutes = {
+/** Integrado: listagem (P1.6.2). As demais telas continuam indisponíveis. */
+const torresVistoriaRoutes: ModuleRoutes = {
   public: [unavailable(ROUTE_PATTERNS.validateReport, "Validação de laudo", HOME)],
   client: [
     pending(ROUTES.dashboard, "Dashboard"),
-    pending(ROUTES.inspections, "Vistorias"),
+    { path: ROUTES.inspections, element: <TorresInspectionsPage /> },
     pending(ROUTES.inspectionNew, "Nova vistoria"),
     pending(ROUTE_PATTERNS.inspection, "Vistoria"),
     pending(ROUTE_PATTERNS.inspectionEdit, "Edição da vistoria"),
@@ -133,7 +135,7 @@ const torresConsultaPendingRoutes: ModuleRoutes = {
 
 export const TORRES_MODULES: readonly ModuleRoutes[] = [
   torresAuthRoutes,
-  torresVistoriaPendingRoutes,
+  torresVistoriaRoutes,
   torresConsultaPendingRoutes,
   torresAdminRoutes,
 ];

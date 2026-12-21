@@ -121,7 +121,6 @@ async function renderAt(path: string, role: UserRole | null) {
 describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
     [ROUTES.dashboard, "Dashboard"],
-    [ROUTES.inspections, "Vistorias"],
     [ROUTES.inspectionNew, "Nova vistoria"],
     [ROUTES.inspection("abc"), "Vistoria"],
     [ROUTES.inspectionReport("abc"), "Laudo da vistoria"],
@@ -137,6 +136,17 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     for (const label of ["Dashboard", "Vistorias", "Relatórios", "Financeiro", "Usuários", "Configurações"]) expect(markup).toContain(label);
     expect(markup).toContain("Empresa Alfa");
     expect(markup).toContain("conta@exemplo.test");
+  });
+
+  it.each([
+    [UserRole.SUPER_ADMIN, "Vistorias da empresa."],
+    [UserRole.INSPECTOR, "Vistorias sob sua responsabilidade."],
+  ])("Vistorias (%s): listagem integrada, com filtros e carregamento", async (role, description) => {
+    const markup = await renderAt(ROUTES.inspections, role);
+    expect(markup).toMatch(/<h1[^>]*>Vistorias<\/h1>/);
+    expect(markup).toContain(description);
+    for (const text of ["Não arquivadas", "Começo da placa", "Nome do cliente", "Carregando vistorias…"]) expect(markup).toContain(text);
+    expect(markup).not.toContain("Ainda não disponível no modo Torres");
   });
 
   it("permissões valem também para módulos indisponíveis: vistoriador não abre Usuários", async () => {

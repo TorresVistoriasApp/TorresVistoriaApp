@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/http-client";
 
 /**
- * Dados de negócio do Torres Vistoria na API própria (P1.4.4.2).
+ * Dados de negócio do Torres Vistoria na API própria (P1.4.4.2; vistorias na P1.6.2).
  *
  * Contrato (server/src/modules/vistoria/inspection-types/inspection-types.routes.ts):
  * - GET /api/v1/vistoria/inspection-types?limit&offset&sort → 200
@@ -11,6 +11,12 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  *   texto. Nenhum parâmetro identifica a empresa: outro nome na query → 400.
  *   Erros: 401 (sem sessão), 403 (PLATFORM_ADMIN ou papel não permitido), 400,
  *   503.
+ *
+ * Contrato (server/src/modules/vistoria/inspections/inspections.routes.ts):
+ * - GET /api/v1/vistoria/inspections?limit&offset&status&plate&clientName → 200
+ *   `{ items: [resumo], page: { limit, offset, total } }`, da mais recente para a mais
+ *   antiga. INSPECTOR recebe só as vistorias em que é o responsável. Sem `status`, as
+ *   arquivadas ficam de fora. `plate` busca pelo começo da placa.
  */
 
 export const VISTORIA_INSPECTION_TYPES_PATH = "/vistoria/inspection-types";
@@ -51,23 +57,90 @@ export interface ListInspectionTypesOptions {
   signal?: AbortSignal;
 }
 
+export const VISTORIA_INSPECTIONS_PATH = "/vistoria/inspections";
+
+export const TORRES_INSPECTION_STATUSES = ["DRAFT", "COMPLETED", "ARCHIVED"] as const;
+export type TorresInspectionStatus = (typeof TORRES_INSPECTION_STATUSES)[number];
+/** Limites da rota (mesmos do backend). */
+export const INSPECTION_MAX_LIMIT = 100;
+export const INSPECTION_MAX_OFFSET = 10_000;
+export const INSPECTION_PLATE_FILTER_MAX = 20;
+export const INSPECTION_CLIENT_FILTER_MAX = 200;
+
+/** Rascunho: o que ainda não foi preenchido vem `null`. */
+const inspectionSummarySchema = z.object({
+  id: z.guid(),
+  number: z.number().int().min(1),
+  status: z.enum(TORRES_INSPECTION_STATUSES),
+  inspectionTypeId: z.guid().nullable(),
+  responsibleAccountId: z.guid(),
+  inspectionDate: z.iso.date().nullable(),
+  clientName: z.string().nullable(),
+  plate: z.string().nullable(),
+  brand: z.string().nullable(),
+  model: z.string().nullable(),
+  situation: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+/** Página de vistorias; a mesma vistoria nunca aparece duas vezes. */
+export const torresInspectionPageSchema = z
+  .object({
+    items: z.array(inspectionSummarySchema),
+    page: z.object({
+      limit: z.number().int().min(1).max(INSPECTION_MAX_LIMIT),
+      offset: z.number().int().min(0).max(INSPECTION_MAX_OFFSET),
+      total: z.number().int().min(0),
+    }),
+  })
+  .refine(({ items }) => new Set(items.map((item) => item.id)).size === items.length, { message: "Vistoria repetida na página." })
+  .refine(({ items, page }) => items.length <= page.limit, { message: "Página maior que o limite." });
+
+export type TorresInspectionSummary = z.infer<typeof inspectionSummarySchema>;
+export type TorresInspectionPage = z.infer<typeof torresInspectionPageSchema>;
+
+export interface ListInspectionsOptions {
+  limit?: number;
+  offset?: number;
+  status?: TorresInspectionStatus;
+  /** Começo da placa. */
+  plate?: string;
+  /** Trecho do nome do cliente. */
+  clientName?: string;
+  signal?: AbortSignal;
+}
+
 export interface TorresVistoriaApi {
   /** Tipos de vistoria ativos da empresa da sessão (paginado). Sem cache nem persistência. */
   listInspectionTypes(options?: ListInspectionTypesOptions): Promise<TorresInspectionTypePage>;
+  /** Vistorias no escopo da sessão: empresa ativa e, para INSPECTOR, só as dele (paginado). */
+  listInspections(options?: ListInspectionsOptions): Promise<TorresInspectionPage>;
+}
+
+function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > maxLimit)) {
+    throw new RangeError(`limit deve ser inteiro entre 1 e ${maxLimit}.`);
+  }
+  if (offset !== undefined && (!Number.isInteger(offset) || offset < 0 || offset > maxOffset)) {
+    throw new RangeError(`offset deve ser inteiro entre 0 e ${maxOffset}.`);
+  }
+}
+
+function assertInspectionFilters({ status, plate, clientName }: ListInspectionsOptions): void {
+  if (status !== undefined && !(TORRES_INSPECTION_STATUSES as readonly string[]).includes(status)) throw new RangeError("status inválido.");
+  if (plate !== undefined && plate.length > INSPECTION_PLATE_FILTER_MAX) throw new RangeError("plate longo demais.");
+  if (clientName !== undefined && clientName.length > INSPECTION_CLIENT_FILTER_MAX) throw new RangeError("clientName longo demais.");
 }
 
 function assertPage(options: ListInspectionTypesOptions): void {
-  const { limit, offset, sort } = options;
-  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > INSPECTION_TYPE_MAX_LIMIT)) {
-    throw new RangeError(`limit deve ser inteiro entre 1 e ${INSPECTION_TYPE_MAX_LIMIT}.`);
-  }
-  if (offset !== undefined && (!Number.isInteger(offset) || offset < 0 || offset > INSPECTION_TYPE_MAX_OFFSET)) {
-    throw new RangeError(`offset deve ser inteiro entre 0 e ${INSPECTION_TYPE_MAX_OFFSET}.`);
-  }
+  const { sort } = options;
+  assertRange(options, INSPECTION_TYPE_MAX_LIMIT, INSPECTION_TYPE_MAX_OFFSET);
   if (sort !== undefined && !(INSPECTION_TYPE_SORTS as readonly string[]).includes(sort)) throw new RangeError("sort inválido.");
 }
 
 const parsePage = (body: unknown): TorresInspectionTypePage => torresInspectionTypePageSchema.parse(body);
+const parseInspectionPage = (body: unknown): TorresInspectionPage => torresInspectionPageSchema.parse(body);
 
 export function createTorresVistoriaApi(client: TorresApiClient = createTorresApiClient()): TorresVistoriaApi {
   return {
@@ -78,6 +151,17 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
         parse: parsePage,
         query: { limit: options.limit, offset: options.offset, sort: options.sort },
         ...(options.signal ? { signal: options.signal } : {}),
+      });
+    },
+
+    async listInspections(options = {}) {
+      assertRange(options, INSPECTION_MAX_LIMIT, INSPECTION_MAX_OFFSET);
+      assertInspectionFilters(options);
+      const { limit, offset, status, plate, clientName, signal } = options;
+      return client.request("GET", VISTORIA_INSPECTIONS_PATH, {
+        parse: parseInspectionPage,
+        query: { limit, offset, status, plate, clientName },
+        ...(signal ? { signal } : {}),
       });
     },
   };
