@@ -874,7 +874,7 @@ Tela `/vistorias/nova`. Exige ao menos um campo preenchido. Depois de criar, abr
   Se o tipo escolhido é recusado (422), a lista é recarregada e ele sai do formulário se não estiver mais nela.
 - **Descarte:** `useDiscardGuard` pergunta antes de navegar, voltar ou sair com o formulário preenchido
   (`torres-unsaved-changes.ts` liga a pergunta ao "Sair"). Fechar a página usa o aviso do navegador. O fim da sessão
-  pelo servidor ou por outra aba descarta sem perguntar.
+  pelo servidor ou por outra aba descarta sem perguntar; a tela seguinte avisa (P1.6.4.6).
 - **Dados:** só na memória do formulário. Nada em armazenamento, URL ou log.
 - **Testes:** `tests/unit/app/torres/torres-inspection-create.test.ts`,
   `tests/integration/torres-inspection-create.test.ts` e, no Chrome, com o servidor real sobre dados em memória:
@@ -925,3 +925,22 @@ Na edição, depois de um 409 `INSPECTION_VERSION_CONFLICT`. Regras em `src/app/
 - **Testes:** `tests/unit/app/torres/torres-inspection-conflict.test.ts`,
   `tests/integration/torres-inspection-conflict.test.ts` e, no Chrome,
   `tests/integration/torres-inspection-conflict.browser.test.ts`.
+
+## Alterações não salvas: proteção consolidada (P1.6.4.6)
+
+Uma proteção só, `useDiscardGuard` (`torres-discard-guard.tsx`), usada pela criação, pela edição e pela resolução do 409.
+
+- **Pergunta antes de sair** com alterações: navegação no aplicativo (menu, Cancelar, Voltar, links), "voltar" do
+  navegador, troca de empresa e "Sair" (`confirmDiscard` em `torres-unsaved-changes.ts`). Recarregar ou fechar a aba
+  usa o aviso nativo do navegador.
+- **Salvando:** a proteção continua até o resultado, com texto próprio ("pode ser salvo mesmo assim"). Falha mantém a
+  proteção; sucesso desarma (`release`); com a tela aberta, uma nova alteração rearma.
+- **409:** a proteção vale durante a busca e as decisões. Depois de aplicar, a referência é a versão atual, e um
+  formulário igual a ela não pergunta nada.
+- **Sessão encerrada sem pedido da pessoa** (servidor, outra aba, outra conta): a tela some sem perguntar, porque mostrar
+  os dados a uma sessão que não é mais a dela seria pior. A desmontagem com alterações e sem confirmação registra só o
+  fato (`noteUnsavedLoss`), em memória, e a raiz das rotas (`TorresUnsavedLossNotice`) mostra um aviso genérico até
+  "Entendi". Nenhum dado do formulário é guardado, nem no navegador. Os botões "Verificar minha sessão" avisam antes que
+  verificar pode descartar o que está na tela.
+- **Testes:** `tests/unit/app/torres/torres-unsaved-changes.test.ts` e, no Chrome,
+  `tests/integration/torres-unsaved-changes.browser.test.ts`, além das suítes da criação, da edição e do conflito.

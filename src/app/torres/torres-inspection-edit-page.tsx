@@ -365,9 +365,12 @@ export function InspectionEditNoticeView({
     <div ref={ref} tabIndex={-1} role="alert" className="surface scroll-mt-32 space-y-3 p-5 focus-visible:outline-none">
       <p className="text-sm font-medium text-destructive">{notice.message}</p>
       {notice.status === "refused" && notice.sessionEnded ? (
-        <Button type="button" variant="outline" size="sm" onClick={onSession}>
-          Verificar minha sessão
-        </Button>
+        <>
+          <p className="text-xs text-muted-foreground">Se a sessão tiver terminado, o que está nesta tela será descartado ao verificar.</p>
+          <Button type="button" variant="outline" size="sm" onClick={onSession}>
+            Verificar minha sessão
+          </Button>
+        </>
       ) : null}
     </div>
   );
@@ -408,9 +411,12 @@ export function InspectionConflictPanel({
         <p className="text-sm font-medium text-destructive">{state.message}</p>
         <div className="flex flex-wrap gap-2">
           {state.sessionEnded ? (
-            <Button type="button" variant="outline" size="sm" onClick={onSession}>
-              Verificar minha sessão
-            </Button>
+            <>
+              <p className="text-xs text-muted-foreground">Se a sessão tiver terminado, o que está nesta tela será descartado ao verificar.</p>
+              <Button type="button" variant="outline" size="sm" onClick={onSession}>
+                Verificar minha sessão
+              </Button>
+            </>
           ) : (
             <Button type="button" variant="outline" size="sm" onClick={onRetry}>
               Buscar de novo
