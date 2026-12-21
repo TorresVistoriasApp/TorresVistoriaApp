@@ -7,13 +7,13 @@ import type { PrincipalLoader, TenantRole } from "../../server/src/modules/auth/
 import { createSessionIdentityService } from "../../server/src/modules/auth/session/session-identity.ts";
 import { createSessionService } from "../../server/src/modules/auth/session/session-service.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
-import { COUNT_INSPECTIONS_SQL } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
+import { COUNT_INSPECTIONS_SQL, GET_INSPECTION_SQL } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
- * resposta) sobre dados em memória. O "banco" só interpreta a listagem de vistorias, pelos mesmos
- * parâmetros da consulta. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
+ * resposta) sobre dados em memória. O "banco" só interpreta a listagem e o detalhe de vistorias, pelos
+ * mesmos parâmetros das consultas. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
  */
 
 const UNSET = {
@@ -93,6 +93,15 @@ export async function createInspectionsServer(origin: string) {
             context = values[0];
             return result([]);
           }
+          if (text === GET_INSPECTION_SQL) {
+            const [tenantId, id, responsible] = values;
+            return result(
+              rows.filter(
+                (row) =>
+                  row.id === id && row.tenant_id === tenantId && row.tenant_id === context && row.deleted_at === null && (responsible === null || row.responsible_account_id === responsible),
+              ),
+            );
+          }
           const counting = text === COUNT_INSPECTIONS_SQL;
           if (!counting && !/FROM vistoria\.inspections\s[\s\S]*ORDER BY created_at DESC, id DESC LIMIT/.test(text)) throw new Error("Consulta não prevista.");
           const [tenantId, responsible, status, , platePrefix, clientName, , limit, offset] = values as ListValues;
@@ -145,6 +154,8 @@ export async function createInspectionsServer(origin: string) {
         number,
         status: "DRAFT",
         responsible_account_id: responsible,
+        created_by_account_id: responsible,
+        row_version: 1,
         created_at: at,
         updated_at: at,
         ...fields,

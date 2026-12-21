@@ -67,7 +67,7 @@ export function inspectionsPagination(page: TorresInspectionPage): InspectionsPa
 }
 
 /** `2026-12-21` → `21/12/2026`, sem `Date`: a data não tem fuso, e a conversão mudaria o dia. */
-const formatDay = (date: string) => date.split("-").reverse().join("/");
+export const formatDay = (date: string) => date.split("-").reverse().join("/");
 
 /** O que o cartão mostra: nada é deduzido; campo vazio aparece como "Não informado". */
 export function describeInspection(inspection: TorresInspectionSummary) {

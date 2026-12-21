@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
 import { catalogRetryAction } from "@/app/torres/torres-catalog";
 import {
@@ -11,6 +12,7 @@ import {
   parseInspectionTextFilters,
   type InspectionFilters,
 } from "@/app/torres/torres-inspections";
+import { ROUTES } from "@/config/routes";
 import { usePermission } from "@/core/rbac/use-permission";
 import {
   createTorresVistoriaApi,
@@ -28,7 +30,7 @@ import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 
 /**
- * Vistorias da empresa da sessão (P1.6.2). Só leitura e sem detalhe (P1.6.3).
+ * Vistorias da empresa da sessão (P1.6.2). Só leitura; cada item abre o detalhe (P1.6.3).
  * A área da empresa remonta a cada sessão (`key`): filtros e página não passam de uma para outra.
  */
 export function TorresInspectionsPage() {
@@ -217,9 +219,14 @@ export function InspectionsResults({ data, error, filtered, onPage, onRetry }: I
 function InspectionItem({ inspection }: { inspection: TorresInspectionSummary }) {
   const { title, fields } = describeInspection(inspection);
   return (
-    <li className="surface min-w-0 p-5">
+    <li className="surface relative min-w-0 p-5 transition-colors focus-within:border-primary hover:border-primary">
       <div className="mb-3 flex items-start justify-between gap-2">
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <h2 className="text-base font-semibold text-foreground">
+          {/* O link cobre o cartão inteiro; o nome acessível é só o título. */}
+          <Link to={ROUTES.inspection(inspection.id)} className="after:absolute after:inset-0">
+            {title}
+          </Link>
+        </h2>
         <VistoriaStatusBadge status={inspection.status} />
       </div>
       <dl className="space-y-1 text-sm">

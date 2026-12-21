@@ -6,7 +6,7 @@ import { fakeIndexedDb, fakeLocalStorage } from "../helpers/fake-browser-storage
 import { createInspectionsServer } from "../helpers/torres-inspections-server";
 
 /**
- * P1.6.2 — listagem de vistorias no modo Torres, com o servidor REAL sobre dados em memória e o
+ * P1.6.2 e P1.6.3 — listagem e detalhe de vistorias no modo Torres, com o servidor REAL sobre dados em memória e o
  * cliente HTTP, o controlador, a identidade e o React Query REAIS. Uma "aba" por teste.
  */
 
@@ -74,11 +74,12 @@ async function setup() {
   cleanups.push(() => server.app.close());
   const net = browser(server.app);
   vi.resetModules();
-  const [{ createTorresAuthRuntime }, { createTorresAuthBindings }, api, list, { torresErrorKind }] = await Promise.all([
+  const [{ createTorresAuthRuntime }, { createTorresAuthBindings }, api, list, detail, { torresErrorKind }] = await Promise.all([
     import("@/app/torres/torres-auth-runtime"),
     import("@/app/torres/torres-auth-session"),
     import("@/infra/torres-api"),
     import("@/app/torres/torres-inspections"),
+    import("@/app/torres/torres-inspection-detail"),
     import("@/core/auth/torres"),
   ]);
   const runtime = createTorresAuthRuntime();
@@ -105,6 +106,9 @@ async function setup() {
     },
     /** Consulta como a tela faz. */
     page: (filters = {}, offset = 0) => runtime.queryClient.fetchQuery(options(filters, offset)),
+    detailOptions: (id: string) => detail.inspectionQueryOptions(vistoria, id),
+    /** Detalhe como a tela busca: a vistoria ou o tipo do erro. */
+    detail: (id: string) => runtime.queryClient.fetchQuery(detail.inspectionQueryOptions(vistoria, id)).catch(torresErrorKind),
     /** Tudo o que há de vistorias na memória da aba. */
     cached: () => JSON.stringify(runtime.queryClient.getQueriesData({ queryKey: list.TORRES_INSPECTIONS_QUERY_KEY })),
   };
@@ -245,5 +249,98 @@ describe("troca de empresa, de conta e saída", () => {
     await tab.login("b@x.test");
     expect((await tab.page()).items.map((item) => item.clientName)).toEqual(["Cliente de B"]);
     expect(tab.cached()).not.toContain("Cliente de A");
+  });
+});
+
+describe("detalhe", () => {
+  it("vistoria da lista: os dados completos do servidor", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "INSPECTOR" });
+    tab.server.add("X", id, { client_name: "Ana", client_document: "12345678909", inspection_time: "09:30:00", mileage: 0, situation: "LOJA" });
+    await tab.login("a@x.test");
+    const [item] = (await tab.page()).items;
+    expect(await tab.detail(item!.id)).toMatchObject({
+      id: item!.id,
+      number: 1,
+      clientName: "Ana",
+      clientDocument: "12345678909",
+      inspectionTime: "09:30:00",
+      mileage: 0,
+      situation: "LOJA",
+      location: null,
+      responsibleAccountId: id,
+      createdByAccountId: id,
+      rowVersion: 1,
+    });
+    expect(tab.net.requests.at(-1)).toBe(`${PATH}/${item!.id}`);
+  });
+
+  it("de outra empresa, de outro responsável, excluída ou inexistente: a mesma recusa, sem dados", async () => {
+    const tab = await setup();
+    const a = tab.server.person("a@x.test", { X: "INSPECTOR" });
+    const b = tab.server.person("b@x.test", { X: "INSPECTOR" });
+    const refused = [
+      tab.server.add("Y", a, { client_name: "Sigiloso" }).id,
+      tab.server.add("X", b, { client_name: "Sigiloso" }).id,
+      tab.server.add("X", a, { client_name: "Sigiloso", deleted_at: "2026-12-01T00:00:00.000Z" }).id,
+      "00000000-0000-4000-8000-000000000999",
+      "abc",
+    ];
+    await tab.login("a@x.test");
+    for (const id of refused) expect(await tab.detail(id), id).toBe("not_found");
+    expect(tab.cached()).not.toContain("Sigiloso");
+  });
+
+  it("erro sem repetir sozinho; a nova tentativa traz os dados", async () => {
+    const tab = await setup();
+    const id = tab.server.person("a@x.test", { X: "SUPER_ADMIN" });
+    const row = tab.server.add("X", id, { client_name: "Ana" });
+    await tab.login("a@x.test");
+    tab.server.state.failing = true;
+    const observer = new QueryObserver(tab.runtime.queryClient, tab.detailOptions(row.id));
+    cleanups.push(observer.subscribe(() => undefined));
+    expect(observer.getCurrentResult().status).toBe("pending");
+    await vi.waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+    expect(tab.errorKind(observer.getCurrentResult().error)).toBe("server");
+    expect(tab.net.requests).toHaveLength(1);
+    tab.server.state.failing = false;
+    await observer.refetch();
+    expect(observer.getCurrentResult().data?.clientName).toBe("Ana");
+  });
+
+  it.each(["troca de empresa", "logout", "outra conta"])("%s com o detalhe a caminho: a resposta é descartada e nada fica na memória", async (change) => {
+    const tab = await setup();
+    const a = tab.server.person("a@x.test", { X: "SUPER_ADMIN", Y: "SUPER_ADMIN" });
+    tab.server.person("b@x.test", { X: "INSPECTOR" });
+    const row = tab.server.add("X", a, { client_name: "Cliente da X" });
+    const open = tab.server.add("X", a, { client_name: "Já aberta na X" });
+    await tab.login("a@x.test");
+    expect(await tab.detail(open.id)).toMatchObject({ clientName: "Já aberta na X" });
+
+    const release = tab.net.hold();
+    // Pelo cache (como a tela) e direto no cliente, sem o cancelamento do React Query.
+    const viaCache = tab.runtime.queryClient.fetchQuery(tab.detailOptions(row.id)).then(
+      () => "dados",
+      () => "descartada",
+    );
+    const direct = tab
+      .detailOptions(row.id)
+      .queryFn({ signal: new AbortController().signal })
+      .then(() => "dados", tab.errorKind);
+    await vi.waitFor(() => expect(tab.net.requests).toHaveLength(3));
+
+    if (change === "troca de empresa") {
+      await tab.actions.switchTenant(tab.server.tenants.Y);
+      await tab.identify();
+    } else {
+      await tab.actions.logout();
+      if (change === "outra conta") await tab.login("b@x.test");
+    }
+    release();
+    expect(await viaCache).toBe("descartada");
+    expect(await direct).toBe("session_changed");
+    expect(tab.cached()).toBe("[]");
+    // O mesmo endereço, agora: sem sessão nem sai; em outra empresa ou conta, não existe.
+    expect(await tab.detail(row.id)).toBe(change === "logout" ? "session_changed" : "not_found");
   });
 });

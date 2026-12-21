@@ -17,7 +17,7 @@ import { prepareApi } from "../../server/src/startup.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
 
 /**
- * P1.6.2 — listagem de vistorias com a API e o PostgreSQL REAIS, num banco TEMPORÁRIO `torres_insptest_<aleatório>`
+ * P1.6.2 e P1.6.3 — listagem e detalhe de vistorias com a API e o PostgreSQL REAIS, num banco TEMPORÁRIO `torres_insptest_<aleatório>`
  * (nunca torres_dev), criado, migrado e removido aqui. Mesmas duas identidades da homologação do MFA
  * (docs/backend-database-roles.md): torres_homolog_mfa administra; torres_homolog_api é a única da API.
  *
@@ -30,8 +30,30 @@ const apiResolution = resolveTestDatabaseUrl(process.env.TORRES_TEST_API_DATABAS
 const API_ROLE = "torres_homolog_api";
 const PASSWORD = "frase-de-homologacao-lista-123";
 const V1 = "/api/v1/vistoria";
+/** Os campos de conteúdo que o detalhe devolve (menos o tipo: não há catálogo neste banco). */
+const FULL_Y = {
+  clientName: "Cliente da Y",
+  inspectionDate: "2026-12-01",
+  inspectionTime: "09:30",
+  location: "Pátio 2",
+  clientDocument: "123.456.789-09",
+  clientPhone: "(11) 98765-4321",
+  clientEmail: "ana.souza@exemplo.test",
+  plate: "YYY1D23",
+  chassis: "9BWZZZ377VT004251",
+  renavam: "12345678901",
+  brand: "Fiat",
+  model: "Argo",
+  version: "Drive",
+  color: "Prata",
+  fuel: "Flex",
+  manufactureYear: 2024,
+  modelYear: 2025,
+  mileage: 0,
+  situation: "LEILAO",
+};
 interface Page {
-  items: Array<{ number: number; status: string; clientName: string | null; plate: string | null; inspectionDate: string | null; situation: string | null }>;
+  items: Array<{ id: string; number: number; status: string; clientName: string | null; plate: string | null; inspectionDate: string | null; situation: string | null }>;
   page: { limit: number; offset: number; total: number };
 }
 const silent = { info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -52,10 +74,13 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
   let adminX: Session;
   let inspectorX: Session;
   let adminY: Session;
+  /** Vistorias usadas no detalhe (ids devolvidos pela API). */
+  const ids = { full: "", inspector: "", archived: "", deleted: "", other: "" };
 
   interface Session {
     list(query?: string): Promise<Page>;
     status(query: string): Promise<number>;
+    detail(id: string): Promise<{ status: number; body: Record<string, unknown> }>;
     write(method: "POST" | "DELETE", path: string, body?: unknown): Promise<{ id: string; rowVersion: number }>;
   }
 
@@ -86,6 +111,10 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
         return (await listed.json()) as Page;
       },
       status: async (query) => (await get(query)).status,
+      detail: async (id) => {
+        const response = await get(`/${id}`);
+        return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+      },
       write: async (method, target, body = {}) => {
         const written = await fetch(`${apiOrigin}${V1}${target}`, {
           method,
@@ -150,13 +179,14 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     for (let i = 1; i <= 26; i += 1) {
       await adminX.write("POST", "/inspections", { clientName: `Cliente X ${i}`, plate: `ABC${1000 + i}`, brand: "Fiat", model: "Argo", inspectionDate: "2026-12-01" });
     }
-    await inspectorX.write("POST", "/inspections");
+    ids.inspector = (await inspectorX.write("POST", "/inspections")).id;
     await inspectorX.write("POST", "/inspections", { clientName: "Ana 100%_real" });
     const archived = await adminX.write("POST", "/inspections", { clientName: "Arquivado", plate: "XYZ0001" });
     await adminX.write("POST", `/inspections/${archived.id}/archive`, { rowVersion: archived.rowVersion });
     const deleted = await adminX.write("POST", "/inspections", { clientName: "Excluído", plate: "DEL0001" });
     await adminX.write("DELETE", `/inspections/${deleted.id}?rowVersion=${deleted.rowVersion}`);
-    await adminY.write("POST", "/inspections", { clientName: "Cliente da Y" });
+    ids.other = (await adminY.write("POST", "/inspections", FULL_Y)).id;
+    Object.assign(ids, { archived: archived.id, deleted: deleted.id, full: (await adminX.list("?clientName=cliente%20x%2026")).items[0]!.id });
     console.log("[homologação] banco temporário e vistorias prontos");
 
     envDir = mkdtempSync(path.join(tmpdir(), "torres-insp-env-"));
@@ -216,7 +246,30 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     expect(await adminY.status(`?tenantId=${tenants.X}`)).toBe(400);
   });
 
-  it("Chrome: lista, pagina, filtra e troca de empresa sem mostrar nada da anterior", async () => {
+  it("detalhe no PostgreSQL: todos os campos; fora do escopo, excluída ou inexistente dão o mesmo 404", async () => {
+    const own = await adminY.detail(ids.other);
+    expect(own.status).toBe(200);
+    expect(own.body).toMatchObject({ ...FULL_Y, inspectionTime: "09:30:00", id: ids.other, number: 1, status: "DRAFT", inspectionTypeId: null, rowVersion: 1 });
+    expect(Object.keys(own.body)).toHaveLength(28);
+    expect((await adminX.detail(ids.archived)).body).toMatchObject({ status: "ARCHIVED", rowVersion: 2 });
+    expect((await adminX.detail(ids.inspector)).status).toBe(200);
+    expect((await inspectorX.detail(ids.inspector)).status).toBe(200);
+
+    const refused = [
+      await adminX.detail(ids.other), // outra empresa
+      await adminY.detail(ids.full),
+      await inspectorX.detail(ids.full), // outro responsável
+      await adminX.detail(ids.deleted),
+      await adminX.detail(randomUUID()),
+    ];
+    for (const { status, body } of refused) {
+      expect(status).toBe(404);
+      expect(body).toMatchObject({ error: { code: "INSPECTION_NOT_FOUND", message: (refused[0]!.body.error as { message: string }).message } });
+      expect(JSON.stringify(body)).not.toMatch(/Cliente|Excluído/);
+    }
+  });
+
+  it("Chrome: lista, pagina, filtra, abre o detalhe e troca de empresa sem mostrar nada da anterior", async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: "America/Sao_Paulo", locale: "pt-BR" });
     const page = await context.newPage();
     const errors: string[] = [];
@@ -277,6 +330,18 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     expect(await items.first().innerText()).toContain("XYZ0001");
     console.log("[homologação] Chrome: lista, paginação e filtros conferidos");
 
+    // Detalhe pelo clique, retorno, e endereço de vistoria de outra empresa.
+    await items.first().getByRole("link").click();
+    expect(await shows("Somente para consulta.")).toBe(true);
+    expect(await page.locator("main").innerText()).toMatch(/Vistoria nº 29[\s\S]*Arquivado[\s\S]*XYZ0001/);
+    expect(new URL(page.url()).pathname).toBe(`/vistorias/${ids.archived}`);
+    await page.goto(`${viteOrigin}/vistorias/${ids.other}`);
+    expect(await shows("Vistoria não encontrada", 30_000)).toBe(true);
+    expect(await page.locator("body").innerText()).not.toMatch(/Cliente da Y|YYY1D23/);
+    await page.getByRole("link", { name: "Voltar para Vistorias" }).click();
+    expect(await shows("Mostrando 1–25 de 28")).toBe(true);
+    console.log("[homologação] Chrome: detalhe conferido");
+
     // Troca com uma resposta da empresa X ainda a caminho.
     let release!: () => void;
     hold = new Promise((resolve) => (release = resolve));
@@ -298,6 +363,11 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen.join("\n"));
     expect(seen).toContain("Cliente da Y");
     expect(/Cliente X|ABC10|XYZ0001/.test(seen), "dado da empresa X visível após a troca").toBe(false);
+    await items.first().getByRole("link").click();
+    expect(await shows("Leilão")).toBe(true);
+    const detail = await page.locator("main").innerText();
+    expect(detail).toMatch(/01\/12\/2026[\s\S]*09:30[\s\S]*Pátio 2[\s\S]*Cliente da Y[\s\S]*YYY1D23[\s\S]*0 km/);
+    for (const value of [FULL_Y.clientDocument, FULL_Y.clientEmail, FULL_Y.chassis]) expect(detail).not.toContain(value);
 
     expect(lists.length).toBeGreaterThan(5);
     expect(lists.filter((query) => /tenant|responsible|account/i.test(query))).toEqual([]);

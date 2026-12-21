@@ -10,7 +10,7 @@ import {
 } from "@/infra/torres-api/vistoria-api";
 import { INSPECTION_PAGE_LIMITS, INSPECTION_STATUSES } from "../../../server/src/modules/vistoria/inspections/inspection-input";
 
-/** P1.6.2 — cliente da listagem de vistorias (contrato do backend), com `fetch` simulado. */
+/** P1.6.2 e P1.6.3 — cliente da listagem e do detalhe de vistorias (contrato do backend), com `fetch` simulado. */
 
 const ITEM = {
   id: "6b1f0c2e-3a4d-4e5f-8a9b-0c1d2e3f4a5b",
@@ -95,5 +95,59 @@ describe("listInspections", () => {
   it("campos extras são descartados (tenantId nunca chega à tela)", () => {
     const parsed = torresInspectionPageSchema.parse({ ...PAGE, items: [{ ...ITEM, tenantId: "x" }] });
     expect(Object.keys(parsed.items[0]!).sort()).toEqual(Object.keys(ITEM).sort());
+  });
+});
+
+const DETAIL = {
+  ...ITEM,
+  createdByAccountId: ITEM.responsibleAccountId,
+  inspectionTime: null,
+  location: null,
+  clientDocument: null,
+  clientPhone: null,
+  clientEmail: null,
+  chassis: null,
+  renavam: null,
+  version: null,
+  color: null,
+  fuel: null,
+  manufactureYear: null,
+  modelYear: null,
+  mileage: null,
+  rowVersion: 1,
+};
+
+describe("getInspection", () => {
+  it("GET pelo id, sem query, sem empresa e sem corpo; hora com segundos", async () => {
+    const body = { ...DETAIL, inspectionTime: "09:30:00", mileage: 0 };
+    const { api, fetch } = setup(body);
+    const signal = new AbortController().signal;
+    expect(await api.getInspection(ITEM.id, { signal })).toEqual(body);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe(`/api/v1/vistoria/inspections/${ITEM.id}`);
+    expect(init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store" });
+    expect(init.body).toBeUndefined();
+    expect(init.signal).toBe(signal);
+  });
+
+  it.each(["abc", "", "../session", `${ITEM.id}/archive`, "1"])("id impossível (%j) → not_found sem requisição", async (id) => {
+    const { api, fetch } = setup(DETAIL);
+    await expect(api.getInspection(id)).rejects.toMatchObject({ kind: "not_found" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["outra vistoria", { ...DETAIL, id: ITEM.responsibleAccountId }],
+    ["só o resumo", ITEM],
+    ["quilometragem negativa", { ...DETAIL, mileage: -1 }],
+    ["hora impossível", { ...DETAIL, inspectionTime: "25:00" }],
+    ["lista", [DETAIL]],
+  ])("resposta fora do contrato (%s) → invalid_response", async (_label, body) => {
+    await expect(setup(body).api.getInspection(ITEM.id)).rejects.toMatchObject({ kind: "invalid_response" });
+  });
+
+  it("campos extras são descartados (tenantId nunca chega à tela)", async () => {
+    const inspection = await setup({ ...DETAIL, tenantId: "x" }).api.getInspection(ITEM.id);
+    expect(Object.keys(inspection).sort()).toEqual(Object.keys(DETAIL).sort());
   });
 });

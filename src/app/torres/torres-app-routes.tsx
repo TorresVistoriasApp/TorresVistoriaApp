@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { Navigate, Outlet, type RouteObject } from "react-router-dom";
 import { ROUTE_PATTERNS, ROUTES } from "@/config/routes";
 import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
+import { TorresInspectionDetailPage } from "@/app/torres/torres-inspection-detail-page";
 import { TorresInspectionsPage } from "@/app/torres/torres-inspections-page";
 import { TorresRoot } from "@/app/torres/torres-root";
 import { TorresSettingsPage } from "@/app/torres/torres-settings-page";
@@ -64,14 +65,14 @@ const torresAuthRoutes: ModuleRoutes = {
   ],
 };
 
-/** Integrado: listagem (P1.6.2). As demais telas continuam indisponíveis. */
+/** Integrado: listagem (P1.6.2) e detalhe (P1.6.3), só leitura. As demais telas continuam indisponíveis. */
 const torresVistoriaRoutes: ModuleRoutes = {
   public: [unavailable(ROUTE_PATTERNS.validateReport, "Validação de laudo", HOME)],
   client: [
     pending(ROUTES.dashboard, "Dashboard"),
     { path: ROUTES.inspections, element: <TorresInspectionsPage /> },
     pending(ROUTES.inspectionNew, "Nova vistoria"),
-    pending(ROUTE_PATTERNS.inspection, "Vistoria"),
+    { path: ROUTE_PATTERNS.inspection, element: <TorresInspectionDetailPage /> },
     pending(ROUTE_PATTERNS.inspectionEdit, "Edição da vistoria"),
     pending(ROUTE_PATTERNS.inspectionPhotos, "Fotos da vistoria"),
     pending(ROUTE_PATTERNS.inspectionChecklist, "Checklist da vistoria"),

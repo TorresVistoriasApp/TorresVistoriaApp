@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TorresApiError } from "@/infra/torres-api/errors";
 import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/http-client";
 
 /**
@@ -17,6 +18,8 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  *   `{ items: [resumo], page: { limit, offset, total } }`, da mais recente para a mais
  *   antiga. INSPECTOR recebe só as vistorias em que é o responsável. Sem `status`, as
  *   arquivadas ficam de fora. `plate` busca pelo começo da placa.
+ * - GET /api/v1/vistoria/inspections/:id → 200 com a vistoria. 404 para inexistente,
+ *   excluída, de outra empresa ou (INSPECTOR) de outro responsável, sem distinguir.
  */
 
 export const VISTORIA_INSPECTION_TYPES_PATH = "/vistoria/inspection-types";
@@ -84,6 +87,25 @@ const inspectionSummarySchema = z.object({
   updatedAt: z.iso.datetime(),
 });
 
+/** Detalhe: todos os campos da rota. Textos livres; datas e horas sem fuso. */
+export const torresInspectionSchema = inspectionSummarySchema.extend({
+  createdByAccountId: z.guid(),
+  inspectionTime: z.iso.time().nullable(),
+  location: z.string().nullable(),
+  clientDocument: z.string().nullable(),
+  clientPhone: z.string().nullable(),
+  clientEmail: z.string().nullable(),
+  chassis: z.string().nullable(),
+  renavam: z.string().nullable(),
+  version: z.string().nullable(),
+  color: z.string().nullable(),
+  fuel: z.string().nullable(),
+  manufactureYear: z.number().int().nullable(),
+  modelYear: z.number().int().nullable(),
+  mileage: z.number().int().min(0).nullable(),
+  rowVersion: z.number().int().min(1),
+});
+
 /** Página de vistorias; a mesma vistoria nunca aparece duas vezes. */
 export const torresInspectionPageSchema = z
   .object({
@@ -98,6 +120,7 @@ export const torresInspectionPageSchema = z
   .refine(({ items, page }) => items.length <= page.limit, { message: "Página maior que o limite." });
 
 export type TorresInspectionSummary = z.infer<typeof inspectionSummarySchema>;
+export type TorresInspection = z.infer<typeof torresInspectionSchema>;
 export type TorresInspectionPage = z.infer<typeof torresInspectionPageSchema>;
 
 export interface ListInspectionsOptions {
@@ -116,6 +139,8 @@ export interface TorresVistoriaApi {
   listInspectionTypes(options?: ListInspectionTypesOptions): Promise<TorresInspectionTypePage>;
   /** Vistorias no escopo da sessão: empresa ativa e, para INSPECTOR, só as dele (paginado). */
   listInspections(options?: ListInspectionsOptions): Promise<TorresInspectionPage>;
+  /** Uma vistoria no mesmo escopo da listagem. Fora dele ou inexistente: `not_found`. */
+  getInspection(id: string, options?: { signal?: AbortSignal }): Promise<TorresInspection>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -161,6 +186,21 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
       return client.request("GET", VISTORIA_INSPECTIONS_PATH, {
         parse: parseInspectionPage,
         query: { limit, offset, status, plate, clientName },
+        ...(signal ? { signal } : {}),
+      });
+    },
+
+    async getInspection(id, { signal } = {}) {
+      // Endereço digitado com um id impossível: não existe, e nem chega ao servidor.
+      if (!z.guid().safeParse(id).success) {
+        throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTIONS_PATH });
+      }
+      return client.request("GET", `${VISTORIA_INSPECTIONS_PATH}/${id}`, {
+        parse: (body) => {
+          const inspection = torresInspectionSchema.parse(body);
+          if (inspection.id.toLowerCase() !== id.toLowerCase()) throw new Error("Vistoria diferente da pedida.");
+          return inspection;
+        },
         ...(signal ? { signal } : {}),
       });
     },

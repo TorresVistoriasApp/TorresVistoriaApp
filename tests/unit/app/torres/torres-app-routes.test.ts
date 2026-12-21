@@ -122,7 +122,7 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
     [ROUTES.dashboard, "Dashboard"],
     [ROUTES.inspectionNew, "Nova vistoria"],
-    [ROUTES.inspection("abc"), "Vistoria"],
+    [ROUTES.inspectionEdit("abc"), "Edição da vistoria"],
     [ROUTES.inspectionReport("abc"), "Laudo da vistoria"],
     [ROUTES.financial, "Financeiro"],
     [ROUTES.reports, "Relatórios"],
@@ -146,6 +146,13 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     expect(markup).toMatch(/<h1[^>]*>Vistorias<\/h1>/);
     expect(markup).toContain(description);
     for (const text of ["Não arquivadas", "Começo da placa", "Nome do cliente", "Carregando vistorias…"]) expect(markup).toContain(text);
+    expect(markup).not.toContain("Ainda não disponível no modo Torres");
+  });
+
+  it("detalhe da vistoria: página integrada, com retorno à listagem", async () => {
+    const markup = await renderAt(ROUTES.inspection("6b1f0c2e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"), UserRole.INSPECTOR);
+    expect(markup).toContain("Carregando vistoria…");
+    expect(markup).toMatch(new RegExp(`<a[^>]*href="${ROUTES.inspections}"[^>]*>.*?Voltar para Vistorias`));
     expect(markup).not.toContain("Ainda não disponível no modo Torres");
   });
 

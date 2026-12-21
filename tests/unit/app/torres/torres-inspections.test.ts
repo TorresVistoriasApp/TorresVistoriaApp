@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import {
   describeInspection,
@@ -34,7 +35,9 @@ const page = (items: TorresInspectionSummary[], meta: Partial<TorresInspectionPa
 });
 const apiError = (kind: TorresApiErrorKind) => new TorresApiError({ kind, status: null, code: `TESTE_${kind}`, path: "/vistoria/inspections" });
 const render = (props: Partial<InspectionsResultsProps>) =>
-  renderToStaticMarkup(createElement(InspectionsResults, { data: undefined, error: null, filtered: false, onPage: vi.fn(), onRetry: vi.fn(), ...props }));
+  renderToStaticMarkup(
+    createElement(MemoryRouter, null, createElement(InspectionsResults, { data: undefined, error: null, filtered: false, onPage: vi.fn(), onRetry: vi.fn(), ...props })),
+  );
 
 describe("consulta", () => {
   it("chave só com página e filtros (nunca a empresa); sinal repassado; sem repetição automática", async () => {
@@ -90,10 +93,11 @@ describe("apresentação", () => {
     expect(markup).not.toContain("Ana");
   });
 
-  it("lista: dados, status e posição; nenhum item leva ao detalhe (P1.6.3)", () => {
+  it("lista: dados, status e posição; o título de cada item leva ao detalhe dele", () => {
     const markup = render({ data: page([{ ...EMPTY, clientName: "Ana <b>", plate: "ABC1D23", brand: "Fiat", model: "Argo" }], { total: 30 }) });
     for (const text of ["Vistoria nº 7", "Rascunho", "ABC1D23", "Fiat Argo", "Ana &lt;b&gt;", "Não informado", "Mostrando 1–1 de 30"]) expect(markup).toContain(text);
-    expect(markup).not.toMatch(/<a\b|href=/);
+    expect(markup.match(/<a\b/g)).toHaveLength(1);
+    expect(markup).toMatch(new RegExp(`<a[^>]*href="/vistorias/${EMPTY.id}"[^>]*>Vistoria nº 7</a>`));
     expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Anterior<\/button>/);
     expect(markup).toMatch(/<button(?![^>]*disabled="")[^>]*>Próxima<\/button>/);
   });

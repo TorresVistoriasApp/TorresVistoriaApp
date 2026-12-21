@@ -695,7 +695,7 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura), listagem de vistorias (P1.6.2) e páginas institucionais.
+  vistoria (leitura), listagem (P1.6.2) e detalhe (P1.6.3) de vistorias e páginas institucionais.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
@@ -802,7 +802,23 @@ Tela `/vistorias`, só leitura. Rota, escopo e regras estão em `docs/backend-bu
   conforme o fuso.
 - **Troca de empresa ou conta:** a fronteira da sessão esvazia o React Query, o cliente descarta a
   resposta atrasada e a tela é remontada, sem os filtros anteriores.
-- **Fora desta etapa:** detalhe (os itens não têm link), criação, edição, arquivamento e exclusão.
+- **Itens:** cada um abre o detalhe (ver abaixo).
 - **Testes:** `tests/unit/infra/torres-api-inspections.test.ts`,
   `tests/unit/app/torres/torres-inspections.test.ts` e `tests/integration/torres-inspections.test.ts`
   (rotas reais do servidor sobre dados em memória, sem PostgreSQL).
+
+## Detalhe da vistoria (P1.6.3)
+
+Tela `/vistorias/:id`, só leitura.
+
+- **Cliente:** `getInspection(id, { signal })`, resposta validada por Zod e com o mesmo id do pedido.
+  Id que não é UUID vira `not_found` sem requisição.
+- **Não encontrada:** o servidor responde o mesmo 404 para vistoria inexistente, excluída, de outra
+  empresa ou de outro responsável. A tela também não distingue.
+- **Dados pessoais:** documento, telefone, e-mail e chassi aparecem mascarados (`shared/lib/pii.ts`), como
+  no restante do aplicativo. O valor completo fica só na memória, até a fronteira da sessão.
+- **Limites do contrato:** a API devolve só os identificadores do tipo, do responsável e do criador. A tela
+  mostra "Definido", "Você" ou "Outra pessoa da empresa". Datas de arquivamento e histórico não são
+  devolvidos. `rowVersion` é recebido e não é exibido (serve à edição futura).
+- **Voltar** abre a listagem do início: filtros e página não são guardados.
+- **Testes:** os da listagem e `tests/unit/app/torres/torres-inspection-detail.test.ts`.
