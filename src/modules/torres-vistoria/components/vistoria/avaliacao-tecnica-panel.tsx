@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm, type Resolver } from "react-hook-form";
+import { queryKeys } from "@/infra/supabase/queries";
 import type { ChecklistItem } from "@/modules/torres-vistoria/services/checklist-service";
 import type { Inspection } from "@/modules/torres-vistoria/services/inspection-service";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
@@ -358,6 +360,7 @@ export function AvaliacaoTecnicaPanel({
   onBack,
   onContinue,
 }: AvaliacaoTecnicaPanelProps) {
+  const queryClient = useQueryClient();
   const { toast } = useToast();
   const { data: inspectionTypes = [], isLoading: typesLoading } = useInspectionTypes(true);
   const formRef = useRef<HTMLFormElement>(null);
@@ -556,7 +559,11 @@ export function AvaliacaoTecnicaPanel({
       return;
     }
 
-    const checklistResult = validateChecklistCompletion(checklistItems);
+    // Direto do cache: sair do campo de observação e tocar em continuar é um gesto só,
+    // e a tela pode ainda não ter sido redesenhada com o texto.
+    const checklistResult = validateChecklistCompletion(
+      queryClient.getQueryData<ChecklistItem[]>(queryKeys.checklist(inspectionId)) ?? checklistItems,
+    );
     if (!checklistResult.valid) {
       if (checklistResult.pendingCount > 0) {
         toast(`Avalie todos os itens. Faltam ${checklistResult.pendingCount} pendente(s).`);

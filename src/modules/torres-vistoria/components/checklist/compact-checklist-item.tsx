@@ -108,7 +108,11 @@ function CompactChecklistItemComponent({
           isActive && "border-primary shadow-soft",
           needsIssue && "border-warning",
         )}
-        onFocusCapture={() => onActivate?.(item.id)}
+        // Só foco de teclado: no toque o foco vem antes do clique, o painel do item anterior
+        // fechava, a lista subia e o clique caía fora do botão. O clique já ativa o item.
+        onFocusCapture={(event) => {
+          if (event.target.matches(":focus-visible")) onActivate?.(item.id);
+        }}
       >
         <span
           className={cn("absolute inset-y-0 left-0 w-1", statusMeta.itemAccent)}

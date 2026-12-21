@@ -16,6 +16,9 @@ export type ChecklistItem = {
   notes: string | null;
 };
 
+/** Última gravação de cada item: a próxima espera por ela. */
+const lastWrite = new Map<string, Promise<unknown>>();
+
 export const checklistService = {
   async listByInspection(inspectionId: string): Promise<ChecklistItem[]> {
     try {
@@ -70,17 +73,39 @@ export const checklistService = {
     }
   },
 
+  /**
+   * Grava um item. Edições do MESMO item saem uma de cada vez, na ordem dos toques:
+   * em paralelo, "Apontamento" (sem opção) podia chegar ao banco depois de
+   * "Repintado" e apagá-lo.
+   */
   async updateItem(
     id: string,
     patch: Partial<Pick<ChecklistItemInput, "status" | "notes">>,
   ): Promise<ChecklistItem> {
-    try {
+    const sameSession = captureSession();
+    const previous = lastWrite.get(id);
+    const write = (async () => {
+      // A falha da anterior já foi tratada por quem a pediu.
+      await previous?.catch(() => undefined);
+      sameSession();
       return throwIfError(
         await mutations.checklist.updateItem(id, patch),
         "Erro ao atualizar item do checklist",
       ) as ChecklistItem;
+    })();
+    lastWrite.set(id, write);
+
+    try {
+      return await write;
     } catch (error) {
-      throw new AppError(getErrorMessage(error));
+      const message = getErrorMessage(error);
+      throw new AppError(
+        /abort/i.test(message)
+          ? "O servidor demorou demais para responder e a alteração não foi confirmada. Tente de novo."
+          : message,
+      );
+    } finally {
+      if (lastWrite.get(id) === write) lastWrite.delete(id);
     }
   },
 };

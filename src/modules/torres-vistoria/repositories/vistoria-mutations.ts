@@ -2,6 +2,16 @@ import { db } from "@/infra/supabase/client";
 import type { VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
 import type { FinancialEntryInput } from "@/modules/torres-vistoria/schemas/financial";
 
+/** As edições de um item esperam a anterior: uma requisição sem resposta não pode prendê-las. */
+const CHECKLIST_WRITE_TIMEOUT_MS = 30_000;
+
+/** `AbortSignal.timeout` não existe em iOS anterior ao 16. */
+function abortAfter(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 /**
  * Escritas do domínio de vistoria.
  *
@@ -57,6 +67,7 @@ export const mutations = {
         .update(patch)
         .eq("id", id)
         .select("*")
+        .abortSignal(abortAfter(CHECKLIST_WRITE_TIMEOUT_MS))
         .single();
     },
   },

@@ -8,6 +8,7 @@ import {
   getChecklistCategoryLabel,
 } from "@/modules/torres-vistoria/domain/checklist/checklist-catalog";
 import { CHECKLIST_APONTAMENTOS_FILTER_LABEL } from "@/modules/torres-vistoria/domain/checklist/checklist-status";
+import { hasChecklistIssueContent } from "@/modules/torres-vistoria/domain/checklist/checklist-issue-options";
 import { ChecklistStatus } from "@/modules/torres-vistoria/domain/enums";
 import { cn } from "@/shared/lib/utils";
 import { ChevronDown, Scale, Shield } from "lucide-react";
@@ -224,7 +225,11 @@ export function ChecklistForm({
   );
 }
 
-/** Verifica se o checklist está pronto para finalização. */
+/**
+ * Verifica se o checklist está pronto para finalização. Regra única da tela e da
+ * exportação: as opções marcadas e a descrição livre ficam ambas em `notes`, e
+ * qualquer uma delas basta para o apontamento.
+ */
 export function validateChecklistCompletion(items: ChecklistItem[]): {
   valid: boolean;
   pendingCount: number;
@@ -232,7 +237,7 @@ export function validateChecklistCompletion(items: ChecklistItem[]): {
 } {
   const pendingCount = items.filter((i) => i.status === ChecklistStatus.PENDENTE).length;
   const missingNotesCount = items.filter(
-    (i) => i.status === ChecklistStatus.NAO_CONFORME && !(i.notes?.trim()),
+    (i) => i.status === ChecklistStatus.NAO_CONFORME && !hasChecklistIssueContent(i.notes),
   ).length;
 
   return {

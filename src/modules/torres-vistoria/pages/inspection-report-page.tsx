@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { LaudoReviewPanel } from "@/modules/torres-vistoria/components/laudo/laudo-review-panel";
 import { getLaudoBlockerMessages, buildLaudoReadiness } from "@/modules/torres-vistoria/components/laudo/laudo-readiness";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { useTenantContext, type Company } from "@/core/tenant";
+import { confirmChecklistSaved } from "@/modules/torres-vistoria/hooks/use-checklist";
 import { useInspectionContext } from "@/modules/torres-vistoria/hooks/use-inspection-context";
 import { useToast } from "@/shared/hooks/use-toast";
 import { Button } from "@/shared/ui/button";
@@ -44,6 +46,7 @@ export function InspectionReportPage() {
   } = useInspectionContext();
   const { company, settings } = useTenantContext();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [verificationCode, setVerificationCode] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const photoBlocker = photoEmissionBlocker(summarizePhotoSync(allPhotos), localReading);
@@ -76,9 +79,11 @@ export function InspectionReportPage() {
     await runExclusive(emissionGateRef.current, async () => {
       setGenerating(true);
       try {
+        // O selo do servidor usa o banco: o PDF só pode sair do que já está salvo lá.
+        const savedChecklist = await confirmChecklistSaved(queryClient, inspectionId);
         const result = await pdfService.registerProfessionalLaudo({
           inspection,
-          checklist,
+          checklist: savedChecklist,
           photos,
           company: laudoCompany,
           settings,

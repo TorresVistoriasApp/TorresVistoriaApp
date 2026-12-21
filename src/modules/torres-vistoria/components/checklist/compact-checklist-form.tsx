@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChecklistItem } from "@/modules/torres-vistoria/services/checklist-service";
 import { CompactChecklistItem } from "@/modules/torres-vistoria/components/checklist/compact-checklist-item";
+import { validateChecklistCompletion } from "@/modules/torres-vistoria/components/forms/checklist-form";
 import { summarizeChecklist } from "@/modules/torres-vistoria/components/checklist/checklist-summary";
 import {
   CHECKLIST_CATEGORY_ORDER,
@@ -16,8 +17,9 @@ type CompactChecklistFormProps = {
   disabled?: boolean;
 };
 
+/** Mesma regra da exportação: apontamento sem motivo deixa a seção incompleta. */
 function isGroupComplete(groupItems: ChecklistItem[]) {
-  return groupItems.every((i) => i.status !== ChecklistStatus.PENDENTE);
+  return validateChecklistCompletion(groupItems).valid;
 }
 
 function groupProgress(groupItems: ChecklistItem[]) {
@@ -66,7 +68,12 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
     const complete = isGroupComplete(group.items);
     const wasComplete = prevCompleteRef.current[openCategory] ?? false;
 
-    if (complete && !wasComplete) {
+    // Ainda escolhendo os motivos de um apontamento: não fechar a seção no primeiro toque.
+    const choosingIssues = group.items.some(
+      (i) => i.id === activeItemId && i.status === ChecklistStatus.NAO_CONFORME,
+    );
+
+    if (complete && !wasComplete && !choosingIssues) {
       setFlashCategory(openCategory);
       setActiveItemId(null);
       const timer = window.setTimeout(() => setFlashCategory(null), 1800);
@@ -79,7 +86,7 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
     }
 
     prevCompleteRef.current[openCategory] = complete;
-  }, [grouped, items, openCategory]);
+  }, [activeItemId, grouped, items, openCategory]);
 
   useEffect(() => {
     if (!openCategory || !pendingScrollRef.current) return;
@@ -140,7 +147,7 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
       {grouped.map((group) => {
         const { evaluated, total } = groupProgress(group.items);
         const isOpen = openCategory === group.key;
-        const complete = evaluated === total;
+        const complete = isGroupComplete(group.items);
 
         return (
           <div
