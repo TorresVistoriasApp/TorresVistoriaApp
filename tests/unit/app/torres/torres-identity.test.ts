@@ -42,6 +42,7 @@ function setup(clearLocalData = vi.fn(async () => undefined), endLocalSession = 
   const port = {
     getSession: vi.fn(async () => member(TENANT_A)),
     login: vi.fn(async () => member(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string) => ({ activeTenantId: tenantId, ...EXPIRES })),
     logout: vi.fn(async () => undefined),
   } satisfies TorresAuthPort;
@@ -239,7 +240,7 @@ describe("identidade", () => {
   it("outra conta na mesma empresa: esvazia as memórias e encerra o espaço da anterior antes de entregar a nova, sem apagar", async () => {
     const { runtime, clearLocalData, endLocalSession } = setup();
     const getIdentity = vi.fn(async () => identity("conta-1"));
-    const { actions } = createTorresAuthBindings(runtime, { listTenants: vi.fn(), getIdentity });
+    const { actions } = createTorresAuthBindings(runtime, { listTenants: vi.fn(), elevateMfa: vi.fn(), getIdentity });
     const session = member(TENANT_A);
     const fetchIdentity = () =>
       runtime.queryClient.fetchQuery({ queryKey: torresIdentityQueryKey(session), queryFn: () => actions.getIdentity(session), staleTime: 0 });

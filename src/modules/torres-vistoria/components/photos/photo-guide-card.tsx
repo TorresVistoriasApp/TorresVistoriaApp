@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Camera, CheckCircle2 } from "lucide-react";
 import { TechnicalIllustration } from "@/modules/torres-vistoria/components/photos/technical-illustration";
 import type { PhotoGuideCardStatus, PhotoTechnicalGuide } from "@/modules/torres-vistoria/domain/photos/types";
@@ -21,6 +22,8 @@ export type PhotoGuideCardProps = {
   isRecommended?: boolean;
   subtitle?: string;
   className?: string;
+  /** Estado do envio, sobre a imagem (foto que ainda vem do aparelho). */
+  syncBadge?: ReactNode;
 };
 
 export function PhotoGuideCard({
@@ -34,6 +37,7 @@ export function PhotoGuideCard({
   isRecommended = false,
   subtitle,
   className,
+  syncBadge,
 }: PhotoGuideCardProps) {
   const hasPreview = Boolean(imageUrl);
   const isUploading = status === "uploading";
@@ -51,7 +55,7 @@ export function PhotoGuideCard({
         className,
       )}
     >
-      {isRecommended && !isCaptured && (
+      {isRecommended && !isCaptured && !syncBadge && (
         <span className="absolute left-1.5 top-1.5 z-10 rounded-md bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-primary-foreground shadow-soft">
           Próxima
         </span>
@@ -61,7 +65,7 @@ export function PhotoGuideCard({
         {hasPreview ? (
           <button
             type="button"
-            onClick={isCaptured ? onView : onCapture}
+            onClick={isCaptured || syncBadge ? onView : onCapture}
             className="relative block aspect-[5/4] w-full touch-target"
           >
             <img
@@ -86,8 +90,8 @@ export function PhotoGuideCard({
         ) : (
           <button
             type="button"
-            onClick={onCapture}
-            disabled={isUploading}
+            onClick={syncBadge ? onView : onCapture}
+            disabled={isUploading && !syncBadge}
             className={cn(
               "relative block aspect-[5/4] w-full touch-target",
               isUploading && "opacity-60",
@@ -108,7 +112,9 @@ export function PhotoGuideCard({
           </button>
         )}
 
-        {isUploading && (
+        {syncBadge && <div className="pointer-events-none absolute inset-x-1.5 bottom-1.5">{syncBadge}</div>}
+
+        {isUploading && !syncBadge && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/80">
             <div className="size-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>

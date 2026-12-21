@@ -79,6 +79,7 @@ function fakePort(responses: TorresSessionResponse[] = [session(TENANT_A)]) {
   return {
     getSession: vi.fn(async (_options?: { signal?: AbortSignal }) => (queue.length > 1 ? queue.shift()! : queue[0]!)),
     login: vi.fn(async (_input: { email: string; password: string }, _options?: { signal?: AbortSignal }) => session(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string, _options?: { signal?: AbortSignal }) => ({
       activeTenantId: tenantId,
       idleExpiresAt: "2026-12-07T20:00:00.000Z",
@@ -106,6 +107,7 @@ function spiedRuntime(port: TorresAuthPort) {
 
 const fakeTenants = (): TorresTenantsApi & { listTenants: ReturnType<typeof vi.fn> } => ({
   listTenants: vi.fn(async () => []),
+  elevateMfa: vi.fn(),
   getIdentity: vi.fn(async () => ({ session: { id: TENANT_A }, account: { id: TENANT_A, email: "a@exemplo.test", name: null }, tenant: null })),
 });
 
@@ -157,7 +159,7 @@ describe("estado: useSyncExternalStore sobre controller.subscribe/getState", () 
     const bindings = createTorresAuthBindings(runtime, fakeTenants());
     const first = bindings.getSnapshot();
     expect(bindings.getSnapshot()).toBe(first); // mesma referência: sem renderização em laço
-    expect(first).toEqual({ state: runtime.controller.getState(), pendingOperation: null });
+    expect(first).toEqual({ state: runtime.controller.getState(), pendingOperation: null, mfaChallenge: null });
 
     const listener = vi.fn();
     const unsubscribe = bindings.subscribe(listener);
@@ -459,7 +461,7 @@ describe("TorresAuthProvider renderizado (react-dom/server: contexto, sem efeito
     expect(seen.auth!.state).toBe(runtime.controller.getState());
     expect(seen.auth!.pendingOperation).toBeNull();
     expect(Object.keys(seen.auth!).sort()).toEqual(
-      ["getIdentity", "listTenants", "login", "logout", "pendingOperation", "revalidate", "state", "switchTenant"].sort(),
+      ["cancelMfa", "elevateMfa", "getIdentity", "listTenants", "login", "logout", "mfaChallenge", "pendingOperation", "revalidate", "state", "switchTenant", "verifyMfa"].sort(),
     );
     expect(port.getSession).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();

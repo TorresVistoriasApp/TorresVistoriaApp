@@ -39,6 +39,7 @@ function fakeRuntime() {
     controller: {
       getState: vi.fn(() => ({ status: "initializing" })),
       getPendingOperation: vi.fn(() => null),
+      getMfaChallenge: vi.fn(() => null),
       subscribe: vi.fn(() => () => undefined),
       start: vi.fn(),
       revalidate: vi.fn(),

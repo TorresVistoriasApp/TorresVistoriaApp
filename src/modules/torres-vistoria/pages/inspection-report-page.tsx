@@ -11,6 +11,7 @@ import {
   InspectionWizardShell,
   WizardNavButtons,
 } from "@/modules/torres-vistoria/components/vistoria/inspection-wizard-shell";
+import { photoEmissionBlocker, summarizePhotoSync } from "@/modules/torres-vistoria/draft/lib/local-photos";
 import { pdfService } from "@/modules/torres-vistoria/services/pdf-service";
 import {
   createExclusiveGate,
@@ -36,13 +37,16 @@ export function InspectionReportPage() {
     inspectionId,
     inspection,
     checklist,
-    photos,
+    photos: allPhotos,
+    confirmedPhotos: photos,
+    localReading,
     isLoadingAny: isLoading,
   } = useInspectionContext();
   const { company, settings } = useTenantContext();
   const { toast } = useToast();
   const [verificationCode, setVerificationCode] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const photoBlocker = photoEmissionBlocker(summarizePhotoSync(allPhotos), localReading);
   const emissionGateRef = useRef(createExclusiveGate());
 
   const laudoCompany = useMemo(() => companyToLaudoCompany(company as Company | null), [company]);
@@ -59,6 +63,10 @@ export function InspectionReportPage() {
 
   const handleGenerate = async () => {
     if (!inspection) return;
+    if (photoBlocker) {
+      toast(photoBlocker);
+      return;
+    }
     const blockers = getLaudoBlockerMessages(buildLaudoReadiness(inspection, checklist, photos));
     if (blockers.length > 0) {
       toast(blockers[0]);
@@ -100,20 +108,27 @@ export function InspectionReportPage() {
   }
 
   const reviewPanel = (
-    <LaudoReviewPanel
-      inspection={inspection}
-      checklist={checklist}
-      photos={photos}
-      company={laudoCompany}
-      settings={settings}
-      inspector={laudoInspector}
-      verificationCode={verificationCode}
-      generating={generating}
-      onGenerate={() => void handleGenerate()}
-      onFixItem={handleFixItem}
-      onFinish={handleFinish}
-      showFinishAction={!isWizardFlow}
-    />
+    <>
+      {photoBlocker && (
+        <p role="alert" className="mb-3 rounded-lg border border-warning bg-muted px-3 py-2.5 text-xs text-foreground">
+          {photoBlocker}
+        </p>
+      )}
+      <LaudoReviewPanel
+        inspection={inspection}
+        checklist={checklist}
+        photos={photos}
+        company={laudoCompany}
+        settings={settings}
+        inspector={laudoInspector}
+        verificationCode={verificationCode}
+        generating={generating}
+        onGenerate={() => void handleGenerate()}
+        onFixItem={handleFixItem}
+        onFinish={handleFinish}
+        showFinishAction={!isWizardFlow}
+      />
+    </>
   );
 
   if (isWizardFlow) {

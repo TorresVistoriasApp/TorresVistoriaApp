@@ -223,6 +223,27 @@ A suíte `runtime-role.integration.test.ts` prova, em banco temporário `torres_
 
 Se o runner verificar prefixos de bancos temporários, ele precisa conhecer o novo prefixo `rrole`.
 
+## Homologação do MFA com duas identidades (P1.5.3.7)
+
+`tests/server/torres-mfa-homologation.integration.test.ts` sobe a API pelo mesmo caminho do `main.ts`
+(`prepareApi`) e exige que a verificação do papel de execução **aprove sem nenhuma recusa**. Para isso usa dois
+papéis **temporários**, separados como em produção, e nunca o `torres_test`:
+
+| Papel | Variável | Uso | Atributos |
+|---|---|---|---|
+| `torres_homolog_mfa` | `TORRES_TEST_DATABASE_URL` | Cria e remove o banco temporário, aplica as migrations (dono) e só lê estado nas conferências | `LOGIN`, `CREATEDB`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `REPLICATION`; `VALID UNTIL` |
+| `torres_homolog_api` | `TORRES_TEST_API_DATABASE_URL` | Única identidade da API, sem troca de papel | `LOGIN`, membro de `torres_runtime` com `INHERIT TRUE, SET FALSE`; sem `CREATEDB` nem atributos administrativos; não é dono de nada; `VALID UNTIL` |
+
+- O banco temporário é fechado para PUBLIC (`REVOKE CONNECT, TEMPORARY`) e aberto só ao papel da API (`CONNECT`).
+- A suíte aborta se `has_database_privilege('torres_homolog_api', 'torres_dev', 'CONNECT')` não for falso.
+- As duas senhas são digitadas só em prompts ocultos; as URLs existem só no processo e são mascaradas no log.
+- **Limitação anterior:** com uma única credencial e `options=-c role=torres_runtime`, a verificação recusa
+  corretamente a conexão (`role_switched`), e a API precisava subir sem ela. O papel próprio da API elimina essa
+  exceção. A suíte do papel de execução (`runtime-role.integration.test.ts`) continua com uma credencial só e
+  documenta a mesma limitação.
+- Ao final, os dois papéis são removidos (`DROP ROLE`), depois de conferir que nenhum banco ou objeto pertence a
+  eles. Nenhuma senha fica registrada no repositório.
+
 ## Produção (futuro; nada disso está provisionado)
 
 - **Três papéis:**

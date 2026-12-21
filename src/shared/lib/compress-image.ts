@@ -83,7 +83,7 @@ async function encodeBitmapToWebP(
   return blobToWebPFile(blob, sourceName);
 }
 
-async function compressWithLibrary(file: File): Promise<File> {
+async function compressWithLibrary(file: File, signal?: AbortSignal): Promise<File> {
   const { default: imageCompression } = await import("browser-image-compression");
   const compressed = await imageCompression(file, {
     maxWidthOrHeight: MAX_DIMENSION,
@@ -94,17 +94,20 @@ async function compressWithLibrary(file: File): Promise<File> {
     initialQuality: DEFAULT_WEBP_QUALITY,
     alwaysKeepResolution: false,
     preserveExif: false,
+    // Encerra o worker: um cancelamento não pode deixar a decodificação ocupando o aparelho.
+    signal,
   });
 
   return blobToWebPFile(compressed, file.name);
 }
 
 /** Fallback local: redimensiona no draw e percorre a ladder de qualidade (máx. QUALITY_STEPS). */
-async function compressWithCanvas(source: File): Promise<File> {
+async function compressWithCanvas(source: File, signal?: AbortSignal): Promise<File> {
   const bitmap = await createImageBitmap(source);
   try {
     let last: File | null = null;
     for (const quality of QUALITY_STEPS) {
+      signal?.throwIfAborted();
       last = await encodeBitmapToWebP(bitmap, MAX_DIMENSION, quality, source.name);
       if (last.size <= MAX_OUTPUT_BYTES) return last;
     }
@@ -115,9 +118,9 @@ async function compressWithCanvas(source: File): Promise<File> {
 }
 
 /** Recodifica WebP já gerado se ainda passar do teto — tentativas finitas. */
-async function reduceWebpToLimit(file: File): Promise<File> {
+async function reduceWebpToLimit(file: File, signal?: AbortSignal): Promise<File> {
   if (file.size <= MAX_OUTPUT_BYTES) return file;
-  return compressWithCanvas(file);
+  return compressWithCanvas(file, signal);
 }
 
 async function convertHeicToJpeg(file: File): Promise<File> {
@@ -137,20 +140,25 @@ async function convertHeicToJpeg(file: File): Promise<File> {
  * Caminho principal: browser-image-compression em Web Worker.
  * Fallback: canvas com resize no draw e no máximo dois encodes.
  */
-export async function compressToWebP(file: File): Promise<File> {
+export async function compressToWebP(file: File, signal?: AbortSignal): Promise<File> {
   if (!isSupportedImageFile(file)) {
     throw new Error("Arquivo inválido. Selecione uma imagem JPEG, PNG ou WebP.");
   }
 
   try {
-    return await compressWithLibrary(file);
+    return await compressWithLibrary(file, signal);
   } catch {
-    return compressWithCanvas(file);
+    // Cancelada não é falha da biblioteca: não recomeçar pelo outro caminho.
+    signal?.throwIfAborted();
+    return compressWithCanvas(file, signal);
   }
 }
 
-/** Prepara qualquer imagem da câmera ou galeria para upload (sempre WebP recodificado, sem EXIF). */
-export async function preparePhotoForUpload(file: File): Promise<File> {
+/**
+ * Prepara qualquer imagem da câmera ou galeria para upload (sempre WebP recodificado, sem EXIF).
+ * `signal`: quem pediu desistiu (prazo, remoção); para na etapa seguinte.
+ */
+export async function preparePhotoForUpload(file: File, { signal }: { signal?: AbortSignal } = {}): Promise<File> {
   if (!isSupportedImageFile(file)) {
     throw new Error("Formato não suportado. Use JPEG, PNG ou WebP.");
   }
@@ -166,8 +174,9 @@ export async function preparePhotoForUpload(file: File): Promise<File> {
     }
   }
 
-  const webp = await compressToWebP(source);
-  const limited = await reduceWebpToLimit(webp);
+  signal?.throwIfAborted();
+  const webp = await compressToWebP(source, signal);
+  const limited = await reduceWebpToLimit(webp, signal);
   if (limited.size > MAX_OUTPUT_BYTES) {
     throw new Error(PHOTO_OVERSIZE_MESSAGE);
   }

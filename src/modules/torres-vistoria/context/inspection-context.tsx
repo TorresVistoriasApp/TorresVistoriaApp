@@ -9,12 +9,20 @@ import { useInspection } from "@/modules/torres-vistoria/hooks/use-inspection-de
 import { useInspectionPhotos } from "@/modules/torres-vistoria/hooks/use-photos";
 import type { ChecklistItem } from "@/modules/torres-vistoria/services/checklist-service";
 import type { InspectionDetail } from "@/modules/torres-vistoria/services/inspection-service";
+import type { LocalPhotosReport } from "@/modules/torres-vistoria/draft/lib/photo-outbox";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
 
 export interface InspectionContextValue {
   inspectionId: string;
   inspection: InspectionDetail | null;
+  /** Do servidor e deste aparelho, com o estado de cada uma em `local`. */
   photos: InspectionPhoto[];
+  /** Só as que o servidor confirmou: é o que entra em laudo e PDF. */
+  confirmedPhotos: InspectionPhoto[];
+  /** As fotos já enviadas não puderam ser carregadas. */
+  photosUnavailable: boolean;
+  /** Como está a leitura das fotos guardadas neste aparelho. */
+  localReading: Pick<LocalPhotosReport, "disk" | "inMemory">;
   checklist: ChecklistItem[];
   isLoading: boolean;
   isLoadingPhotos: boolean;
@@ -43,7 +51,10 @@ export function InspectionProvider({ inspectionId, children }: InspectionProvide
     () => ({
       inspectionId,
       inspection: inspectionQuery.data ?? null,
-      photos: photosQuery.data ?? [],
+      photos: photosQuery.photos,
+      confirmedPhotos: photosQuery.confirmed ?? [],
+      photosUnavailable: photosQuery.serverUnavailable,
+      localReading: photosQuery.localReading,
       checklist: checklistQuery.data ?? [],
       isLoading: inspectionQuery.isLoading,
       isLoadingPhotos: photosQuery.isLoading,
@@ -61,7 +72,10 @@ export function InspectionProvider({ inspectionId, children }: InspectionProvide
       inspectionQuery.isLoading,
       inspectionQuery.error,
       inspectionQuery.refetch,
-      photosQuery.data,
+      photosQuery.photos,
+      photosQuery.confirmed,
+      photosQuery.serverUnavailable,
+      photosQuery.localReading,
       photosQuery.isLoading,
       photosQuery.refetch,
       checklistQuery.data,

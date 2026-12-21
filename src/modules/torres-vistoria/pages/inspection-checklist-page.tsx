@@ -25,7 +25,7 @@ export function InspectionChecklistPage() {
     inspectionId,
     inspection,
     checklist: items,
-    photos,
+    confirmedPhotos,
     isLoadingChecklist: isLoading,
     isLoading: isLoadingInspection,
   } = useInspectionContext();
@@ -98,7 +98,7 @@ export function InspectionChecklistPage() {
       inspection={inspection}
       inspectionId={inspectionId}
       checklistItems={items}
-      photos={photos}
+      photos={confirmedPhotos}
       isLoadingChecklist={isLoading}
       wizardMode={isWizardFlow}
       isSaving={updateInspection.isPending}

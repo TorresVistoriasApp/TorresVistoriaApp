@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router-dom";
+import { PhotoSyncBadge } from "@/modules/torres-vistoria/components/photos/photo-sync-badge";
 import { useInspectionContext } from "@/modules/torres-vistoria/hooks/use-inspection-context";
 import { VistoriaStatusBadge } from "@/modules/torres-vistoria/components/vistoria/vistoria-status-badge";
 import { PermissionGuard } from "@/core/rbac/components/permission-guard";
@@ -190,7 +191,8 @@ export function InspectionDetailPage() {
           <CardContent>
             <div className="grid grid-cols-3 gap-2">
               {photos.slice(0, 6).map((photo) => (
-                <div key={photo.id} className="aspect-square overflow-hidden rounded-lg bg-muted">
+                <div key={photo.id} className="relative aspect-square overflow-hidden rounded-lg bg-muted">
+                  <PhotoSyncBadge photo={photo} className="absolute inset-x-1 bottom-1" />
                   {photo.public_url && (
                     <img
                       src={photo.public_url}

@@ -4,6 +4,8 @@ import { getErrorMessage } from "@/core/errors/app-error";
 
 /** Campos mínimos compatíveis com o schema original de inspection_photos. */
 export type LegacyPhotoInsertRow = {
+  /** UUID criado na captura. Ausente: o banco gera. */
+  id?: string;
   tenant_id: string;
   inspection_id: string;
   category: string;
@@ -43,6 +45,7 @@ export type ExtendedPhotoInsertRow = LegacyPhotoInsertRow & {
 
 export function toLegacyPhotoInsert(row: ExtendedPhotoInsertRow): LegacyPhotoInsertRow {
   return {
+    ...(row.id ? { id: row.id } : {}),
     tenant_id: row.tenant_id,
     inspection_id: row.inspection_id,
     category: row.category,

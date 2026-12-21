@@ -126,13 +126,36 @@ describe("login", () => {
   });
 });
 
-describe("login de conta com MFA (P1.5.3.1)", () => {
-  it("200 mfaRequired → mfa_required: nunca uma sessão; campo a mais ou resposta incompleta → invalid_response", async () => {
+describe("segundo fator (P1.5.3.6)", () => {
+  it("login 200 mfaRequired → sem sessão; resposta incompleta → invalid_response", async () => {
     const body = { authenticated: false, mfaRequired: true, mfaExpiresAt: "2026-12-16T20:00:00.000Z" };
-    const login = (response: unknown) => rejection(setup(() => json(200, response)).api.login({ email: "a@exemplo.test", password: "x" }));
-    expect(await login(body)).toMatchObject({ kind: "mfa_required", code: "MFA_REQUIRED" });
-    expect((await login({ authenticated: false })).kind).toBe("invalid_response");
-    expect((await login({ ...body, mfaRequired: false })).kind).toBe("invalid_response");
+    const login = (response: unknown) => setup(() => json(200, response)).api.login({ email: "a@exemplo.test", password: "x" });
+    expect(await login({ ...body, token: "nao-devia-vir" })).toEqual(body);
+    expect((await rejection(login({ authenticated: false }))).kind).toBe("invalid_response");
+    expect((await rejection(login({ ...body, mfaRequired: false }))).kind).toBe("invalid_response");
+  });
+
+  it.each([
+    ["totp", { code: "123456" }],
+    ["recovery_code", { recoveryCode: "123456" }],
+  ] as const)("verifyMfa %s: POST auth/mfa/verify com exatamente um campo; o código nunca vai na URL", async (type, body) => {
+    const { api, calls } = setup(() => json(200, { ...SESSION, mfaVerified: true }));
+    expect(await api.verifyMfa({ type, code: "123456" })).toMatchObject({ authenticated: true, mfaVerified: true });
+    expect(calls[0]!.url).toBe("/api/v1/vistoria/auth/mfa/verify");
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual(body);
+  });
+
+  it("verifyMfa: só uma sessão completa é sucesso; 401 MFA_INVALID → unauthorized, sem o código no erro", async () => {
+    expect((await rejection(setup(() => json(200, { authenticated: false })).api.verifyMfa({ type: "totp", code: "123456" }))).kind).toBe("invalid_response");
+    const error = await rejection(setup(() => json(401, envelope("MFA_INVALID", "Código inválido."))).api.verifyMfa({ type: "totp", code: "918273" }));
+    expect(error).toMatchObject({ kind: "unauthorized", code: "MFA_INVALID" });
+    expect(JSON.stringify(error) + error.message + error.stack).not.toContain("918273");
+  });
+
+  it("elevateMfa sem sessão aberta nesta aba: nem sai do navegador", async () => {
+    const { api, calls } = setup(() => json(200, {}));
+    expect((await rejection(api.elevateMfa({ type: "totp", code: "123456" }))).kind).toBe("session_changed");
+    expect(calls).toHaveLength(0);
   });
 });
 

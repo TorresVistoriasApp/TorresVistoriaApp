@@ -2,11 +2,44 @@ import { offlineStoreFor } from "@/modules/torres-vistoria/draft/lib/offline-sto
 import { assertSender } from "@/modules/torres-vistoria/draft/lib/operation-session";
 import type { StorageContext } from "@/shared/lib/session-storage";
 import { syncLogger } from "@/modules/torres-vistoria/draft/lib/sync-logger";
-import { photoService } from "@/modules/torres-vistoria/services/photo-service";
+import { flushPhotos, sendPhoto, type PhotoBackend } from "@/modules/torres-vistoria/draft/lib/photo-outbox";
+import { photoService, type InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
 import { inspectionService } from "@/modules/torres-vistoria/services/inspection-service";
 import type { VistoriaUpdateInput } from "@/modules/torres-vistoria/schemas/vistoria";
 
-const flushOfflineQueueInflight = new Set<string>();
+/** Envio das fotos pelo provedor atual. É o único ponto da caixa de saída que o conhece. */
+export function photoBackendFor(context: StorageContext): PhotoBackend<InspectionPhoto> {
+  return {
+    send: (photo, signal) =>
+      photoService.upload(new File([photo.blob], photo.fileName, { type: photo.mimeType }), {
+        photoId: photo.photoId,
+        tenantId: photo.tenantId,
+        inspectionId: photo.inspectionId,
+        category: photo.category,
+        latitude: photo.latitude,
+        longitude: photo.longitude,
+        gpsAccuracy: photo.gpsAccuracy,
+        uploadedBy: photo.uploadedBy,
+        metadata: { sortOrder: photo.position ?? undefined, ...photo.metadata, capturedAt: photo.metadata?.capturedAt ?? photo.createdAt },
+        assertSession: () => assertSender(context),
+        signal,
+      }),
+    reconcile: async (photo) => {
+      await assertSender(context);
+      return photoService.reconcile(photo);
+    },
+    discard: async ({ photoId, tenantId, inspectionId, category }) => {
+      await assertSender(context);
+      if (photoId) await photoService.discardUpload({ photoId, tenantId, inspectionId, category });
+    },
+  };
+}
+
+export const sendStoredPhoto = (context: StorageContext, id: string, options?: { steal?: boolean }) =>
+  sendPhoto(context, id, photoBackendFor(context), options);
+
+/** Só as fotos cuja espera já venceu, ou todas (`force`). */
+export const flushPendingPhotos = (context: StorageContext, options?: { force?: boolean }) => flushPhotos(context, photoBackendFor(context), options);
 
 export async function queueInspectionUpdate(
   context: StorageContext,
@@ -59,46 +92,9 @@ export async function flushOfflineQueue(
   }
 
   if (!context.isCurrent()) return { synced, failed };
-  const inflightPhotoIds = flushOfflineQueueInflight;
-  const photos = await offlineStore.listPhotoUploads();
-  for (const pending of photos) {
-    if (!context.isCurrent()) return { synced, failed };
-    if (inflightPhotoIds.has(pending.id)) continue;
-    inflightPhotoIds.add(pending.id);
-    const claimed = await offlineStore.tryClaimPhotoUpload(pending.id);
-    if (!claimed) {
-      inflightPhotoIds.delete(pending.id);
-      continue;
-    }
-    try {
-      const file = new File([claimed.blob], claimed.fileName, { type: claimed.mimeType });
-      await photoService.upload(file, {
-        tenantId: claimed.tenantId,
-        inspectionId: claimed.inspectionId,
-        category: claimed.category,
-        latitude: claimed.latitude,
-        longitude: claimed.longitude,
-        gpsAccuracy: claimed.gpsAccuracy,
-        uploadedBy: claimed.uploadedBy,
-        assertSession,
-      });
-      await offlineStore.removePhotoUpload(claimed.id);
-      synced += 1;
-      syncLogger.info("Foto sincronizada", {
-        inspectionId: claimed.inspectionId,
-        category: claimed.category,
-      });
-    } catch (error) {
-      failed += 1;
-      await offlineStore.releasePhotoUploadClaim(claimed.id);
-      syncLogger.error("Falha ao sincronizar foto", {
-        id: claimed.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      inflightPhotoIds.delete(pending.id);
-    }
-  }
+  const photos = await flushPendingPhotos(context, { force: true });
+  synced += photos.synced;
+  failed += photos.failed;
 
   if (!context.isCurrent()) return { synced, failed };
   const remaining = await offlineStore.countPending();

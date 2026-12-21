@@ -63,11 +63,11 @@ describe("Fase N — ciclo de vida das fotos (contrato)", () => {
     expect(service).toContain("assertPurgePhotoSetIsOwned");
   });
 
-  it("fila offline só remove o item após upload e evita flush paralelo do mesmo id", () => {
-    const queue = readRepo("src/modules/torres-vistoria/draft/lib/sync-queue.ts");
-    expect(queue).toContain("flushOfflineQueueInflight");
-    expect(queue).toContain("tryClaimPhotoUpload");
-    expect(queue).toContain("releasePhotoUploadClaim");
-    expect(queue.indexOf("photoService.upload")).toBeLessThan(queue.indexOf("removePhotoUpload"));
+  // O comportamento (disco antes da rede, retenção, repetição sem duplicar) é coberto por
+  // tests/unit/modules/torres-vistoria/photos/photo-persistence.test.ts.
+  it("caixa de saída das fotos não conhece provedor: nada dela importa Supabase", () => {
+    for (const file of ["photo-outbox.ts", "offline-store.ts"]) {
+      expect(readRepo(`src/modules/torres-vistoria/draft/lib/${file}`), file).not.toMatch(/from "[^"]*(supabase|photo-service)[^"]*"/);
+    }
   });
 });

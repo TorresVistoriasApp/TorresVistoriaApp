@@ -135,7 +135,7 @@ const operations: Array<[string, () => Promise<unknown>]> = [
     (await import("@/modules/torres-vistoria/draft/services/draft-service")).draftService.createEmptyDraft({
       tenantId: TENANT, inspectorId: "a", platformServiceId: "s", idempotencyKey: "k",
     })],
-  ["excluir rascunho", async () => (await import("@/modules/torres-vistoria/draft/services/draft-service")).draftService.deleteDraft(INSPECTION)],
+  ["excluir rascunho", async () => (await import("@/modules/torres-vistoria/draft/services/draft-service")).draftService.deleteDraft(INSPECTION, [row.id])],
   ["limpar rascunhos vencidos", async () => (await import("@/modules/torres-vistoria/draft/services/draft-service")).draftService.cleanupExpiredDrafts()],
   ["recalcular conclusão", async () =>
     (await import("@/modules/torres-vistoria/draft/services/draft-service")).draftService.updateCompletionPercent(INSPECTION)],

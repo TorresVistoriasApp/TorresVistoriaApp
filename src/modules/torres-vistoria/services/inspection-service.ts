@@ -8,6 +8,8 @@ import { invokeCreateReport } from "@/modules/torres-vistoria/services/create-re
 import type { VistoriaInput } from "@/modules/torres-vistoria/schemas/vistoria";
 import type { InspectionStatus } from "@/modules/torres-vistoria/domain/enums";
 import { photoService, type InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
+import { assertNoPendingPhotos, reconcilePhotos } from "@/modules/torres-vistoria/draft/lib/photo-outbox";
+import { currentStorageContext } from "@/shared/lib/session-storage";
 
 async function withInspectionPurpose<T extends Partial<VistoriaInput>>(data: T): Promise<T> {
   if (!data.inspection_type_id) return data;
@@ -243,6 +245,10 @@ export const inspectionService = {
   async softDelete(id: string): Promise<void> {
     try {
       const sameSession = captureSession();
+      const context = currentStorageContext();
+      await reconcilePhotos(context, { reconcile: photoService.reconcile }, id);
+      await assertNoPendingPhotos(context, id);
+      sameSession();
       await photoService.purgeInspectionPhotoObjects(id);
       sameSession();
       const { error } = await mutations.inspections.softDelete(id);

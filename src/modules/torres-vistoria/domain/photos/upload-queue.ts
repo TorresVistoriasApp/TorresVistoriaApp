@@ -1,4 +1,4 @@
-function createLimiter(maxConcurrent: number) {
+export function createLimiter(maxConcurrent: number) {
   let active = 0;
   const waitQueue: Array<() => void> = [];
 
@@ -33,6 +33,9 @@ function createLimiter(maxConcurrent: number) {
 
 /** Compressão em worker — no máximo 2 fotos ao mesmo tempo. */
 export const runPhotoPrepare = createLimiter(2);
+
+/** Fotos do aparelho em envio (compressão + rede). Quem espera a vez continua "salva no aparelho". */
+export const runPhotoSend = createLimiter(2);
 
 /** Uploads de rede — separado da compressão para a próxima foto já ir preparando. */
 export const runPhotoUpload = createLimiter(2);

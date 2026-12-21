@@ -3,10 +3,12 @@ import type {
   TorresAuthOperation,
   TorresAuthState,
   TorresLoginInput,
+  TorresMfaChallenge,
+  TorresMfaProof,
   TorresRequestOptions,
 } from "@/core/auth/torres";
 import { createTorresIdentityLoader, type TorresIdentityLoader } from "@/app/torres/torres-identity";
-import type { TorresAuthApi, TorresSelectableTenant } from "@/infra/torres-api";
+import type { TorresAuthApi, TorresMfaElevation, TorresSelectableTenant } from "@/infra/torres-api";
 import { settleTorresExits } from "@/app/torres/torres-local-data";
 import { openTorresStorage, suspendTorresStorage } from "@/shared/lib/session-storage";
 import type { TorresAuthRuntime } from "@/app/torres/torres-auth-runtime";
@@ -35,12 +37,19 @@ import type { TorresAuthRuntime } from "@/app/torres/torres-auth-runtime";
 
 export interface TorresAuthSnapshot {
   readonly state: TorresAuthState;
-  /** Escrita em andamento (`login`, `switch_tenant`, `logout`) ou `null`. */
+  /** Escrita em andamento (`login`, `verify_mfa`, `switch_tenant`, `logout`) ou `null`. */
   readonly pendingOperation: TorresAuthOperation | null;
+  /** Login à espera do segundo fator (ainda sem sessão) ou `null`. */
+  readonly mfaChallenge: TorresMfaChallenge | null;
 }
 
 export interface TorresAuthActions {
   login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresAuthState>;
+  /** Segundo fator do login pendente. */
+  verifyMfa(proof: TorresMfaProof, options?: TorresRequestOptions): Promise<TorresAuthState>;
+  cancelMfa(): void;
+  /** Segundo fator recente da sessão desta aba (cliente HTTP real). Quem decide se ele vale é o servidor, a cada operação. */
+  elevateMfa(proof: TorresMfaProof, options?: TorresRequestOptions): Promise<TorresMfaElevation>;
   logout(options?: TorresRequestOptions): Promise<TorresAuthState>;
   switchTenant(tenantId: string, options?: TorresRequestOptions): Promise<TorresAuthState>;
   revalidate(options?: TorresRequestOptions): Promise<TorresAuthState>;
@@ -51,7 +60,7 @@ export interface TorresAuthActions {
 }
 
 /** O que o provider usa do cliente HTTP real (`createTorresAuthApi()`). */
-export type TorresTenantsApi = Pick<TorresAuthApi, "listTenants" | "getIdentity">;
+export type TorresTenantsApi = Pick<TorresAuthApi, "listTenants" | "getIdentity" | "elevateMfa">;
 
 /** Alvos de eventos do navegador (no provider: `window` e `document`). */
 export interface TorresBrowserEnv {
@@ -93,13 +102,15 @@ export function createTorresAuthBindings(runtime: TorresAuthRuntime, tenantsApi:
   let snapshot: TorresAuthSnapshot = Object.freeze({
     state: controller.getState(),
     pendingOperation: controller.getPendingOperation(),
+    mfaChallenge: controller.getMfaChallenge(),
   });
 
   function getSnapshot(): TorresAuthSnapshot {
     const state = controller.getState();
     const pendingOperation = controller.getPendingOperation();
-    if (state !== snapshot.state || pendingOperation !== snapshot.pendingOperation) {
-      snapshot = Object.freeze({ state, pendingOperation });
+    const mfaChallenge = controller.getMfaChallenge();
+    if (state !== snapshot.state || pendingOperation !== snapshot.pendingOperation || mfaChallenge !== snapshot.mfaChallenge) {
+      snapshot = Object.freeze({ state, pendingOperation, mfaChallenge });
     }
     return snapshot;
   }
@@ -125,6 +136,9 @@ export function createTorresAuthBindings(runtime: TorresAuthRuntime, tenantsApi:
 
   const actions: TorresAuthActions = Object.freeze({
     login: (input: TorresLoginInput, options?: TorresRequestOptions) => tracked(() => controller.login(input, options)),
+    verifyMfa: (proof: TorresMfaProof, options?: TorresRequestOptions) => tracked(() => controller.verifyMfa(proof, options)),
+    cancelMfa: () => controller.cancelMfa(),
+    elevateMfa: (proof: TorresMfaProof, options?: TorresRequestOptions) => tenantsApi.elevateMfa(proof, options),
     logout: (options?: TorresRequestOptions) => tracked(() => controller.logout(options)),
     switchTenant: (tenantId: string, options?: TorresRequestOptions) => tracked(() => controller.switchTenant(tenantId, options)),
     revalidate: (options?: TorresRequestOptions) => controller.revalidate(options),

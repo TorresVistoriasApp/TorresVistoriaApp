@@ -4,10 +4,14 @@ import {
   TorresAuthBusyError,
   TorresAuthNotAuthenticatedError,
   TorresAuthSessionNotConfirmedError,
+  TORRES_MFA_LOGIN_MAX_ATTEMPTS,
+  TorresMfaChallengeEndedError,
   type TorresAuthState,
   type TorresLoginInput,
   type TorresAuthPort,
   type TorresSessionResponse,
+  type TorresMfaProof,
+  type TorresMfaRequired,
   type TorresSessionView,
   type TorresTenantSwitchResult,
 } from "@/core/auth/torres";
@@ -57,7 +61,8 @@ function fakeApi() {
     getSession: [] as Pending<TorresSessionResponse>[],
     switchTenant: [] as (Pending<TorresTenantSwitchResult> & { tenantId: string })[],
     logout: [] as Pending<void>[],
-    login: [] as (Pending<TorresSessionView> & { input: TorresLoginInput })[],
+    login: [] as (Pending<TorresSessionView | TorresMfaRequired> & { input: TorresLoginInput })[],
+    verifyMfa: [] as (Pending<TorresSessionView> & { proof: TorresMfaProof })[],
   };
   const wire = <T>(signal: AbortSignal | undefined, list: Pending<T>[], extra: object = {}) =>
     new Promise<T>((resolve, reject) => {
@@ -71,6 +76,7 @@ function fakeApi() {
     switchTenant: vi.fn((tenantId: string, options) => wire(options?.signal, pending.switchTenant, { tenantId })),
     logout: vi.fn((options) => wire(options?.signal, pending.logout)),
     login: vi.fn((input: TorresLoginInput, options) => wire(options?.signal, pending.login, { input })),
+    verifyMfa: vi.fn((proof: TorresMfaProof, options) => wire(options?.signal, pending.verifyMfa, { proof })),
   };
   return { api, pending };
 }
@@ -716,5 +722,143 @@ describe("login (P1.4.3.4b.1)", () => {
     await stale;
     expect(await during).toMatchObject({ status: "authenticated", session: { activeTenantId: TENANT_B } });
     expect(controller.getState()).toMatchObject({ status: "authenticated", session: { activeTenantId: TENANT_B } });
+  });
+});
+
+describe("login com segundo fator (P1.5.3.6)", () => {
+  const CODE: TorresMfaProof = { type: "totp", code: "918273" };
+  const required = (ms = 300_000): TorresMfaRequired => ({ authenticated: false, mfaRequired: true, mfaExpiresAt: new Date(Date.now() + ms).toISOString() });
+
+  /** Senha aceita, esperando o código. */
+  async function challenged(ms?: number) {
+    const s = setup();
+    const started = s.controller.start();
+    s.pending.getSession.shift()!.resolve({ authenticated: false });
+    await started;
+    const login = s.controller.login({ email: "a@x.test", password: "senha" });
+    s.pending.login.shift()!.resolve(required(ms));
+    await login;
+    return s;
+  }
+  const rejected = async (s: Awaited<ReturnType<typeof challenged>>, kind: string) => {
+    const verify = s.controller.verifyMfa(CODE);
+    s.pending.verifyMfa.shift()!.reject(new FakeApiError(kind));
+    return verify.then(() => null, (error: unknown) => error);
+  };
+
+  it("senha aceita: desafio pendente, estado continua não autenticado e nada é consultado", async () => {
+    const s = await challenged();
+    expect(s.controller.getMfaChallenge()).toEqual({ expiresAt: expect.any(String) });
+    expect(s.controller.getState()).toEqual({ status: "unauthenticated", lastError: null });
+    expect(s.api.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("código aceito: só getSession() autentica; até lá, não autenticado; o código não é guardado", async () => {
+    const s = await challenged();
+    const verify = s.controller.verifyMfa(CODE);
+    expect(s.controller.getPendingOperation()).toBe("verify_mfa");
+    s.pending.verifyMfa.shift()!.resolve(session({ mfaVerified: true }));
+    await flush();
+    expect(s.controller.getState().status).toBe("unauthenticated");
+    s.pending.getSession.shift()!.resolve(session({ mfaVerified: true }));
+    expect((await verify).status).toBe("authenticated");
+    expect(s.controller.getMfaChallenge()).toBeNull();
+    expect(JSON.stringify(s.controller.getState())).not.toContain(CODE.code);
+  });
+
+  it("código errado: o desafio continua, sem consultar a sessão; o certo entra depois", async () => {
+    const s = await challenged();
+    const before = s.controller.getMfaChallenge();
+    expect(await rejected(s, "unauthorized")).toMatchObject({ kind: "unauthorized" });
+    expect(s.controller.getMfaChallenge()).toBe(before);
+    expect(s.api.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("recusa depois do prazo: desafio encerrado como expirado", async () => {
+    const s = await challenged(-1);
+    expect(await rejected(s, "unauthorized")).toMatchObject({ name: "TorresMfaChallengeEndedError", reason: "expired" });
+    expect(s.controller.getMfaChallenge()).toBeNull();
+    await expect(s.controller.verifyMfa(CODE)).rejects.toBeInstanceOf(TorresMfaChallengeEndedError);
+    expect(s.api.verifyMfa).toHaveBeenCalledTimes(1);
+  });
+
+  it("limite de tentativas do desafio: encerrado na última; 429 e 503 não contam", async () => {
+    const s = await challenged();
+    expect(await rejected(s, "rate_limited")).toMatchObject({ kind: "rate_limited" });
+    expect(await rejected(s, "unavailable")).toMatchObject({ kind: "unavailable" });
+    for (let i = 1; i < TORRES_MFA_LOGIN_MAX_ATTEMPTS; i += 1) expect(await rejected(s, "unauthorized")).toMatchObject({ kind: "unauthorized" });
+    expect(s.controller.getMfaChallenge()).not.toBeNull();
+    expect(await rejected(s, "unauthorized")).toMatchObject({ reason: "too_many_attempts" });
+    expect(s.controller.getMfaChallenge()).toBeNull();
+  });
+
+  it.each(["network", "server", "invalid_response"])("%s na verificação: resultado desconhecido → pergunta ao servidor e publica o que ele disser", async (kind) => {
+    for (const created of [true, false]) {
+      const s = await challenged();
+      const verify = s.controller.verifyMfa(CODE).catch((error: unknown) => error);
+      s.pending.verifyMfa.shift()!.reject(new FakeApiError(kind));
+      await flush();
+      s.pending.getSession.shift()!.resolve(created ? session() : { authenticated: false });
+      expect(await verify).toMatchObject({ kind });
+      expect(s.controller.getState().status).toBe(created ? "authenticated" : "unauthenticated");
+      expect(s.controller.getMfaChallenge() === null).toBe(created);
+    }
+  });
+
+  it("aceito mas sem sessão confirmada: não autentica e volta ao login", async () => {
+    const s = await challenged();
+    const verify = s.controller.verifyMfa(CODE);
+    s.pending.verifyMfa.shift()!.resolve(session());
+    await flush();
+    s.pending.getSession.shift()!.resolve({ authenticated: false });
+    await expect(verify).rejects.toBeInstanceOf(TorresAuthSessionNotConfirmedError);
+    expect(s.controller.getState().status).toBe("unauthenticated");
+    expect(s.controller.getMfaChallenge()).toBeNull();
+  });
+
+  it("revalidação (voltar do aplicativo autenticador) preserva o desafio; sessão de outra aba o encerra", async () => {
+    const s = await challenged();
+    let revalidation = s.controller.revalidate();
+    s.pending.getSession.shift()!.resolve({ authenticated: false });
+    await revalidation;
+    expect(s.controller.getMfaChallenge()).not.toBeNull();
+    revalidation = s.controller.revalidate();
+    s.pending.getSession.shift()!.resolve(session());
+    await revalidation;
+    expect(s.controller.getMfaChallenge()).toBeNull();
+  });
+
+  it("cancelar avisa os ouvintes e volta ao login; durante a verificação não tem efeito; um código por vez", async () => {
+    const s = await challenged();
+    const verify = s.controller.verifyMfa(CODE).catch(() => undefined);
+    s.controller.cancelMfa();
+    expect(s.controller.getMfaChallenge()).not.toBeNull();
+    await expect(s.controller.verifyMfa(CODE)).rejects.toBeInstanceOf(TorresAuthBusyError);
+    s.pending.verifyMfa.shift()!.reject(new FakeApiError("unauthorized"));
+    await verify;
+    const listener = vi.fn();
+    s.controller.subscribe(listener);
+    s.controller.cancelMfa();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(s.controller.getMfaChallenge()).toBeNull();
+  });
+
+  it("novo login descarta o desafio anterior, mesmo recusado", async () => {
+    const s = await challenged();
+    const login = s.controller.login({ email: "b@x.test", password: "outra" }).catch(() => undefined);
+    expect(s.controller.getMfaChallenge()).toBeNull();
+    s.pending.login.shift()!.reject(new FakeApiError("unauthorized"));
+    await login;
+    expect(s.controller.getMfaChallenge()).toBeNull();
+  });
+
+  it("página descartada durante a verificação: a resposta atrasada não publica nada", async () => {
+    const s = await challenged();
+    const verify = s.controller.verifyMfa(CODE).catch(() => undefined);
+    s.states.length = 0;
+    s.controller.dispose();
+    await verify;
+    expect(s.states).toEqual([]);
+    expect(s.controller.getState().status).toBe("unauthenticated");
   });
 });

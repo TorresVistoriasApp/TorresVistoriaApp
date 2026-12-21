@@ -98,6 +98,7 @@ export function createTorresAuthRuntime(options: TorresAuthRuntimeOptions = {}):
   const api: TorresAuthPort = {
     getSession: (request) => port.getSession(request),
     login: (input, request) => port.login(input, request),
+    verifyMfa: (proof, request) => port.verifyMfa(proof, request),
     switchTenant: (tenantId, request) => port.switchTenant(tenantId, request),
     logout: (request) => recordTorresExit(() => port.logout(request)),
   };

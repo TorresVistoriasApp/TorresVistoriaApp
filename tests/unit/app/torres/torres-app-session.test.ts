@@ -89,6 +89,7 @@ describe("toAppContexts", () => {
   it("MFA: nenhuma ação conclui ou dispensa a verificação", async () => {
     const { auth } = toAppContexts({ session, identity }, actions);
     await expect(auth.completeMfa("000000")).rejects.toThrow(/não está disponível/);
+    // O segundo fator do login acontece antes da sessão (torres-mfa.test.ts).
     await expect(auth.completeMfaEnrollment()).rejects.toThrow(/não está disponível/);
     await expect(auth.resetPassword("a@exemplo.test")).rejects.toThrow(/não está disponível/);
   });

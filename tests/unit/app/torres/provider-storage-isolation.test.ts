@@ -105,6 +105,7 @@ async function torresSession() {
   const port = {
     getSession: vi.fn(async () => member(TENANT_A)),
     login: vi.fn(async () => member(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string) => ({ activeTenantId: tenantId, ...EXPIRES })),
     logout: vi.fn(async () => undefined),
   } satisfies TorresAuthPort;

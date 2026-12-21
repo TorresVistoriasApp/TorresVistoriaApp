@@ -185,7 +185,7 @@ describe("contrato do frontend com o backend real", () => {
     expect((await rejection(s.api.getIdentity())).kind).toBe("unauthorized");
   });
 
-  it("conta com MFA: a resposta real do backend vira mfa_required, e nenhuma sessão é criada", async () => {
+  it("conta com MFA: a resposta real do backend é aceita pelo schema do frontend, e nenhuma sessão é criada", async () => {
     const s = await setup();
     s.setLogin(async () => ({
       ok: false,
@@ -193,7 +193,7 @@ describe("contrato do frontend com o backend real", () => {
       challenge: { token: { reveal: () => "A".repeat(43) }, expiresAt: new Date(Date.now() + 60_000) },
       rehash: "not_needed",
     }) as unknown as LoginResult);
-    expect((await rejection(s.api.login({ email: "conta@exemplo.test", password: "x" }))).kind).toBe("mfa_required");
+    expect(await s.api.login({ email: "conta@exemplo.test", password: "x" })).toMatchObject({ authenticated: false, mfaRequired: true });
     expect(s.jar.has(COOKIE)).toBe(false);
     expect(await s.api.getSession()).toEqual({ authenticated: false });
   });

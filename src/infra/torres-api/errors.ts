@@ -36,8 +36,6 @@ export type TorresApiErrorKind =
   | "network"
   /** Cancelada pelo chamador (`AbortSignal`). */
   | "aborted"
-  /** Login: senha aceita, mas a conta exige o segundo fator. NENHUMA sessão foi criada. */
-  | "mfa_required"
   /** Resposta 2xx fora do contrato esperado. */
   | "invalid_response";
 
@@ -53,7 +51,6 @@ const DEFAULT_MESSAGES: Record<TorresApiErrorKind, string> = {
   http: "Não foi possível concluir a operação.",
   network: "Não foi possível comunicar com o servidor. Verifique sua conexão e tente novamente.",
   aborted: "Operação cancelada.",
-  mfa_required: "Esta conta exige verificação em duas etapas.",
   invalid_response: "Resposta inesperada do servidor.",
 };
 
@@ -107,6 +104,10 @@ export class TorresApiError extends AppError {
 export function isTorresApiError(error: unknown): error is TorresApiError {
   return error instanceof TorresApiError;
 }
+
+/** A operação exige segundo fator recente nesta sessão. Ela não foi executada. */
+export const isMfaElevationRequired = (error: unknown): boolean =>
+  isTorresApiError(error) && error.kind === "forbidden" && error.code === "MFA_ELEVATION_REQUIRED";
 
 /** Tipo do erro a partir do status HTTP. */
 export function kindForStatus(status: number): TorresApiErrorKind {

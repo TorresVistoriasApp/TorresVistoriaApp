@@ -38,6 +38,7 @@ function fakeApi(responses: TorresSessionResponse[]) {
   const api = {
     getSession: vi.fn(async () => (queue.length > 1 ? queue.shift()! : queue[0]!)),
     login: vi.fn(async () => session(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string) => ({
       activeTenantId: tenantId,
       idleExpiresAt: "2026-12-07T20:00:00.000Z",

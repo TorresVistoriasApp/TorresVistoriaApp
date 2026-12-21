@@ -15,7 +15,7 @@ export {
   type TorresApiRequestOptions,
 } from "@/infra/torres-api/http-client";
 export { currentTorresSession, EXPECTED_SESSION_HEADER, onTorresSessionMismatch, type TorresRequestSession } from "@/infra/torres-api/session-binding";
-export { isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api/errors";
+export { isMfaElevationRequired, isTorresApiError, TorresApiError, type TorresApiErrorKind } from "@/infra/torres-api/errors";
 export {
   createTorresAuthApi,
   torresIdentitySchema,
@@ -23,6 +23,8 @@ export {
   torresTenantListSchema,
   VISTORIA_LOGIN_PATH,
   VISTORIA_LOGOUT_PATH,
+  VISTORIA_MFA_ELEVATION_PATH,
+  VISTORIA_MFA_VERIFY_PATH,
   VISTORIA_SESSION_ACTIVE_TENANT_PATH,
   VISTORIA_SESSION_IDENTITY_PATH,
   VISTORIA_SESSION_PATH,
@@ -32,6 +34,9 @@ export {
   type TorresAuthenticatedSession,
   type TorresIdentity,
   type TorresLoginInput,
+  type TorresMfaElevation,
+  type TorresMfaProof,
+  type TorresMfaRequired,
   type TorresSelectableTenant,
   type TorresSession,
   type TorresTenantList,

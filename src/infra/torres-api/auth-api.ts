@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { TorresApiError } from "@/infra/torres-api/errors";
 import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/http-client";
 
 /**
@@ -9,6 +8,13 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  * - POST /api/v1/vistoria/auth/login   corpo `{ email, password }` (nenhum outro
  *   campo) → 200 estado da sessão + cookie; 401 `INVALID_CREDENTIALS` para
  *   QUALQUER falha de credencial; 400; 403 (CSRF); 429 com `Retry-After`; 503.
+ *   Conta com MFA: 200 `{ authenticated: false, mfaRequired: true, mfaExpiresAt }`,
+ *   sem sessão, e o desafio num cookie `HttpOnly`.
+ * - POST /api/v1/vistoria/auth/mfa/verify (P1.5.2.4) corpo `{ code }` OU
+ *   `{ recoveryCode }` → 200 estado da sessão + cookie; 401 `MFA_INVALID` igual para
+ *   código errado, desafio expirado, ausente ou esgotado; 429; 503.
+ * - POST /api/v1/vistoria/session/mfa/elevation (P1.5.2.5.3), mesmo corpo → 200
+ *   `{ elevation: { expiresAt, recoveryCodesRemaining } }`; 403 `MFA_INVALID`; 401; 429; 503.
  * - POST /api/v1/vistoria/auth/logout  corpo `{}` → 204 SEMPRE (idempotente).
  * - GET  /api/v1/vistoria/session      → 200 `{ authenticated: false }` ou o estado.
  * - GET  /api/v1/vistoria/session/tenants (P1.4.3.1/P1.4.3.2) → 200
@@ -27,6 +33,10 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
 
 export const VISTORIA_LOGIN_PATH = "/vistoria/auth/login";
 export const VISTORIA_LOGOUT_PATH = "/vistoria/auth/logout";
+/** P1.5.2.4: segundo fator do login. */
+export const VISTORIA_MFA_VERIFY_PATH = "/vistoria/auth/mfa/verify";
+/** P1.5.2.5.3: segundo fator recente da sessão atual. */
+export const VISTORIA_MFA_ELEVATION_PATH = "/vistoria/session/mfa/elevation";
 export const VISTORIA_SESSION_PATH = "/vistoria/session";
 /** P1.4.3.2: empresas que a sessão pode selecionar (lista decidida só pelo backend, a partir da sessão). */
 export const VISTORIA_SESSION_TENANTS_PATH = "/vistoria/session/tenants";
@@ -122,14 +132,35 @@ export interface TorresLoginInput {
   password: string;
 }
 
+/** Segundo fator: exatamente um código por requisição. */
+export interface TorresMfaProof {
+  type: "totp" | "recovery_code";
+  code: string;
+}
+
+/** Senha aceita, falta o segundo fator: nenhuma sessão foi criada. */
+export type TorresMfaRequired = z.infer<typeof mfaRequiredSchema>;
+
+export interface TorresMfaElevation {
+  expiresAt: string;
+  /** `null` quando a prova foi o autenticador. */
+  recoveryCodesRemaining: number | null;
+}
+
 export interface TorresAuthApi {
   /**
    * Cria a sessão (cookie definido pelo backend). Lança `TorresApiError`:
    * `unauthorized` (credenciais inválidas, sem distinguir o motivo),
-   * `mfa_required` (senha aceita, falta o segundo fator; nenhuma sessão criada),
    * `rate_limited` (com `retryAfterSeconds`), `unavailable`, `forbidden`, `network`...
    */
-  login(input: TorresLoginInput, options?: { signal?: AbortSignal }): Promise<TorresAuthenticatedSession>;
+  login(input: TorresLoginInput, options?: { signal?: AbortSignal }): Promise<TorresAuthenticatedSession | TorresMfaRequired>;
+  /** Conclui o login com o segundo fator e cria a sessão. `unauthorized` não distingue código errado de desafio encerrado. */
+  verifyMfa(proof: TorresMfaProof, options?: { signal?: AbortSignal }): Promise<TorresAuthenticatedSession>;
+  /**
+   * Segundo fator recente da sessão DESTA aba, que precisa estar aberta: resposta de
+   * sessão anterior é descartada (`session_changed`). Código recusado: `forbidden` (`MFA_INVALID`).
+   */
+  elevateMfa(proof: TorresMfaProof, options?: { signal?: AbortSignal }): Promise<TorresMfaElevation>;
   /**
    * Encerra a sessão atual. Resolve SOMENTE com a confirmação do backend (204).
    * Falha de rede ou erro HTTP → lança: o chamador não deve considerar a
@@ -171,18 +202,30 @@ export interface TorresAuthApi {
 const parseSession = (body: unknown): TorresSession => torresSessionSchema.parse(body);
 const parseTenantList = (body: unknown): TorresTenantList => torresTenantListSchema.parse(body);
 const parseIdentity = (body: unknown): TorresIdentity => torresIdentitySchema.parse(body);
-/**
- * Login de conta com MFA (P1.5.2.4): senha aceita, nenhuma sessão criada. A
- * conclusão com o código pertence à P1.5.3.6; até lá o login é recusado aqui
- * com `mfa_required`, sem tratar o usuário como autenticado.
- */
 const mfaRequiredSchema = z.object({
   authenticated: z.literal(false),
   mfaRequired: z.literal(true),
   mfaExpiresAt: z.iso.datetime({ offset: true }),
 });
-const parseLogin = (body: unknown): TorresAuthenticatedSession | "mfa_required" =>
-  mfaRequiredSchema.safeParse(body).success ? "mfa_required" : authenticatedSessionSchema.parse(body);
+const loginResponseSchema = z.union([authenticatedSessionSchema, mfaRequiredSchema]);
+const parseLogin = (body: unknown): TorresAuthenticatedSession | TorresMfaRequired => loginResponseSchema.parse(body);
+const parseAuthenticated = (body: unknown): TorresAuthenticatedSession => authenticatedSessionSchema.parse(body);
+
+const elevationResponseSchema = z.object({
+  elevation: z.object({
+    expiresAt: z.iso.datetime({ offset: true }),
+    recoveryCodesRemaining: z.number().int().min(0).nullable(),
+  }),
+});
+const parseElevation = (body: unknown): TorresMfaElevation => elevationResponseSchema.parse(body).elevation;
+
+/** Corpo com exatamente o campo da prova (o backend recusa os dois juntos ou qualquer outro). */
+function proofBody(proof: TorresMfaProof): { code: string } | { recoveryCode: string } {
+  if (typeof proof?.code !== "string") throw new TypeError("O segundo fator exige o código como texto.");
+  if (proof.type === "totp") return { code: proof.code };
+  if (proof.type === "recovery_code") return { recoveryCode: proof.code };
+  throw new TypeError("Tipo de segundo fator desconhecido.");
+}
 
 export function createTorresAuthApi(client: TorresApiClient = createTorresApiClient()): TorresAuthApi {
   return {
@@ -191,16 +234,30 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
         throw new TypeError("login exige email e password como texto.");
       }
       // Exatamente os dois campos do contrato (o backend recusa qualquer outro).
-      const result = await client.request("POST", VISTORIA_LOGIN_PATH, {
+      return client.request("POST", VISTORIA_LOGIN_PATH, {
         body: { email: input.email, password: input.password },
         parse: parseLogin,
         session: "none",
         ...(options.signal ? { signal: options.signal } : {}),
       });
-      if (result === "mfa_required") {
-        throw new TorresApiError({ kind: "mfa_required", status: 200, code: "MFA_REQUIRED", path: VISTORIA_LOGIN_PATH });
-      }
-      return result;
+    },
+
+    async verifyMfa(proof, options = {}) {
+      return client.request("POST", VISTORIA_MFA_VERIFY_PATH, {
+        body: proofBody(proof),
+        parse: parseAuthenticated,
+        session: "none",
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    },
+
+    async elevateMfa(proof, options = {}) {
+      return client.request("POST", VISTORIA_MFA_ELEVATION_PATH, {
+        body: proofBody(proof),
+        parse: parseElevation,
+        session: "required",
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     },
 
     async logout(options = {}) {

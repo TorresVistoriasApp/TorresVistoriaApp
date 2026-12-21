@@ -123,7 +123,7 @@ export function testDatabaseUrl(target: LocalTestTarget, database = target.datab
 // Bancos temporários (mesmos nomes e validações de antes: torres_<prefixo>test_<12 hex>)
 // ---------------------------------------------------------------------------
 
-export const TEMP_DATABASE_PREFIXES = ["mig", "pw", "sess", "fam", "ten", "tx", "prin", "act", "login", "tdn", "mfa", "stn", "ityp", "insp", "insl", "rrole", "mfas", "mfsv", "mfln", "selv", "sesm"] as const;
+export const TEMP_DATABASE_PREFIXES = ["mig", "pw", "sess", "fam", "ten", "tx", "prin", "act", "login", "tdn", "mfa", "stn", "ityp", "insp", "insl", "rrole", "mfas", "mfsv", "mfln", "selv", "sesm", "mfhm"] as const;
 export type TempDatabasePrefix = (typeof TEMP_DATABASE_PREFIXES)[number];
 
 export function temporaryDatabaseName(prefix: TempDatabasePrefix): string {
@@ -138,10 +138,16 @@ export function assertTemporaryDatabaseName(name: string, prefix: TempDatabasePr
 }
 
 /**
- * Papel de LOGIN dos testes (o único cujas conexões a limpeza pode encerrar). Nenhum privilégio extra: o dono
- * do banco temporário pode encerrar as próprias conexões; as de outros papéis, nunca.
+ * Papel de LOGIN dos testes. Nenhum privilégio extra: o dono do banco temporário pode encerrar as próprias
+ * conexões; as de outros papéis, nunca.
  */
 export const TEST_LOGIN_ROLE = "torres_test";
+
+/**
+ * Papéis de login autorizados a encerrar as PRÓPRIAS conexões na limpeza: o de sempre e o papel temporário da
+ * homologação do MFA (P1.5.3.7), que só existe enquanto ela durar. Nenhum outro nome.
+ */
+export const CLEANUP_LOGIN_ROLES: readonly string[] = Object.freeze([TEST_LOGIN_ROLE, "torres_homolog_mfa"]);
 
 /** Conexão restante num banco temporário, só com campos não sensíveis (nunca SQL, endereço ou credencial). */
 export interface TemporaryDatabaseConnection {
@@ -246,7 +252,9 @@ export async function dropTemporaryDatabase(
     }
   }
 
-  const ownOnly = options.loginRole === TEST_LOGIN_ROLE && others.length === 0 && clients.every((client) => client.role === TEST_LOGIN_ROLE);
+  // Só conexões do MESMO papel que está limpando, e só se ele for um dos autorizados.
+  const ownOnly =
+    CLEANUP_LOGIN_ROLES.includes(options.loginRole) && others.length === 0 && clients.every((client) => client.role === options.loginRole);
   if (!ownOnly) {
     throw new TemporaryDatabaseDropError(
       name,

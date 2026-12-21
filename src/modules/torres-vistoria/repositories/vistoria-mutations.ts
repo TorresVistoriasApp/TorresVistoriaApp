@@ -88,6 +88,7 @@ export const mutations = {
 
   photos: {
     create(row: {
+      id?: string;
       tenant_id: string;
       inspection_id: string;
       category: string;

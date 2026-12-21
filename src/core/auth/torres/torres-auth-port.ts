@@ -44,14 +44,29 @@ export interface TorresLoginInput {
   password: string;
 }
 
+/** Senha aceita, falta o segundo fator: NENHUMA sessão foi criada. O desafio vai num cookie `HttpOnly`. */
+export interface TorresMfaRequired {
+  authenticated: false;
+  mfaRequired: true;
+  mfaExpiresAt: string;
+}
+
+/** Segundo fator: código do autenticador ou código de recuperação (exatamente um por requisição). */
+export interface TorresMfaProof {
+  type: "totp" | "recovery_code";
+  code: string;
+}
+
 /** O que o controlador precisa do cliente da Torres API. */
 export interface TorresAuthPort {
   /**
    * Cria a sessão (o backend emite o cookie). Resolve com a visão da sessão;
    * o controlador a trata só como confirmação e publica o estado a partir de
-   * `getSession()`.
+   * `getSession()`. Conta com MFA: `TorresMfaRequired`, sem sessão.
    */
-  login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresSessionView>;
+  login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresSessionView | TorresMfaRequired>;
+  /** Conclui o login de conta com MFA (a conta vem do desafio no cookie). Cria a sessão. */
+  verifyMfa(proof: TorresMfaProof, options?: TorresRequestOptions): Promise<TorresSessionView>;
   getSession(options?: TorresRequestOptions): Promise<TorresSessionResponse>;
   switchTenant(tenantId: string, options?: TorresRequestOptions): Promise<TorresTenantSwitchResult>;
   /** Resolve SOMENTE com a confirmação do servidor (204). */
@@ -71,7 +86,6 @@ export const TORRES_ERROR_KINDS = [
   "http",
   "network",
   "aborted",
-  "mfa_required",
   "invalid_response",
 ] as const;
 export type TorresErrorKind = (typeof TORRES_ERROR_KINDS)[number];

@@ -77,6 +77,7 @@ function fakePort(responses: TorresSessionResponse[]) {
   return {
     getSession: vi.fn(async (_options?: { signal?: AbortSignal }) => (queue.length > 1 ? queue.shift()! : queue[0]!)),
     login: vi.fn(async () => member(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string) => ({ activeTenantId: tenantId, ...EXPIRES })),
     logout: vi.fn(async () => undefined),
   } satisfies TorresAuthPort;

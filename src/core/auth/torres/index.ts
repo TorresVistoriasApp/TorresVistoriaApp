@@ -7,6 +7,8 @@ export {
   TorresAuthBusyError,
   TorresAuthNotAuthenticatedError,
   TorresAuthSessionNotConfirmedError,
+  TORRES_MFA_LOGIN_MAX_ATTEMPTS,
+  TorresMfaChallengeEndedError,
   type TorresAuthBoundaryReason,
   type TorresAuthController,
   type TorresAuthControllerOptions,
@@ -14,6 +16,7 @@ export {
   type TorresAuthListener,
   type TorresAuthOperation,
   type TorresAuthState,
+  type TorresMfaChallenge,
 } from "@/core/auth/torres/torres-auth-controller";
 export {
   TORRES_ERROR_KINDS,
@@ -21,6 +24,8 @@ export {
   type TorresAuthPort,
   type TorresErrorKind,
   type TorresLoginInput,
+  type TorresMfaProof,
+  type TorresMfaRequired,
   type TorresRequestOptions,
   type TorresSessionResponse,
   type TorresSessionView,

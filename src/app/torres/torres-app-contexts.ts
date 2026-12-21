@@ -29,11 +29,14 @@ export interface TorresAppSession {
   identity: TorresIdentity;
 }
 
-/** Ações de MFA e senha que o modo Torres ainda não conclui (MFA: P1.5.3.6): sempre recusadas. */
+/**
+ * Ações que não existem neste modo: sempre recusadas. O segundo fator do login acontece
+ * ANTES de haver sessão (torres-login-page.tsx), e o cadastro do autenticador fica para depois.
+ */
 const unavailableAction = (message: string) => async (): Promise<never> => {
   throw new Error(message);
 };
-const mfaUnavailable = unavailableAction("A verificação em duas etapas ainda não está disponível neste modo.");
+const mfaUnavailable = unavailableAction("Esta etapa da verificação em duas etapas não está disponível neste modo.");
 const resetUnavailable = unavailableAction("A recuperação de senha ainda não está disponível neste modo.");
 
 export type TorresAppActions = Pick<AuthContextValue, "signIn" | "signOut" | "refreshProfile">;
@@ -46,7 +49,8 @@ export function createTorresAppActions(
   confirmSignOut: () => Promise<boolean> = async () => true,
 ): TorresAppActions {
   return {
-    // `captchaToken` não faz parte do contrato de login da API Torres.
+    // `captchaToken` não faz parte do contrato de login da API Torres. Conta com MFA: resolve
+    // ainda sem sessão, e a tela passa a pedir o código (`mfaChallenge`).
     signIn: async (email, password) => {
       try {
         await login({ email: email.trim(), password });

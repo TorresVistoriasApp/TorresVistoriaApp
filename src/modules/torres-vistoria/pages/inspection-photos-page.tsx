@@ -10,10 +10,12 @@ import {
 } from "@/modules/torres-vistoria/components/vistoria/inspection-wizard-shell";
 import {
   useDeletePhoto,
-  useUploadPhoto,
+  usePhotoOutbox,
 } from "@/modules/torres-vistoria/hooks/use-photos";
 import { useInspectionContext } from "@/modules/torres-vistoria/hooks/use-inspection-context";
 import { useToast } from "@/shared/hooks/use-toast";
+import { describeDiskReading } from "@/modules/torres-vistoria/draft/lib/local-photos";
+import { formatPlate } from "@/shared/lib/formatters";
 import { Button } from "@/shared/ui/button";
 import { ROUTES, withNewInspectionFlow } from "@/config/routes";
 import { createPhotoCaptureContext } from "@/modules/torres-vistoria/domain/photos/photo-capture-visibility";
@@ -22,6 +24,18 @@ import { PHOTO_REQUIREMENTS_ENABLED } from "@/modules/torres-vistoria/domain/pho
 import type { PhotoCaptureMetadata } from "@/modules/torres-vistoria/domain/photos/types";
 import { InspectionStatus } from "@/modules/torres-vistoria/domain/enums";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
+
+const PHOTO_NOT_PROTECTED = {
+  title: "A foto NÃO foi salva no aparelho",
+  description: "Não feche nem recarregue esta página. Libere espaço, toque na foto e escolha “Salvar no aparelho”.",
+  type: "error" as const,
+};
+
+const PHOTO_STILL_SAVING = {
+  title: "O aparelho está demorando para gravar a foto",
+  description: "A gravação continua. Não feche nem recarregue esta página até o aviso sumir da foto.",
+  type: "default" as const,
+};
 
 type GeoCoords = { latitude: number; longitude: number };
 
@@ -47,10 +61,18 @@ export function InspectionPhotosPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const isWizardFlow = searchParams.get("fluxo") === "nova";
-  const { inspectionId, inspection, photos, isLoadingPhotos: isLoading } = useInspectionContext();
-  const { mutate: uploadPhoto } = useUploadPhoto(inspectionId);
+  const {
+    inspectionId,
+    inspection,
+    photos,
+    photosUnavailable,
+    localReading,
+    isLoadingPhotos: isLoading,
+  } = useInspectionContext();
+  const { capture, retry, remove: removeLocal } = usePhotoOutbox(inspectionId);
   const { mutate: removePhoto } = useDeletePhoto(inspectionId);
   const { toast } = useToast();
+  const diskProblem = describeDiskReading(localReading);
   const geoRef = useRef<GeoCoords | null>(null);
 
   const captureContext = useMemo(
@@ -72,24 +94,18 @@ export function InspectionPhotosPage() {
     (file: File, category: string, metadata?: Partial<PhotoCaptureMetadata>) => {
       const coords = geoRef.current;
 
-      uploadPhoto(
-        {
-          file,
-          category,
-          latitude: coords?.latitude ?? null,
-          longitude: coords?.longitude ?? null,
-          metadata,
-        },
-        {
-          onError: (err) => {
-            const message =
-              err instanceof Error
-                ? err.message
-                : "Não foi possível enviar a foto. Tente outra imagem ou use a câmera.";
-            toast(message);
-          },
-        },
-      );
+      void capture({
+        file,
+        category,
+        latitude: coords?.latitude ?? null,
+        longitude: coords?.longitude ?? null,
+        metadata,
+        inspectionLabel: inspection ? [`nº ${inspection.inspection_number}`, inspection.plate && formatPlate(inspection.plate)].filter(Boolean).join(" · ") : null,
+      }, { onSlow: () => toast(PHOTO_STILL_SAVING) })
+        .catch(() => false)
+        .then((saved) => {
+          if (!saved) toast(PHOTO_NOT_PROTECTED);
+        });
 
       if (!geoRef.current) {
         prefetchGeoCoords((nextCoords) => {
@@ -97,12 +113,28 @@ export function InspectionPhotosPage() {
         });
       }
     },
-    [toast, uploadPhoto],
+    [capture, inspection, toast],
+  );
+
+  const handleRetry = useCallback(
+    (photo: InspectionPhoto) => {
+      void retry(photo)
+        .catch(() => false)
+        .then((saved) => {
+          if (!saved) toast(PHOTO_NOT_PROTECTED);
+        });
+    },
+    [retry, toast],
   );
 
   const handleDelete = useCallback(
     (photo: InspectionPhoto) => {
-      if (photo.id.startsWith("pending-")) return;
+      if (photo.local) {
+        void removeLocal(photo).catch((err: unknown) =>
+          toast(err instanceof Error ? err.message : "Erro ao remover foto"),
+        );
+        return;
+      }
       removePhoto(
         { id: photo.id, storagePath: photo.storage_path },
         {
@@ -112,7 +144,7 @@ export function InspectionPhotosPage() {
         },
       );
     },
-    [removePhoto, toast],
+    [removeLocal, removePhoto, toast],
   );
 
   const goToAvaliacao = () => {
@@ -126,6 +158,13 @@ export function InspectionPhotosPage() {
 
   const content = (
     <div className="w-full space-y-5 sm:space-y-6">
+      {(photosUnavailable || diskProblem) && (
+        <p role="alert" className="rounded-lg border border-warning bg-muted px-3 py-2.5 text-xs text-foreground">
+          {photosUnavailable &&
+            "As fotos já enviadas não puderam ser carregadas agora. Elas podem não aparecer abaixo. "}
+          {diskProblem}
+        </p>
+      )}
       {isLoading ? (
         <LoadingSpinner label="Carregando fotos..." />
       ) : (
@@ -134,6 +173,7 @@ export function InspectionPhotosPage() {
           inspection={inspection}
           onUpload={handleUpload}
           onDelete={handleDelete}
+          onRetry={handleRetry}
           onPickError={(message) => toast(message)}
         />
       )}

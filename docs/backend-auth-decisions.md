@@ -796,7 +796,8 @@ ambiente para ligar a entrega. Contrato, envelope e proposta de migration em `do
 
 - P1.5.3.4: preservação de dados e vínculo obrigatório de sessão.
 - P1.5.3.5: contrato da chave local, retenção e segurança da saída.
-- P1.5.3.6: MFA no frontend Torres (TOTP e código de recuperação no login, e elevação). As rotas HTTP de cadastro, consulta
+- P1.5.3.6: MFA no frontend Torres (TOTP e código de recuperação no login, e elevação); ver
+  "Verificação em duas etapas" em `docs/frontend-torres-api.md`. As rotas HTTP de cadastro, consulta
   de situação e desativação ficam para uma etapa posterior.
 
 Registros anteriores não foram renumerados.

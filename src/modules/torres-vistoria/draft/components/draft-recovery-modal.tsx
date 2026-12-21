@@ -84,7 +84,7 @@ export function DraftRecoveryModal({
             onClick={onStartNew}
             disabled={isBusy}
           >
-            Iniciar nova vistoria
+            Iniciar nova vistoria (manter este rascunho)
           </Button>
           <Button
             variant="ghost"

@@ -128,7 +128,9 @@ await auth.logout(); // resolve só com 204 do backend
 
 | Método e caminho | Corpo | Sucesso |
 |---|---|---|
-| `POST /api/v1/vistoria/auth/login` | `{ email, password }` | 200 com o estado da sessão e o cookie |
+| `POST /api/v1/vistoria/auth/login` | `{ email, password }` | 200 com o estado da sessão e o cookie; conta com MFA: 200 `{ authenticated: false, mfaRequired: true, mfaExpiresAt }`, sem sessão |
+| `POST /api/v1/vistoria/auth/mfa/verify` (P1.5.3.6) | `{ code }` ou `{ recoveryCode }` | 200 com o estado da sessão e o cookie |
+| `POST /api/v1/vistoria/session/mfa/elevation` (P1.5.3.6) | `{ code }` ou `{ recoveryCode }` | 200 `{ elevation: { expiresAt, recoveryCodesRemaining } }` |
 | `POST /api/v1/vistoria/auth/logout` | `{}` | 204 (idempotente) |
 | `GET /api/v1/vistoria/session` | — | 200 `{ authenticated: false }` ou o estado da sessão |
 | `GET /api/v1/vistoria/session/tenants` (P1.4.3.2) | — | 200 `{ tenants: [...] }` |
@@ -282,7 +284,7 @@ await controller.start();
 ```
 
 **Porta (`TorresAuthPort`)**
-- Usa só `login`, `getSession`, `switchTenant` e `logout`, com os campos
+- Usa só `login`, `verifyMfa`, `getSession`, `switchTenant` e `logout`, com os campos
   reais do backend.
 - O cliente real (`createTorresAuthApi()`) satisfaz a porta. Isso é verificado
   em `tests/unit/core/auth/torres/torres-auth-isolation.test.ts`, que também
@@ -298,8 +300,8 @@ await controller.start();
 | `transitioning` | `reason: "tenant_switch"` (troca de empresa confirmada ou incerta) ou `"sign_in"` (login com sessão anterior no navegador); o principal anterior já foi descartado |
 | `error` | Sem sessão conhecida e sem resposta válida (recuperável com `revalidate()`); `cleanup_failed` se a limpeza de fronteira falhou |
 
-**Operações:** `start`, `revalidate`, `login`, `switchTenant`, `logout`, `subscribe`,
-`getState`, `getPendingOperation` e `dispose`.
+**Operações:** `start`, `revalidate`, `login`, `verifyMfa`, `cancelMfa`, `switchTenant`, `logout`,
+`subscribe`, `getState`, `getMfaChallenge`, `getPendingOperation` e `dispose`.
 
 **Garantias**
 - **Falha de rede não é logout:** com sessão conhecida, ela vira `stale`; sem
@@ -698,9 +700,9 @@ então monta o roteador do aplicativo.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
   não confere (requisito pendente, que exige contrato no backend).
-- **MFA (pendente, P1.5.3.6):** conta com MFA ativo **não conclui o login**. A
-  resposta `mfaRequired` vira o erro `mfa_required`, nenhuma sessão é criada e a
-  tela informa a limitação. Não há desvio.
+- **MFA:** login com segundo fator e confirmação de operações privilegiadas (ver
+  "Verificação em duas etapas"). Cadastro, situação e desativação do autenticador
+  ainda não existem no modo Torres.
 - **Três barreiras contra o Supabase:** o teste do grafo de imports de
   `main-torres.tsx` (inclui `import()`), os manifestos próprios e
   `src/infra/supabase/client.ts`, que recusa ser inicializado no modo Torres.
@@ -708,6 +710,49 @@ então monta o roteador do aplicativo.
   e `tests/server/session-identity.test.ts`. Sem jsdom no projeto, os testes
   automatizados não executam cliques; o fluxo no navegador foi conferido à mão
   com a API simulada.
+
+## Verificação em duas etapas (P1.5.3.6)
+
+**Login**
+- Senha aceita em conta com MFA não cria sessão. O controlador guarda um desafio em
+  memória (`getMfaChallenge()`, só com o prazo), e o estado continua `unauthenticated`.
+  O token do desafio é um cookie `HttpOnly`, que a página não lê.
+- `verifyMfa({ type: "totp" | "recovery_code", code })` conclui. Como no login, só
+  `getSession()` autentica. Falha de rede, 5xx ou resposta inválida: a sessão pode ter
+  sido criada, então o servidor é consultado.
+- O backend responde o mesmo 401 para código errado e desafio encerrado. O controlador
+  encerra o desafio (`TorresMfaChallengeEndedError`, volta ao login) numa recusa depois do
+  prazo ou na quinta recusa, o limite do backend. O relógio do aparelho nunca impede o envio.
+- Voltar do aplicativo autenticador (foco) preserva o desafio. Ele some se outra aba
+  entrar, num novo login, ao cancelar ou ao recarregar a página.
+
+**Operações privilegiadas**
+- O frontend **não guarda** se a sessão está elevada: o servidor decide a cada operação,
+  e a elevação pertence a uma sessão no banco. Sair, trocar de empresa ou de conta cria
+  outra sessão, sem elevação.
+- A tela usa `useTorresElevation()`:
+
+  ```ts
+  const withElevation = useTorresElevation();
+  useMutation({ mutationFn: () => withElevation(() => api.removeInspection(id, version)) });
+  ```
+
+- Só o 403 `MFA_ELEVATION_REQUIRED` abre a confirmação. Aceito o código, a operação é
+  repetida **uma vez**, se a sessão da aba ainda for a mesma. Recusa por papel segue
+  direto para a tela. Cancelar lança `TorresElevationCancelledError`.
+- A operação precisa usar o cliente padrão (`session: "required"`).
+- **Nenhuma tela Torres usa a elevação ainda:** as rotas que a exigem (excluir vistoria,
+  revogar autorização de bootstrap e encerrar sessões) não têm tela neste modo.
+
+**Códigos:** ficam só no campo do formulário, apagado ao enviar. Não passe códigos como
+variável de mutação do React Query, que as guarda em cache.
+
+**Limites do contrato:** o servidor não informa se a sessão está elevada, se o desafio
+acabou, nem quantos códigos de recuperação restam depois do login. A revogação de
+bootstrap (N5) exige mais um código novo e terá de pedi-lo na própria tela.
+
+**Testes:** `tests/integration/torres-mfa.test.ts` (rotas reais do servidor, serviços de
+MFA simulados), `tests/unit/app/torres/torres-mfa.test.ts` e o controlador.
 
 ### Para integrar um módulo
 

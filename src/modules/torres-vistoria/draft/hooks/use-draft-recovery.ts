@@ -18,6 +18,11 @@ export interface CreateDraftParams {
   idempotencyKey: string;
 }
 
+/** Estado da rota "nova vistoria": com ele, um rascunho em andamento não desvia para si. */
+export interface NewInspectionState {
+  keepDraft?: boolean;
+}
+
 export const draftQueryKeys = {
   active: (tenantId?: string, inspectorId?: string) =>
     ["draft", "active", tenantId, inspectorId] as const,
@@ -61,7 +66,7 @@ export function useDeleteDraft() {
   const { tenantId, userId } = useUser();
 
   return useMutation({
-    mutationFn: (id: string) => draftService.deleteDraft(id),
+    mutationFn: ({ id, confirmedPhotoIds }: { id: string; confirmedPhotoIds: readonly string[] }) => draftService.deleteDraft(id, confirmedPhotoIds),
     onSuccess: () => {
       invalidateInspectionQueries(qc);
       void qc.invalidateQueries({
@@ -74,27 +79,16 @@ export function useDeleteDraft() {
 export function useDraftRecoveryActions() {
   const context = useStorageContext();
   const navigate = useNavigate();
-  const deleteDraft = useDeleteDraft();
-  const createDraft = useCreateDraftInspection();
 
   const continueDraft = (draft: ActiveDraftSummary) => {
     rememberActiveDraftId(context, draft.id);
     navigate(withNewInspectionFlow(ROUTES.inspectionPhotos(draft.id)));
   };
 
-  const discardAndStartNew = async (draft: ActiveDraftSummary, params: CreateDraftParams) => {
-    await deleteDraft.mutateAsync(draft.id);
-    const inspection = await createDraft.mutateAsync(params);
-    navigate(withNewInspectionFlow(ROUTES.inspectionPhotos(inspection.id)), { replace: true });
-  };
+  /** Abre outra vistoria SEM tocar no rascunho atual: ele continua na lista de vistorias. */
+  const startAnother = () => navigate(ROUTES.inspectionNew, { state: { keepDraft: true } satisfies NewInspectionState });
 
-  return {
-    continueDraft,
-    discardAndStartNew,
-    deleteDraft,
-    createDraft,
-    isBusy: deleteDraft.isPending || createDraft.isPending,
-  };
+  return { continueDraft, startAnother };
 }
 
 export function useDraftCleanup() {

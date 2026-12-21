@@ -1,5 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { RotateCcw, X } from "lucide-react";
+import { RefreshCw, RotateCcw, X } from "lucide-react";
+import { PhotoSyncBadge } from "@/modules/torres-vistoria/components/photos/photo-sync-badge";
+import { pickSlotPhoto } from "@/modules/torres-vistoria/draft/lib/local-photos";
 import { PhotoGuideCard, PHOTO_SLOT_GRID_CLASS } from "@/modules/torres-vistoria/components/photos/photo-guide-card";
 import { PhotoDamageGallery } from "@/modules/torres-vistoria/components/photos/photo-damage-gallery";
 import { PhotoDamageCaptureSheet } from "@/modules/torres-vistoria/components/photos/photo-damage-capture-sheet";
@@ -10,7 +12,6 @@ import { PhotoCaptureProgressSummary } from "@/modules/torres-vistoria/component
 import { PhotoActionSheet } from "@/modules/torres-vistoria/draft/components/photo-action-sheet";
 import { Button } from "@/shared/ui/button";
 import { usePhotoCaptureFlow } from "@/modules/torres-vistoria/hooks/use-photo-capture-flow";
-import { isPendingPhoto } from "@/modules/torres-vistoria/hooks/use-photos";
 import { pickImageFiles } from "@/shared/lib/pick-image-files";
 import {
   AVARIA_CATEGORY_KEY,
@@ -66,13 +67,16 @@ interface PhotoSlotGridProps {
   inspection?: PhotoCaptureInspectionContext | null;
   onUpload: (file: File, category: string, metadata?: Partial<PhotoCaptureMetadata>) => void;
   onDelete?: (photo: InspectionPhoto) => void;
+  /** Tenta de novo guardar ou enviar uma foto do aparelho. */
+  onRetry?: (photo: InspectionPhoto) => void;
   onPickError?: (message: string) => void;
 }
 
 type PhotoPreviewState = {
-  url: string;
   category: PhotoCategoryDefinition;
   photo: InspectionPhoto;
+  /** Foto só do aparelho: não há outra cópia, então remover pede um segundo toque. */
+  confirmingRemoval?: boolean;
 };
 
 type PhotoActionState = {
@@ -97,14 +101,8 @@ function resolveGuide(category: PhotoCategoryDefinition) {
 
 function resolveSlotStatus(displayPhoto: InspectionPhoto | undefined): PhotoGuideCardStatus {
   if (!displayPhoto) return "pending";
-  if (isPendingPhoto(displayPhoto)) return "uploading";
+  if (displayPhoto.local) return displayPhoto.local.state === "sending" ? "uploading" : "local";
   return "captured";
-}
-
-function resolveDisplayPhoto(categoryPhotos: InspectionPhoto[]): InspectionPhoto | undefined {
-  const confirmed = categoryPhotos.filter((p) => !isPendingPhoto(p));
-  const pending = categoryPhotos.filter((p) => isPendingPhoto(p));
-  return confirmed[confirmed.length - 1] ?? pending[pending.length - 1];
 }
 
 function resolveSectionGuidance(sectionKey: string, catalogGuidance?: string): string | undefined {
@@ -131,12 +129,21 @@ export function PhotoSlotGrid({
   inspection,
   onUpload,
   onDelete,
+  onRetry,
   onPickError,
 }: PhotoSlotGridProps) {
   const [preview, setPreview] = useState<PhotoPreviewState | null>(null);
   const [photoAction, setPhotoAction] = useState<PhotoActionState | null>(null);
   const [legacyPreview, setLegacyPreview] = useState<LegacyPhotoPreviewState<InspectionPhoto>>(null);
   const [legacyOpen, setLegacyOpen] = useState(false);
+
+  /** A mesma foto como está AGORA: o envio pode ter terminado com a visualização aberta. */
+  const previewPhoto = useMemo(() => {
+    if (!preview) return null;
+    const { photo } = preview;
+    const serverId = photo.id.replace(/^pending-/, "");
+    return photos.find(({ id }) => id === photo.id || id === serverId) ?? photo;
+  }, [photos, preview]);
 
   const legacyPhotos = useMemo(() => selectLegacyCapturePhotos(photos), [photos]);
 
@@ -197,7 +204,6 @@ export function PhotoSlotGrid({
     options?: { multiple?: boolean; damageIndex?: number },
   ) => {
     const categoryPhotos = getPhotosForCategory(photos, category.key);
-    const confirmedCount = categoryPhotos.filter((photo) => !isPendingPhoto(photo)).length;
     const isDamage = category.type === "DAMAGE";
 
     setPhotoAction({
@@ -206,7 +212,7 @@ export function PhotoSlotGrid({
       multiple: isDamage ? false : (options?.multiple ?? false),
       isPaintTest: isQuadrosPortasTestCategory(category.key),
       isDamage,
-      damageIndex: isDamage ? (options?.damageIndex ?? confirmedCount + 1) : undefined,
+      damageIndex: isDamage ? (options?.damageIndex ?? categoryPhotos.length + 1) : undefined,
     });
   };
 
@@ -266,8 +272,12 @@ export function PhotoSlotGrid({
   };
 
   const handleRetakeFromPreview = async () => {
-    if (!preview || !onDelete) return;
-    onDelete(preview.photo);
+    if (!preview || !previewPhoto || !onDelete) return;
+    if (previewPhoto.local && !preview.confirmingRemoval) {
+      setPreview({ ...preview, confirmingRemoval: true });
+      return;
+    }
+    onDelete(previewPhoto);
     setPreview(null);
     if (isDamageCategory(preview.category.key)) {
       openDamageRegistration();
@@ -280,7 +290,11 @@ export function PhotoSlotGrid({
     if (category.type === "DAMAGE") return null;
 
     const categoryPhotos = getPhotosForCategory(photos, category.key);
-    const displayPhoto = resolveDisplayPhoto(categoryPhotos);
+    const displayPhoto = pickSlotPhoto(categoryPhotos);
+    const syncBadge = displayPhoto?.local ? <PhotoSyncBadge photo={displayPhoto} /> : undefined;
+    const viewPhoto = () => {
+      if (displayPhoto) setPreview({ category, photo: displayPhoto });
+    };
     const guide = resolveGuide(category);
     const isRecommended = recommendedCategoryKey === category.key;
 
@@ -297,12 +311,10 @@ export function PhotoSlotGrid({
           guide={guide}
           status={resolveSlotStatus(displayPhoto)}
           imageUrl={displayPhoto?.thumbnail_url || displayPhoto?.public_url}
+          syncBadge={syncBadge}
           isRecommended={isRecommended}
           onCapture={() => openPhotoActions(category, { multiple: true })}
-          onView={() =>
-            displayPhoto?.public_url &&
-            setPreview({ url: displayPhoto.public_url, category, photo: displayPhoto })
-          }
+          onView={viewPhoto}
         />,
       );
     }
@@ -322,12 +334,10 @@ export function PhotoSlotGrid({
         status={resolveSlotStatus(displayPhoto)}
         imageUrl={displayPhoto?.thumbnail_url || displayPhoto?.public_url}
         indexBadge={testIndexBadge}
+        syncBadge={syncBadge}
         isRecommended={isRecommended}
         onCapture={() => openPhotoActions(category)}
-        onView={() =>
-          displayPhoto?.public_url &&
-          setPreview({ url: displayPhoto.public_url, category, photo: displayPhoto })
-        }
+        onView={viewPhoto}
       />,
     );
   };
@@ -342,8 +352,7 @@ export function PhotoSlotGrid({
           photos={damagePhotos}
           onAdd={openDamageRegistration}
           onView={(photo) => {
-            if (!avariaCategory || !photo.public_url) return;
-            setPreview({ url: photo.public_url, category: avariaCategory, photo });
+            if (avariaCategory) setPreview({ category: avariaCategory, photo });
           }}
         />
       );
@@ -482,7 +491,7 @@ export function PhotoSlotGrid({
         onPickGallery={(method) => void handlePaintTestPickGallery(method)}
       />
 
-      {preview && (
+      {preview && previewPhoto && (
         <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/85 p-4">
           <button
             type="button"
@@ -500,24 +509,46 @@ export function PhotoSlotGrid({
             <X className="size-5" aria-hidden />
           </Button>
           <figure className="relative z-10 flex max-h-[75vh] w-full max-w-lg flex-col items-center">
-            <img
-              src={preview.url}
-              alt={preview.category.name}
-              className="max-h-[65vh] w-full rounded-lg object-contain"
-            />
+            {previewPhoto.public_url && (
+              <img
+                src={previewPhoto.public_url}
+                alt={preview.category.name}
+                className="max-h-[65vh] w-full rounded-lg object-contain"
+              />
+            )}
             <figcaption className="mt-3 space-y-1 text-center text-sm text-white">
               <p className="font-semibold">
                 {isDamageCategory(preview.category.key)
-                  ? formatDamagePhotoSummary(preview.photo)
+                  ? formatDamagePhotoSummary(previewPhoto)
                   : preview.category.name}
               </p>
               {isDamageCategory(preview.category.key) && (
                 <p className="text-xs text-white/80">
-                  {formatDamagePhotoCaption(preview.photo) ?? "Sem metadados adicionais"}
+                  {formatDamagePhotoCaption(previewPhoto) ?? "Sem metadados adicionais"}
+                </p>
+              )}
+              <PhotoSyncBadge photo={previewPhoto} className="mx-auto w-fit" showConfirmed />
+              {previewPhoto.local?.lastError && (
+                <p className="text-xs text-white/80">{previewPhoto.local.lastError}</p>
+              )}
+              {preview.confirmingRemoval && previewPhoto.local && (
+                <p className="text-xs text-white">
+                  O servidor ainda não confirmou esta foto. Se remover, ela não poderá ser recuperada.
                 </p>
               )}
             </figcaption>
-            {onDelete && (
+            {onRetry && previewPhoto.local && ["stored", "failed", "unprotected"].includes(previewPhoto.local.state) && (
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-4 touch-target border-white/30 bg-white/10 text-white hover:bg-white/20"
+                onClick={() => onRetry(previewPhoto)}
+              >
+                <RefreshCw className="mr-2 size-4" aria-hidden />
+                {previewPhoto.local.state === "unprotected" ? "Salvar no aparelho" : "Enviar agora"}
+              </Button>
+            )}
+            {onDelete && previewPhoto.local?.state !== "confirmed" && (
               <Button
                 type="button"
                 variant="outline"
@@ -525,7 +556,7 @@ export function PhotoSlotGrid({
                 onClick={() => void handleRetakeFromPreview()}
               >
                 <RotateCcw className="mr-2 size-4" />
-                Remover
+                {preview.confirmingRemoval && previewPhoto.local ? "Confirmar remoção" : "Remover"}
               </Button>
             )}
           </figure>

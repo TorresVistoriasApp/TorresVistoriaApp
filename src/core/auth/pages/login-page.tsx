@@ -22,9 +22,14 @@ import { homeForPrincipal } from "@/routes/panel";
 
 /**
  * Os padrões são os do fluxo Supabase. `schema`: validação local do formulário;
- * `captcha`: exige o Turnstile conferido pelo Supabase Auth.
+ * `captcha`: exige o Turnstile conferido pelo Supabase Auth; `notice`: por que o
+ * usuário voltou ao login, exibido até o primeiro envio.
  */
-export function LoginPage({ schema = loginSchema, captcha = true }: { schema?: typeof loginSchema; captcha?: boolean } = {}) {
+export function LoginPage({
+  schema = loginSchema,
+  captcha = true,
+  notice = null,
+}: { schema?: typeof loginSchema; captcha?: boolean; notice?: string | null } = {}) {
   const { signIn, session, loading, mfaPending, mfaAssuranceUnknown, completeMfa, retryMfaCheck, signOut } =
     useAuth();
   const { principalType, loading: principalLoading } = usePrincipal();
@@ -33,7 +38,7 @@ export function LoginPage({ schema = loginSchema, captcha = true }: { schema?: t
   const {
     register,
     handleSubmit,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, submitCount },
   } = useForm<LoginInput>({
     resolver: zodResolver(schema),
     defaultValues: { acceptTerms: false },
@@ -78,6 +83,8 @@ export function LoginPage({ schema = loginSchema, captcha = true }: { schema?: t
   if (session && principalType) {
     return <Navigate to={homeForPrincipal(principalType)} replace />;
   }
+
+  const message = error ?? (submitCount === 0 ? notice : null);
 
   const onSubmit = handleSubmit(async (values) => {
     setError(null);
@@ -211,7 +218,7 @@ export function LoginPage({ schema = loginSchema, captcha = true }: { schema?: t
           <p className="text-sm text-destructive">{errors.acceptTerms.message}</p>
         )}
 
-        {error && <FormError message={error} />}
+        {message && <FormError message={message} />}
 
         {turnstile.field}
 

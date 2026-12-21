@@ -8,6 +8,7 @@ import {
   isPhotoSyncClaimHeld,
   PHOTO_SYNC_CLAIM_TTL_MS,
 } from "@/modules/torres-vistoria/domain/photos/photo-assets";
+import type { PhotoCaptureMetadata } from "@/modules/torres-vistoria/domain/photos/types";
 
 export type PendingInspectionUpdate = {
   inspectionId: string;
@@ -15,6 +16,13 @@ export type PendingInspectionUpdate = {
   updatedAt: string;
 };
 
+/** `confirmed`: o servidor confirmou arquivo e registro; o original ainda fica pelo prazo de retenção. */
+export type StoredPhotoState = "stored" | "failed" | "confirmed";
+
+/**
+ * Foto guardada neste aparelho. Os campos opcionais do fim não existem nos registros
+ * gravados antes da persistência imediata: ausentes, valem "guardada, nunca enviada".
+ */
 export type PendingPhotoUpload = {
   id: string;
   inspectionId: string;
@@ -30,7 +38,27 @@ export type PendingPhotoUpload = {
   createdAt: string;
   /** Lock local entre abas do mesmo browser. Não atravessa dispositivos. */
   syncClaimedAt?: string | null;
+  /** UUID da foto no servidor (linha e arquivo). Estável: repetir o envio não duplica. */
+  photoId?: string;
+  accountId?: string | null;
+  /** Número e placa na hora da captura: identifica a foto mesmo que a vistoria suma do servidor. */
+  inspectionLabel?: string | null;
+  /** Posição da categoria na vistoria (`sort_order` no servidor). */
+  position?: number | null;
+  metadata?: Partial<PhotoCaptureMetadata>;
+  state?: StoredPhotoState;
+  attempts?: number;
+  lastAttemptAt?: string | null;
+  lastError?: string | null;
+  confirmedAt?: string | null;
+  /** O usuário removeu, mas o servidor pode já ter a foto: some da tela e falta apagar lá. */
+  removedAt?: string | null;
 };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Ainda há algo a fazer com ela no servidor (enviar ou remover). */
+export const isPhotoPending = (photo: PendingPhotoUpload): boolean => photo.state !== "confirmed" || Boolean(photo.removedAt);
 
 export type LocalFormSnapshot = {
   inspectionId: string;
@@ -111,11 +139,16 @@ const sessionEnded = (context: StorageContext, { ids }: EndedSessions) => contex
  * Executa `fn` numa transação de gravação, só se a sessão do contexto continua.
  * `fn` informa o resultado por `done`; ele só é entregue depois de a transação concluir.
  */
-async function guardedWrite<T = void>(context: StorageContext, storeName: string, fn: (store: IDBObjectStore, done: (result: T) => void) => void): Promise<T> {
+async function guardedWrite<T = void>(
+  context: StorageContext,
+  storeName: string,
+  fn: (store: IDBObjectStore, done: (result: T) => void) => void,
+  options?: IDBTransactionOptions,
+): Promise<T> {
   context.assertCurrent();
   const db = await openDb(context);
   return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction([...new Set([storeName, OFFLINE_STORES.formSnapshots])], "readwrite");
+    const tx = db.transaction([...new Set([storeName, OFFLINE_STORES.formSnapshots])], "readwrite", options);
     let result: T;
     let stale = false;
     tx.oncomplete = () => resolve(result);
@@ -185,6 +218,33 @@ function runTransaction<T>(
   );
 }
 
+/**
+ * Ajusta uma foto que ainda está no aparelho (`null` a apaga) e devolve como ela ficou.
+ * Vale depois do fim da sessão, como `ownRecord`: nunca recria o que o logout apagou.
+ */
+async function updatePhoto(
+  context: StorageContext,
+  id: string,
+  change: (photo: PendingPhotoUpload) => PendingPhotoUpload | null,
+): Promise<PendingPhotoUpload | null> {
+  const db = await openDb(context);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(OFFLINE_STORES.photoUploads, "readwrite");
+    let result: PendingPhotoUpload | null = null;
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error ?? new Error("Erro na transação IndexedDB"));
+    tx.onabort = () => reject(tx.error ?? new Error("Transação IndexedDB interrompida"));
+    const store = tx.objectStore(OFFLINE_STORES.photoUploads);
+    const current = store.get(id) as IDBRequest<PendingPhotoUpload | undefined>;
+    current.onsuccess = () => {
+      if (!current.result) return;
+      result = change(current.result);
+      if (result === null) store.delete(id);
+      else store.put(result);
+    };
+  });
+}
+
 export type LocalWorkSummary = {
   updates: number;
   photos: number;
@@ -204,7 +264,9 @@ function readRows(tx: IDBTransaction, then: (rows: LocalRows) => void): void {
     then({ updates: updates.result, photos: photos.result, drafts: drafts.result.filter((row) => row.inspectionId !== ENDED_SESSIONS_ID) });
 }
 
-function summarize({ updates, photos, drafts }: LocalRows): LocalWorkSummary {
+function summarize({ updates, photos: stored, drafts }: LocalRows): LocalWorkSummary {
+  // Cópia de foto já confirmada pelo servidor não é trabalho por enviar.
+  const photos = stored.filter(isPhotoPending);
   const times = [...updates.map((row) => row.updatedAt), ...photos.map((row) => row.createdAt), ...drafts.map((row) => row.updatedAt)]
     .map((date) => Date.parse(date))
     .filter(Number.isFinite);
@@ -272,10 +334,23 @@ export function offlineStoreFor(context: StorageContext) {
       );
     },
 
+    /**
+     * Guarda a foto. Só resolve com a transação concluída no disco (`strict`): por padrão
+     * o navegador avisa antes de descarregar, e a foto se perderia numa queda de energia.
+     * Repetir com o mesmo id não sobrescreve o que já foi guardado (nem o estado do envio).
+     */
     async queuePhotoUpload(entry: PendingPhotoUpload): Promise<void> {
-      await guardedWrite(context, OFFLINE_STORES.photoUploads, (store) => {
-        store.put(entry);
-      });
+      await guardedWrite(
+        context,
+        OFFLINE_STORES.photoUploads,
+        (store) => {
+          const existing = store.get(entry.id);
+          existing.onsuccess = () => {
+            if (existing.result === undefined) store.put(entry);
+          };
+        },
+        { durability: "strict" },
+      );
     },
 
     async listPhotoUploads(): Promise<PendingPhotoUpload[]> {
@@ -303,15 +378,24 @@ export function offlineStoreFor(context: StorageContext) {
     /**
      * Reserva o item na IndexedDB (transação única). Duas abas no mesmo origin
      * não processam o mesmo id ao mesmo tempo. Dispositivos distintos não compartilham IDB.
+     * `steal`: ignora a reserva (a página que a fez pode ter sido fechada). Não duplica: o UUID é o mesmo.
      */
-    async tryClaimPhotoUpload(id: string, now = new Date()): Promise<PendingPhotoUpload | null> {
+    async tryClaimPhotoUpload(id: string, now = new Date(), { steal = false } = {}): Promise<PendingPhotoUpload | null> {
       return guardedWrite<PendingPhotoUpload | null>(context, OFFLINE_STORES.photoUploads, (store, done) => {
         done(null);
         const getReq = store.get(id) as IDBRequest<PendingPhotoUpload | undefined>;
         getReq.onsuccess = () => {
           const entry = getReq.result;
-          if (!entry || isPhotoSyncClaimHeld(entry.syncClaimedAt, now.getTime(), PHOTO_SYNC_CLAIM_TTL_MS)) return;
-          const claimed: PendingPhotoUpload = { ...entry, syncClaimedAt: now.toISOString() };
+          if (!entry || entry.state === "confirmed" || entry.removedAt) return;
+          if (!steal && isPhotoSyncClaimHeld(entry.syncClaimedAt, now.getTime(), PHOTO_SYNC_CLAIM_TTL_MS)) return;
+          const claimed: PendingPhotoUpload = {
+            ...entry,
+            // Gravado ANTES do envio: se a página morrer no meio, a repetição usa o mesmo UUID.
+            photoId: entry.photoId ?? (UUID.test(entry.id) ? entry.id : crypto.randomUUID()),
+            attempts: (entry.attempts ?? 0) + 1,
+            lastAttemptAt: now.toISOString(),
+            syncClaimedAt: now.toISOString(),
+          };
           store.put(claimed);
           done(claimed);
         };
@@ -320,21 +404,52 @@ export function offlineStoreFor(context: StorageContext) {
 
     /** Só altera a foto que ainda está na fila: vale depois do fim da sessão. */
     async releasePhotoUploadClaim(id: string): Promise<void> {
-      const db = await openDb(context);
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(OFFLINE_STORES.photoUploads, "readwrite");
-        const store = tx.objectStore(OFFLINE_STORES.photoUploads);
-        const getReq = store.get(id);
-        getReq.onsuccess = () => {
-          const entry = getReq.result as PendingPhotoUpload | undefined;
-          if (!entry) {
-            resolve();
-            return;
-          }
-          store.put({ ...entry, syncClaimedAt: null });
+      await updatePhoto(context, id, (photo) => ({ ...photo, syncClaimedAt: null }));
+    },
+
+    /** O envio falhou: a foto e o arquivo original continuam aqui, com o motivo. */
+    async failPhotoUpload(id: string, message: string): Promise<PendingPhotoUpload | null> {
+      return updatePhoto(context, id, (photo) =>
+        photo.state === "confirmed" ? photo : { ...photo, state: "failed", lastError: message, syncClaimedAt: null },
+      );
+    },
+
+    /** O servidor confirmou. O original fica até `purgeConfirmedPhotos`. `null`: já não estava aqui. */
+    async confirmPhotoUpload(id: string, now = new Date()): Promise<PendingPhotoUpload | null> {
+      return updatePhoto(context, id, (photo) => ({
+        ...photo, state: "confirmed", confirmedAt: now.toISOString(), lastError: null, syncClaimedAt: null,
+      }));
+    },
+
+    /**
+     * Remoção pedida pelo usuário, só desta foto. Nunca enviada: apaga (`null`). Se algum
+     * envio começou, o servidor pode tê-la: fica marcada até ser removida também lá.
+     */
+    async requestPhotoRemoval(id: string, now = new Date()): Promise<PendingPhotoUpload | null> {
+      return guardedWrite<PendingPhotoUpload | null>(context, OFFLINE_STORES.photoUploads, (store, done) => {
+        done(null);
+        const current = store.get(id) as IDBRequest<PendingPhotoUpload | undefined>;
+        current.onsuccess = () => {
+          const photo = current.result;
+          if (!photo) return;
+          if (!photo.attempts) return void store.delete(id);
+          const removed = { ...photo, removedAt: now.toISOString() };
+          store.put(removed);
+          done(removed);
         };
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error("Falha ao liberar reserva offline"));
+      });
+    },
+
+    /** Única limpeza automática de fotos: confirmadas pelo servidor antes de `before`. Pendente nunca sai. */
+    async purgeConfirmedPhotos(before: Date): Promise<void> {
+      await guardedWrite(context, OFFLINE_STORES.photoUploads, (store) => {
+        const all = store.getAll() as IDBRequest<PendingPhotoUpload[]>;
+        all.onsuccess = () => {
+          for (const photo of all.result) {
+            const confirmedAt = Date.parse(photo.confirmedAt ?? "");
+            if (!isPhotoPending(photo) && confirmedAt <= before.getTime()) store.delete(photo.id);
+          }
+        };
       });
     },
 
@@ -365,7 +480,7 @@ export function offlineStoreFor(context: StorageContext) {
         this.listInspectionUpdates(),
         this.listPhotoUploads(),
       ]);
-      return updates.length + photos.length;
+      return updates.length + photos.filter(isPhotoPending).length;
     },
 
     /** Só contagens e a data da última alteração: nenhum conteúdo sai daqui. */

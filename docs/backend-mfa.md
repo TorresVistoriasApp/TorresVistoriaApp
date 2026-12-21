@@ -1232,7 +1232,6 @@ Limites desta validação:
 ## Próximas etapas
 
 - Pendências da P1.5.2.4:
-  - contrato do login com o frontend Torres (`mfaRequired` e a tela do código);
   - rota HTTP de emissão do bootstrap (requisitos em "M6") e cadastro HTTP por autorização de
     bootstrap;
   - aviso por e-mail no bloqueio;

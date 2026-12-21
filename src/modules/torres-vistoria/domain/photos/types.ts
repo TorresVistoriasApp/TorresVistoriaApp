@@ -65,7 +65,7 @@ export type PhotoTechnicalGuide = {
 export type PhotoVisualGuide = PhotoTechnicalGuide;
 
 /** Status do card de guia na UI. */
-export type PhotoGuideCardStatus = "pending" | "uploading" | "captured";
+export type PhotoGuideCardStatus = "pending" | "uploading" | "captured" | "local";
 
 /**
  * Condição de visibilidade de seção/subseção/categoria.

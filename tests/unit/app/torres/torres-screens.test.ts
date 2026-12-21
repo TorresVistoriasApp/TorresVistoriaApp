@@ -63,6 +63,7 @@ function fakePort(responses: TorresSessionResponse[]) {
   return {
     getSession: vi.fn(async (_options?: { signal?: AbortSignal }) => (queue.length > 1 ? queue.shift()! : queue[0]!)),
     login: vi.fn(async (_input: { email: string; password: string }, _options?: { signal?: AbortSignal }) => member(TENANT_A)),
+    verifyMfa: vi.fn(),
     switchTenant: vi.fn(async (tenantId: string, _options?: { signal?: AbortSignal }) => ({ activeTenantId: tenantId, ...EXPIRES })),
     logout: vi.fn(async (_options?: { signal?: AbortSignal }) => undefined),
   } satisfies TorresAuthPort;
@@ -106,16 +107,15 @@ describe("login: signIn do contexto do aplicativo (controlador real)", () => {
     expect(JSON.stringify(runtime.queryClient.getQueryCache().getAll().map((query) => query.state))).not.toContain(PASSWORD);
   });
 
-  it("conta com MFA (resposta real do backend): mensagem própria, SEM sessão e sem consultar de novo", async () => {
+  it("conta com MFA (resposta real do backend): pede o segundo fator, SEM sessão e sem consultar de novo", async () => {
     const fetchMock = vi.fn(async (url: string, _init: RequestInit) =>
       json(url.endsWith("/auth/login") ? { authenticated: false, mfaRequired: true, mfaExpiresAt: EXPIRES.idleExpiresAt } : { authenticated: false }),
     );
     vi.stubGlobal("fetch", fetchMock);
     const runtime = runtimeWith(createTorresAuthApi());
     await runtime.controller.start();
-    const message = await failure(appActions(runtime).signIn(EMAIL, PASSWORD));
-    expect(message).toContain("verificação em duas etapas");
-    expect(message).toContain("O acesso não foi liberado");
+    expect(await failure(appActions(runtime).signIn(EMAIL, PASSWORD))).toBeNull();
+    expect(runtime.controller.getMfaChallenge()).toEqual({ expiresAt: EXPIRES.idleExpiresAt });
     expect(runtime.controller.getState()).toEqual({ status: "unauthenticated", lastError: null });
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/vistoria/session"))).toHaveLength(1);
   });

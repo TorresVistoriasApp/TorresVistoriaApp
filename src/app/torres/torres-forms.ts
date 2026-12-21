@@ -2,6 +2,7 @@ import {
   TorresAuthBusyError,
   TorresAuthNotAuthenticatedError,
   TorresAuthSessionNotConfirmedError,
+  TorresMfaChallengeEndedError,
   torresErrorKind,
   type TorresAuthErrorKind,
   type TorresRequestOptions,
@@ -45,8 +46,6 @@ export function describeLoginError(error: unknown): string | null {
       return null;
     case "unauthorized":
       return "E-mail ou senha inválidos.";
-    case "mfa_required":
-      return "Esta conta usa verificação em duas etapas, que ainda não está disponível no modo Torres. O acesso não foi liberado.";
     case "validation":
       return "Verifique o e-mail e a senha informados.";
     case "rate_limited":
@@ -59,6 +58,23 @@ export function describeLoginError(error: unknown): string | null {
       return "A requisição foi recusada por segurança. Recarregue a página e tente novamente.";
     default:
       return UNEXPECTED;
+  }
+}
+
+/** Erro de `verifyMfa()` (segundo fator do login); `null` = cancelado. */
+export function describeMfaLoginError(error: unknown): string | null {
+  if (error instanceof TorresMfaChallengeEndedError) {
+    return error.reason === "expired"
+      ? "O prazo da verificação em duas etapas terminou. Entre novamente com e-mail e senha."
+      : "Limite de tentativas da verificação em duas etapas atingido. Aguarde alguns minutos e entre novamente com e-mail e senha.";
+  }
+  switch (torresErrorKind(error)) {
+    case "unauthorized":
+      return "Código inválido, já usado ou verificação expirada. Confira o código ou volte ao login.";
+    case "validation":
+      return "Verifique o código informado.";
+    default:
+      return describeLoginError(error);
   }
 }
 

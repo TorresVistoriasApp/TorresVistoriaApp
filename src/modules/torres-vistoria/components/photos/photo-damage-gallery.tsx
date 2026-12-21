@@ -1,8 +1,7 @@
 import { Plus, CheckCircle2 } from "lucide-react";
 import { formatDamagePhotoSummary } from "@/modules/torres-vistoria/domain/photos/avarias";
-import { isPendingPhoto } from "@/modules/torres-vistoria/hooks/use-photos";
+import { PhotoSyncBadge } from "@/modules/torres-vistoria/components/photos/photo-sync-badge";
 import type { InspectionPhoto } from "@/modules/torres-vistoria/services/photo-service";
-import { cn } from "@/shared/lib/utils";
 
 interface PhotoDamageGalleryProps {
   photos: InspectionPhoto[];
@@ -39,19 +38,15 @@ export function PhotoDamageGallery({
         </button>
 
         {sorted.map((photo, index) => {
-          const uploading = isPendingPhoto(photo);
+          const isLocal = photo.local !== undefined;
           const label = formatDamagePhotoSummary(photo) || `Avaria ${index + 1}`;
 
           return (
             <button
               key={photo.id}
               type="button"
-              onClick={() => !uploading && photo.public_url && onView(photo)}
-              disabled={uploading}
-              className={cn(
-                "relative w-[7.5rem] shrink-0 overflow-hidden rounded-xl border bg-card text-left shadow-soft transition-shadow duration-150 hover:shadow-elevated sm:w-[8.5rem]",
-                uploading ? "border-border opacity-70" : "border-border",
-              )}
+              onClick={() => (isLocal || photo.public_url) && onView(photo)}
+              className="relative w-[7.5rem] shrink-0 overflow-hidden rounded-xl border border-border bg-card text-left shadow-soft transition-shadow duration-150 hover:shadow-elevated sm:w-[8.5rem]"
             >
               <span className="relative block aspect-[4/3] w-full bg-muted">
                 {photo.thumbnail_url || photo.public_url ? (
@@ -63,19 +58,15 @@ export function PhotoDamageGallery({
                   />
                 ) : (
                   <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
-                    Enviando…
+                    Carregando imagem…
                   </span>
                 )}
-                {!uploading && (
+                {!isLocal && (
                   <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-success text-white shadow-soft">
                     <CheckCircle2 className="size-3" aria-hidden />
                   </span>
                 )}
-                {uploading && (
-                  <span className="absolute inset-0 flex items-center justify-center bg-canvas/80">
-                    <span className="size-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                  </span>
-                )}
+                <PhotoSyncBadge photo={photo} className="absolute inset-x-1 bottom-1" />
               </span>
               <span className="block border-t border-border px-1.5 py-1.5">
                 <span className="line-clamp-2 text-[10px] font-semibold leading-tight text-foreground sm:text-[11px]">

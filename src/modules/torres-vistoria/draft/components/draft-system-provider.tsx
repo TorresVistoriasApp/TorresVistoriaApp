@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
+import { DraftDeletionDialog } from "@/modules/torres-vistoria/draft/components/draft-deletion-dialog";
+import type { DraftPhotos } from "@/modules/torres-vistoria/draft/lib/draft-deletion";
 import { DraftRecoveryModal } from "@/modules/torres-vistoria/draft/components/draft-recovery-modal";
 import {
   useActiveDraft,
@@ -10,7 +12,8 @@ import {
 import { useOfflineSyncEngine } from "@/modules/torres-vistoria/draft/hooks/use-offline-sync";
 import { useAuth } from "@/core/auth/use-auth";
 import { useToast } from "@/shared/hooks/use-toast";
-import { ROUTES, ROUTE_SLUGS } from "@/config/routes";
+import { ROUTE_SLUGS } from "@/config/routes";
+import { draftService } from "@/modules/torres-vistoria/draft/services/draft-service";
 
 export function DraftSystemProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
@@ -19,8 +22,10 @@ export function DraftSystemProvider({ children }: { children: React.ReactNode })
   const { data: activeDraft, isLoading } = useActiveDraft();
   const deleteDraft = useDeleteDraft();
   const cleanup = useDraftCleanup();
-  const { continueDraft, isBusy } = useDraftRecoveryActions();
+  const { continueDraft, startAnother } = useDraftRecoveryActions();
   const [dismissed, setDismissed] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [deletion, setDeletion] = useState<DraftPhotos | null>(null);
   const cleanupRanRef = useRef(false);
 
   useOfflineSyncEngine();
@@ -53,29 +58,51 @@ export function DraftSystemProvider({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     setDismissed(false);
+    setDeletion(null);
   }, [activeDraft?.id]);
 
-  const handleDelete = async () => {
+  /** Primeira etapa: só consulta. Sem saber o que seria apagado, a exclusão não é oferecida. */
+  const askDelete = async () => {
+    if (!activeDraft) return;
+    setInspecting(true);
+    try {
+      setDeletion(await draftService.inspectDraftPhotos(activeDraft.id));
+    } catch {
+      toast({
+        title: "Não foi possível verificar as fotos deste rascunho",
+        description: "Nada foi excluído. Confira a conexão e tente novamente.",
+        type: "error",
+      });
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  const confirmDelete = async (confirmedPhotoIds: string[]) => {
     if (!activeDraft) return;
     try {
-      await deleteDraft.mutateAsync(activeDraft.id);
+      await deleteDraft.mutateAsync({ id: activeDraft.id, confirmedPhotoIds });
       setDismissed(true);
       toast("Rascunho excluído.");
     } catch (error) {
       toast(error instanceof Error ? error.message : "Erro ao excluir rascunho");
+    } finally {
+      setDeletion(null);
     }
   };
 
-  const handleStartNew = async () => {
+  const resume = () => {
     if (!activeDraft) return;
-    try {
-      // Descarta o draft atual e abre o fluxo canônico de nova vistoria.
-      await deleteDraft.mutateAsync(activeDraft.id);
-      setDismissed(true);
-      window.location.assign(ROUTES.inspectionNew);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : "Erro ao iniciar nova vistoria");
-    }
+    setDeletion(null);
+    setDismissed(true);
+    continueDraft(activeDraft);
+  };
+
+  /** O rascunho atual não é excluído: fica na lista de vistorias. */
+  const handleStartNew = () => {
+    setDismissed(true);
+    startAnother();
+    toast("O rascunho anterior foi mantido na lista de vistorias.");
   };
 
   return (
@@ -83,18 +110,21 @@ export function DraftSystemProvider({ children }: { children: React.ReactNode })
       {children}
       <DraftRecoveryModal
         draft={activeDraft ?? null}
-        open={shouldOpenModal}
+        open={shouldOpenModal && deletion === null}
         onOpenChange={(open) => {
           if (!open) setDismissed(true);
         }}
-        onContinue={() => {
-          if (!activeDraft) return;
-          continueDraft(activeDraft);
-          setDismissed(true);
-        }}
-        onDelete={() => void handleDelete()}
-        onStartNew={() => void handleStartNew()}
-        isBusy={isBusy || deleteDraft.isPending}
+        onContinue={resume}
+        onDelete={() => void askDelete()}
+        onStartNew={handleStartNew}
+        isBusy={inspecting || deleteDraft.isPending}
+      />
+      <DraftDeletionDialog
+        photos={activeDraft ? deletion : null}
+        busy={deleteDraft.isPending}
+        onCancel={() => setDeletion(null)}
+        onContinueDraft={resume}
+        onConfirm={(ids) => void confirmDelete(ids)}
       />
     </>
   );

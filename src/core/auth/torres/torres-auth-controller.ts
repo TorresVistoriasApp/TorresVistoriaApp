@@ -5,6 +5,7 @@ import {
   type TorresAuthPort,
   type TorresErrorKind,
   type TorresLoginInput,
+  type TorresMfaProof,
   type TorresRequestOptions,
   type TorresSessionResponse,
   type TorresSessionView,
@@ -44,6 +45,10 @@ import {
  *   anterior é descartado e `onBoundary("signed_in")` roda antes do novo.
  *   Login aceito sem sessão confirmada por `getSession()` →
  *   `TorresAuthSessionNotConfirmedError`.
+ * - Login com MFA (P1.5.3.6): senha aceita sem sessão vira um DESAFIO, guardado à
+ *   parte do estado (que continua não autenticado). O código só é repassado à API,
+ *   nunca guardado. Só `getSession()` autentica. O desafio some quando qualquer
+ *   sessão é publicada, num novo login, ao cancelar ou quando já não serve.
  * - Fronteira de sessão/empresa (troca confirmada, logout confirmado, sessão
  *   encerrada ou empresa diferente detectada na revalidação): o gancho opcional
  *   `onBoundary` roda ANTES de publicar o estado novo (o consumidor limpa ali os
@@ -91,7 +96,15 @@ export interface TorresAuthControllerOptions {
 export type TorresAuthListener = (state: TorresAuthState) => void;
 
 /** Operações de escrita (uma por vez). */
-export type TorresAuthOperation = "login" | "switch_tenant" | "logout";
+export type TorresAuthOperation = "login" | "verify_mfa" | "switch_tenant" | "logout";
+
+/** Login à espera do segundo fator. Um objeto por desafio; só o prazo (o token é um cookie `HttpOnly`). */
+export interface TorresMfaChallenge {
+  readonly expiresAt: string;
+}
+
+/** Tentativas por desafio no backend (`MFA_CHALLENGE_MAX_ATTEMPTS`); depois delas ele não aceita nem o código certo. */
+export const TORRES_MFA_LOGIN_MAX_ATTEMPTS = 5;
 
 export interface TorresAuthController {
   getState(): TorresAuthState;
@@ -119,6 +132,15 @@ export interface TorresAuthController {
    * `TorresAuthSessionNotConfirmedError` (estado `unauthenticated`).
    */
   login(input: TorresLoginInput, options?: TorresRequestOptions): Promise<TorresAuthState>;
+  /** Segundo fator pendente (`null`: nenhum). Não é autenticação. */
+  getMfaChallenge(): TorresMfaChallenge | null;
+  /**
+   * Conclui o login com o segundo fator; mesmas garantias de `login`. Código recusado:
+   * erro da API e o desafio continua, ou `TorresMfaChallengeEndedError` se ele já não serve.
+   */
+  verifyMfa(proof: TorresMfaProof, options?: TorresRequestOptions): Promise<TorresAuthState>;
+  /** Desiste do segundo fator e volta ao login. Sem efeito durante uma verificação. */
+  cancelMfa(): void;
   /** Cancela requisições em andamento e para de publicar estados. */
   dispose(): void;
 }
@@ -138,6 +160,16 @@ export class TorresAuthSessionNotConfirmedError extends Error {
   constructor(reason: TorresAuthErrorKind | null) {
     super("Login aceito, mas a sessão não foi confirmada pelo servidor.");
     this.name = "TorresAuthSessionNotConfirmedError";
+    this.reason = reason;
+  }
+}
+
+/** O desafio do segundo fator já não serve: é preciso entrar de novo com a senha. */
+export class TorresMfaChallengeEndedError extends Error {
+  readonly reason: "expired" | "too_many_attempts";
+  constructor(reason: "expired" | "too_many_attempts") {
+    super("A verificação em duas etapas precisa recomeçar.");
+    this.name = "TorresMfaChallengeEndedError";
     this.reason = reason;
   }
 }
@@ -172,6 +204,11 @@ const SWITCH_NOT_APPLIED: ReadonlySet<string> = new Set([
   "http",
 ]);
 
+/** Login: erros em que a sessão PODE ter sido criada no servidor. */
+const LOGIN_OUTCOME_UNKNOWN: ReadonlySet<string> = new Set(["network", "invalid_response", "unknown"]);
+/** Na verificação, também 5xx: o código é de uso único, e repetir uma que deu certo seria recusado. */
+const MFA_OUTCOME_UNKNOWN: ReadonlySet<string> = new Set([...LOGIN_OUTCOME_UNKNOWN, "server", "http"]);
+
 export function createTorresAuthController(options: TorresAuthControllerOptions): TorresAuthController {
   const { api } = options;
   let state: TorresAuthState = freezeState({ status: "initializing" });
@@ -179,12 +216,20 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
   let disposed = false;
   let revalidation: Promise<TorresAuthState> | null = null;
   let mutation: { kind: TorresAuthOperation; promise: Promise<TorresAuthState> } | null = null;
+  let challenge: { readonly view: TorresMfaChallenge; rejections: number } | null = null;
   const listeners = new Set<TorresAuthListener>();
   const controllers = new Set<AbortController>();
 
   function publish(next: TorresAuthState): TorresAuthState {
     if (disposed) return state;
     state = freezeState(next);
+    // Outra sessão no navegador (ex.: login em outra aba): o segundo fator pendente não vale mais.
+    if (state.status !== "unauthenticated") challenge = null;
+    notify();
+    return state;
+  }
+
+  function notify(): void {
     for (const listener of [...listeners]) {
       try {
         listener(state);
@@ -192,7 +237,12 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
         // Um ouvinte com erro não impede os outros nem corrompe o estado.
       }
     }
-    return state;
+  }
+
+  function setChallenge(next: typeof challenge): void {
+    if (disposed || challenge === next) return;
+    challenge = next;
+    notify();
   }
 
   /** Sinal próprio da operação, ligado ao do chamador e cancelado por `dispose()`. */
@@ -388,52 +438,104 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
     });
   }
 
+  /**
+   * Caminho comum das operações que criam sessão (senha e segundo fator).
+   * `request` devolve `false` quando o servidor aceitou sem criar sessão.
+   */
+  async function signIn(
+    request: (signal: AbortSignal) => Promise<boolean>,
+    outcomeUnknown: ReadonlySet<string>,
+    external?: AbortSignal,
+  ): Promise<TorresAuthState> {
+    const gen = ++generation;
+    const previous = state;
+
+    /**
+     * Publica a sessão que o SERVIDOR confirmar. Se havia sessão no navegador,
+     * é troca de identidade: descarta o principal e limpa antes.
+     */
+    const confirmFromServer = async (signal?: AbortSignal): Promise<TorresAuthState> => {
+      if (hadSession(previous)) {
+        publish({ status: "transitioning", reason: "sign_in" });
+        if (!(await crossBoundary("signed_in", gen))) return state;
+        if (!isCurrent(gen)) return state;
+      }
+      return refresh(gen, state, signal);
+    };
+
+    const { signal, release } = linkSignal(external);
+    let created: boolean;
+    try {
+      // Credenciais e códigos só passam por aqui: nunca são guardados nem publicados.
+      created = await request(signal);
+    } catch (error) {
+      release();
+      if (!isCurrent(gen)) throw error;
+      // Resultado desconhecido: a sessão pode ter sido criada no servidor.
+      if (outcomeUnknown.has(torresErrorKind(error))) await confirmFromServer();
+      // Recusa do servidor ou cancelamento: estado anterior intacto.
+      throw error;
+    }
+    release();
+    if (!created || !isCurrent(gen)) return state;
+
+    const after = await confirmFromServer(external);
+    if (!isCurrent(gen) || after.status === "authenticated") return after;
+    if (after.status === "unauthenticated" && after.lastError === null) {
+      // O servidor diz que não há sessão: o login não pegou (ex.: cookie recusado pelo navegador).
+      publish({ status: "unauthenticated", lastError: "session_not_confirmed" });
+      throw new TorresAuthSessionNotConfirmedError(null);
+    }
+    const reason = after.status === "unauthenticated" ? after.lastError : after.status === "error" ? after.error : null;
+    throw new TorresAuthSessionNotConfirmedError(reason);
+  }
+
   function login(input: TorresLoginInput, requestOptions: TorresRequestOptions = {}): Promise<TorresAuthState> {
     if (disposed) return Promise.resolve(state);
-    return runExclusive("login", async () => {
-      const gen = ++generation;
-      const previous = state;
+    return runExclusive("login", () => {
+      setChallenge(null);
+      return signIn(
+        async (signal) => {
+          const result = await api.login(input, { signal });
+          if (result.authenticated) return true;
+          setChallenge({ view: Object.freeze({ expiresAt: result.mfaExpiresAt }), rejections: 0 });
+          return false;
+        },
+        LOGIN_OUTCOME_UNKNOWN,
+        requestOptions.signal,
+      );
+    });
+  }
 
-      /**
-       * Publica a sessão que o SERVIDOR confirmar. Se havia sessão no navegador,
-       * é troca de identidade: descarta o principal e limpa antes.
-       */
-      const confirmFromServer = async (signal?: AbortSignal): Promise<TorresAuthState> => {
-        if (hadSession(previous)) {
-          publish({ status: "transitioning", reason: "sign_in" });
-          if (!(await crossBoundary("signed_in", gen))) return state;
-          if (!isCurrent(gen)) return state;
-        }
-        return refresh(gen, state, signal);
-      };
-
-      const { signal, release } = linkSignal(requestOptions.signal);
+  function verifyMfa(proof: TorresMfaProof, requestOptions: TorresRequestOptions = {}): Promise<TorresAuthState> {
+    if (disposed) return Promise.resolve(state);
+    return runExclusive("verify_mfa", async () => {
+      const current = challenge;
+      if (!current) throw new TorresMfaChallengeEndedError("expired");
       try {
-        // As credenciais só passam por aqui: nunca são guardadas nem publicadas.
-        await api.login(input, { signal });
+        return await signIn(
+          async (signal) => {
+            await api.verifyMfa(proof, { signal });
+            return true;
+          },
+          MFA_OUTCOME_UNKNOWN,
+          requestOptions.signal,
+        );
       } catch (error) {
-        release();
-        if (!isCurrent(gen)) throw error;
-        const kind = torresErrorKind(error);
-        if (kind === "network" || kind === "invalid_response" || kind === "unknown") {
-          // Resultado desconhecido: a sessão pode ter sido criada no servidor.
-          await confirmFromServer();
+        if (error instanceof TorresAuthSessionNotConfirmedError) {
+          setChallenge(null); // aceito: o desafio foi consumido
+        } else if (torresErrorKind(error) === "unauthorized") {
+          // A recusa é a mesma para código errado e desafio encerrado; aqui se sabe quando ele não serve mais.
+          current.rejections += 1;
+          const reason =
+            current.rejections >= TORRES_MFA_LOGIN_MAX_ATTEMPTS ? "too_many_attempts" : Date.now() >= Date.parse(current.view.expiresAt) ? "expired" : null;
+          if (reason) {
+            setChallenge(null);
+            throw new TorresMfaChallengeEndedError(reason);
+          }
         }
-        // Recusa do servidor ou cancelamento: estado anterior intacto.
         throw error;
       }
-      release();
-      if (!isCurrent(gen)) return state;
-
-      const after = await confirmFromServer(requestOptions.signal);
-      if (!isCurrent(gen) || after.status === "authenticated") return after;
-      if (after.status === "unauthenticated" && after.lastError === null) {
-        // O servidor diz que não há sessão: o login não pegou (ex.: cookie recusado pelo navegador).
-        publish({ status: "unauthenticated", lastError: "session_not_confirmed" });
-        throw new TorresAuthSessionNotConfirmedError(null);
-      }
-      const reason = after.status === "unauthenticated" ? after.lastError : after.status === "error" ? after.error : null;
-      throw new TorresAuthSessionNotConfirmedError(reason);
     });
   }
 
@@ -451,8 +553,14 @@ export function createTorresAuthController(options: TorresAuthControllerOptions)
     switchTenant,
     logout,
     login,
+    getMfaChallenge: () => challenge?.view ?? null,
+    verifyMfa,
+    cancelMfa() {
+      if (mutation === null) setChallenge(null);
+    },
     dispose() {
       disposed = true;
+      challenge = null;
       for (const controller of [...controllers]) controller.abort();
       controllers.clear();
       listeners.clear();

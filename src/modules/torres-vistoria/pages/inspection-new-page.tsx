@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { InspectionWizardShell } from "@/modules/torres-vistoria/components/vistoria/inspection-wizard-shell";
 import { ServiceSelectorModal } from "@/modules/torres-vistoria/components/vistoria/service-selector-modal";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import {
   useActiveDraft,
   useCreateDraftInspection,
+  type NewInspectionState,
 } from "@/modules/torres-vistoria/draft/hooks/use-draft-recovery";
 import { useToast } from "@/shared/hooks/use-toast";
 import { ROUTES, withNewInspectionFlow } from "@/config/routes";
@@ -15,7 +16,7 @@ import type { PlatformService } from "@/modules/torres-vistoria/services/platfor
  * Página de criação de nova vistoria.
  *
  * Fluxo novo:
- *   1. Verifica draft ativo → redireciona se existir
+ *   1. Verifica draft ativo → redireciona se existir (salvo pedido explícito de outra vistoria)
  *   2. Exibe ServiceSelectorModal (obrigatório)
  *   3. Ao selecionar serviço: cria draft com platform_service_id + inspection_order
  *   4. Redireciona para /fotos
@@ -26,6 +27,8 @@ import type { PlatformService } from "@/modules/torres-vistoria/services/platfor
 export function InspectionNewPage() {
   const navigate = useNavigate();
   const { toast } = useToast();
+  // Pedido explícito de outra vistoria: o rascunho atual fica como está.
+  const keepDraft = (useLocation().state as NewInspectionState | null)?.keepDraft === true;
   const { data: activeDraft, isLoading: loadingDraft } = useActiveDraft();
   const { mutate: createDraft, isPending } = useCreateDraftInspection();
 
@@ -36,7 +39,7 @@ export function InspectionNewPage() {
   useEffect(() => {
     if (loadingDraft) return;
 
-    if (activeDraft) {
+    if (activeDraft && !keepDraft) {
       if (redirectedRef.current === activeDraft.id) return;
       redirectedRef.current = activeDraft.id;
       navigate(withNewInspectionFlow(ROUTES.inspectionPhotos(activeDraft.id)), { replace: true });
@@ -45,7 +48,7 @@ export function InspectionNewPage() {
 
     // Sem draft ativo: abre o modal de seleção de serviço
     setModalOpen(true);
-  }, [activeDraft, loadingDraft, navigate]);
+  }, [activeDraft, keepDraft, loadingDraft, navigate]);
 
   const handleServiceSelect = useCallback(
     (service: PlatformService) => {
