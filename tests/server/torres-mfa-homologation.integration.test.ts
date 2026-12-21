@@ -25,6 +25,7 @@ import { createPasswordHasher } from "../../server/src/modules/auth/password/pas
 import { loadPrincipal, principalPolicyFor } from "../../server/src/modules/auth/principal/load-principal.ts";
 import type { SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { fakeIndexedDb, fakeLocalStorage } from "../helpers/fake-browser-storage";
+import { findLeakedValues, parseLogEntries } from "./support/log-leaks.ts";
 import { fakeMfaKeyEntry, fakeMfaKeyRing } from "./support/mfa-keys.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
@@ -818,16 +819,7 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
     // Cobertura: cada categoria precisa ter valor REAL desta execução. Sem isso, "nada encontrado" não provaria nada.
     for (const [kind, values] of Object.entries(sensitive)) expect(values.size, `valores rastreados: ${kind}`).toBeGreaterThan(0);
 
-    const entries = logs
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line): Record<string, unknown> => {
-        try {
-          return JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          return { naoJson: line };
-        }
-      });
+    const entries = parseLogEntries(logs);
 
     // `code` no log é código de EVENTO (ex.: LOGIN_MFA_REQUIRED, PG_23505): começa por letra maiúscula. Código digitado é só dígitos.
     const eventCodes = entries.flatMap((entry) => (typeof entry.code === "string" ? [entry.code] : []));
@@ -835,22 +827,8 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
     // Os fluxos que recebem códigos passaram mesmo pelo log conferido.
     for (const event of ["MFA_LOGIN_SUCCEEDED", "MFA_ELEVATED"]) expect(eventCodes.includes(event), `evento ${event} no log`).toBe(true);
 
-    // Só para a busca NUMÉRICA: saem o pid e a duração, números do próprio processo que poderiam coincidir com um
-    // código. Texto nunca sai. Os demais valores são buscados no log bruto, sem retirar nada.
-    const numericText = entries
-      .map((entry) => JSON.stringify(entry, (key, value: unknown) => ((key === "pid" || key === "responseTimeMs") && typeof value === "number" ? undefined : value)))
-      .join("\n");
-    const runs = numericText.match(/[0-9a-z]+/gi) ?? [];
-    /**
-     * Código numérico no log: sozinho, ou colado a texto comum ("codigo123456"). Não conta dentro de um número maior
-     * nem dentro de um identificador hexadecimal maior (UUID, hash, horário em milissegundos).
-     */
-    const numericLeak = (code: string) =>
-      runs.some((run) => run === code || (!/^[0-9a-f]+$/i.test(run) && new RegExp(`(?<![0-9])${code}(?![0-9])`).test(run)));
-
     const secrets = new Set(Object.values(sensitive).flatMap((values) => [...values]));
-    const haystack = logs.toLowerCase();
-    const found = [...secrets].filter((secret) => (/^\d+$/.test(secret) ? numericLeak(secret) : haystack.includes(secret.toLowerCase())));
+    const found = findLeakedValues(logs, secrets);
     // Só a QUANTIDADE vai para a mensagem: o valor nunca é impresso.
     expect(found.length, `${found.length} de ${secrets.size} valores sensíveis encontrados no log`).toBe(0);
   });
