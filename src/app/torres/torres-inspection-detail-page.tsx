@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Pencil } from "lucide-react";
 import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
@@ -20,7 +20,7 @@ import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { PageHeader } from "@/shared/components/page-header";
 import { Button } from "@/shared/ui/button";
 
-/** Detalhe de uma vistoria da empresa da sessão (P1.6.3). Só leitura. */
+/** Detalhe de uma vistoria da empresa da sessão (P1.6.3). Só leitura; rascunho leva à edição (P1.6.4.4). */
 export function TorresInspectionDetailPage() {
   const { id = "" } = useParams();
   const { revalidate } = useTorresAuth();
@@ -30,12 +30,22 @@ export function TorresInspectionDetailPage() {
 
   return (
     <div className="min-w-0 space-y-6">
-      <Button asChild variant="outline" size="sm">
-        <Link to={ROUTES.inspections}>
-          <ArrowLeft className="h-4 w-4" aria-hidden />
-          Voltar para Vistorias
-        </Link>
-      </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button asChild variant="outline" size="sm">
+          <Link to={ROUTES.inspections}>
+            <ArrowLeft className="h-4 w-4" aria-hidden />
+            Voltar para Vistorias
+          </Link>
+        </Button>
+        {query.data?.status === "DRAFT" && !query.error ? (
+          <Button asChild size="sm">
+            <Link to={ROUTES.inspectionEdit(query.data.id)}>
+              <Pencil className="h-4 w-4" aria-hidden />
+              Editar vistoria
+            </Link>
+          </Button>
+        ) : null}
+      </div>
       <InspectionDetailView
         data={query.data}
         error={query.error}
@@ -80,7 +90,7 @@ export function InspectionDetailView({ data, error, currentAccountId, onRetry }:
     <>
       <PageHeader
         title={`Vistoria nº ${data.number}`}
-        description="Somente para consulta."
+        description={data.status === "DRAFT" ? "Somente para consulta. Para alterar os dados, edite a vistoria." : "Somente para consulta."}
         testId="vistoria-heading"
         actions={<VistoriaStatusBadge status={data.status} />}
       />

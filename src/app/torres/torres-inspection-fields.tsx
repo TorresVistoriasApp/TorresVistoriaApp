@@ -23,10 +23,13 @@ export function TorresInspectionFields({
   register,
   errors,
   types,
+  currentTypeId = null,
 }: {
   register: UseFormRegister<InspectionFormValues>;
   errors: FieldErrors<InspectionFormValues>;
   types: InspectionTypesState;
+  /** Tipo que a vistoria já tem (edição): sempre aparece, mesmo sem a lista ou se não estiver mais ativo. */
+  currentTypeId?: string | null;
 }) {
   const id = useId();
   const input = (name: TorresInspectionContentField, label: string, props: Parameters<typeof Input>[0] = {}, className?: string) => (
@@ -37,15 +40,23 @@ export function TorresInspectionFields({
   );
   const digits = { inputMode: "numeric" } as const;
   const activeTypes = types.status === "ready" ? types.types : [];
+  const otherTypes = activeTypes.filter((type) => type.id !== currentTypeId);
+  const currentTypeLabel =
+    activeTypes.find((type) => type.id === currentTypeId)?.name ??
+    { loading: "Tipo atual (carregando o nome…)", error: "Tipo atual (nome indisponível)", ready: "Tipo atual (não está mais ativo)" }[types.status];
+  // Sem a lista não se troca o tipo; com ela, dá para ao menos retirar o que a vistoria tem.
+  const typeLocked = activeTypes.length === 0 && !(types.status === "ready" && currentTypeId);
 
   return (
     <>
       <Section title="Dados da vistoria">
         <div>
           <FormField label="Tipo de vistoria" error={errors.inspectionTypeId?.message}>
-            <select className={selectInputClass} disabled={activeTypes.length === 0} {...register("inspectionTypeId")}>
+            <select className={selectInputClass} disabled={typeLocked} {...register("inspectionTypeId")}>
               <option value="">{types.status === "loading" ? "Carregando tipos…" : "Sem tipo definido"}</option>
-              {activeTypes.map((type) => (
+              {/* Posição fixa: a opção escolhida não sai do lugar quando a lista chega. */}
+              {currentTypeId ? <option value={currentTypeId}>{currentTypeLabel}</option> : null}
+              {otherTypes.map((type) => (
                 <option key={type.id} value={type.id}>
                   {type.name}
                 </option>
@@ -64,7 +75,7 @@ export function TorresInspectionFields({
           ) : null}
           {types.status === "ready" && activeTypes.length === 0 ? (
             <p role="status" className="mt-2 text-sm text-muted-foreground">
-              Esta empresa não tem tipos de vistoria ativos. Você pode continuar sem definir o tipo.
+              Esta empresa não tem tipos de vistoria ativos. {currentTypeId ? "Você pode manter o tipo atual." : "Você pode continuar sem definir o tipo."}
             </p>
           ) : null}
         </div>

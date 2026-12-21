@@ -7,9 +7,16 @@ import { ConfirmDialog } from "@/shared/components/confirm-dialog";
  * Pergunta antes de descartar um formulário preenchido (P1.6.4.3): navegação no aplicativo, "voltar" do
  * navegador, "Sair" e, com o aviso do próprio navegador, fechar ou recarregar a página.
  *
+ * Depois de `release`, a proteção volta sozinha se a tela continuar aberta: basta o formulário ficar sem alterações
+ * (`active` falso) e ser alterado de novo.
+ *
  * Não cobre o fim da sessão decidido pelo servidor ou por outra aba: aí a tela é desmontada sem perguntar.
  */
-export function useDiscardGuard(active: boolean, description: string): { dialog: ReactNode; release: () => void } {
+export function useDiscardGuard(
+  active: boolean,
+  description: string,
+  { title, cancelLabel } = { title: "Descartar o que foi preenchido?", cancelLabel: "Continuar preenchendo" },
+): { dialog: ReactNode; release: () => void } {
   const released = useRef(false);
   const [asking, setAsking] = useState(false);
   const pending = useRef<((proceed: boolean) => void) | null>(null);
@@ -22,7 +29,10 @@ export function useDiscardGuard(active: boolean, description: string): { dialog:
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      released.current = false;
+      return;
+    }
     const warn = (event: BeforeUnloadEvent) => {
       if (!released.current) event.preventDefault();
     };
@@ -61,10 +71,10 @@ export function useDiscardGuard(active: boolean, description: string): { dialog:
         onOpenChange={(open) => {
           if (!open) answer(false);
         }}
-        title="Descartar o que foi preenchido?"
+        title={title}
         description={description}
         confirmLabel="Descartar"
-        cancelLabel="Continuar preenchendo"
+        cancelLabel={cancelLabel}
         destructive
         onConfirm={() => answer(true)}
       />

@@ -695,7 +695,7 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3) e criação (P1.6.4.3) de vistorias e
+  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias e
   páginas institucionais.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
@@ -810,7 +810,7 @@ Tela `/vistorias`. Rota, escopo e regras estão em `docs/backend-business-data.m
 
 ## Detalhe da vistoria (P1.6.3)
 
-Tela `/vistorias/:id`, só leitura.
+Tela `/vistorias/:id`, só leitura. Rascunho tem a ação "Editar vistoria" (P1.6.4.4).
 
 - **Cliente:** `getInspection(id, { signal })`, resposta validada por Zod e com o mesmo id do pedido.
   Id que não é UUID vira `not_found` sem requisição.
@@ -820,13 +820,13 @@ Tela `/vistorias/:id`, só leitura.
   no restante do aplicativo. O valor completo fica só na memória, até a fronteira da sessão.
 - **Limites do contrato:** a API devolve só os identificadores do tipo, do responsável e do criador. A tela
   mostra "Definido", "Você" ou "Outra pessoa da empresa". Datas de arquivamento e histórico não são
-  devolvidos. `rowVersion` é recebido e não é exibido (serve à edição futura).
+  devolvidos. `rowVersion` é recebido e não é exibido (serve à edição).
 - **Voltar** abre a listagem do início: filtros e página não são guardados.
 - **Testes:** os da listagem e `tests/unit/app/torres/torres-inspection-detail.test.ts`.
 
 ## Criação e edição de vistoria: cliente (P1.6.4.1)
 
-Só os métodos do cliente. A tela de criação (P1.6.4.3) usa `createInspection`; `updateInspection` ainda não tem tela.
+Só os métodos do cliente. A tela de criação (P1.6.4.3) usa `createInspection`; a de edição (P1.6.4.4), `updateInspection`.
 
 - **`createInspection(input)`:** `POST /api/v1/vistoria/inspections`, 201 com a vistoria completa.
 - **`updateInspection(id, { rowVersion, ...campos })`:** `PATCH /api/v1/vistoria/inspections/:id`, 200 com a
@@ -848,7 +848,8 @@ Só os métodos do cliente. A tela de criação (P1.6.4.3) usa `createInspection
 ## Regras do formulário de vistoria (P1.6.4.2)
 
 `src/app/torres/torres-inspection-form.ts`: funções puras, sem React. A tela de criação (P1.6.4.3) usa
-`emptyInspectionForm` e `prepareInspectionCreation`; as funções de edição ainda não têm tela.
+`emptyInspectionForm` e `prepareInspectionCreation`; a de edição (P1.6.4.4), `toInspectionForm` e `prepareInspectionEdit`.
+`rebaseInspectionEdit` ainda não tem tela.
 
 - **Valores:** no formulário todo campo é texto. Ausente (`undefined`) não é enviado; `""` vira `null`; `"0"` é zero.
 - **Regras:** as de `inspection-input.ts` do backend, comparadas por teste campo a campo com o validador real.
@@ -879,3 +880,25 @@ Tela `/vistorias/nova`. Exige ao menos um campo preenchido. Depois de criar, abr
   `tests/integration/torres-inspection-create.test.ts` e, no Chrome, com o servidor real sobre dados em memória:
   `TORRES_BROWSER_TESTS=1 npx vitest run tests/integration/torres-inspection-create.browser.test.ts` (ignorado sem a
   variável; exige o Google Chrome instalado).
+
+## Edição de rascunho: tela (P1.6.4.4)
+
+Tela `/vistorias/:id/editar`, aberta pelo detalhe. Depois de salvar, volta ao detalhe já atualizado.
+
+- **Carregamento:** sempre do servidor, nunca só do cache. O formulário recebe UMA versão e a consulta é desligada:
+  nenhuma atualização em segundo plano troca os dados nem o `rowVersion` de quem está digitando.
+- **Só rascunho:** em outro estado não há ação no detalhe, e o endereço mostra um aviso, sem formulário.
+- **Envio:** `createInspectionEditor` aceita um por vez e envia só os campos modificados, com o `rowVersion` aberto.
+  Sem alterações, não há requisição.
+- **Falhas:** os dados digitados ficam. Recusa clara (4xx) diz que nada foi salvo. Rede, 5xx e resposta inválida não
+  confirmam nada, mas, ao contrário da criação, repetir é seguro: se a tentativa anterior gravou, a versão antiga dá 409.
+- **Conflito (409):** a tela avisa, mantém os dados e não envia mais. A versão nunca é trocada sozinha. Comparar e
+  reaplicar as alterações (`rebaseInspectionEdit`) fica para a P1.6.4.5.
+- **Tipo atual:** sempre aparece, mesmo inativo ou com o catálogo fora do ar, e só é enviado se for trocado. A API não
+  informa o nome de um tipo inativo: a tela mostra "Tipo atual (não está mais ativo)". Tipo novo recusado (422): se
+  não estiver mais na lista, volta o que a vistoria já tem.
+- **Descarte:** o mesmo `useDiscardGuard`, com textos de edição. Salvar desarma; uma nova alteração rearma.
+- **Testes:** `tests/unit/app/torres/torres-inspection-edit.test.ts`,
+  `tests/integration/torres-inspection-edit.test.ts` e, no Chrome,
+  `tests/integration/torres-inspection-edit.browser.test.ts` (mesma variável da criação; a preparação das duas suítes
+  está em `tests/helpers/torres-browser-app.ts`).

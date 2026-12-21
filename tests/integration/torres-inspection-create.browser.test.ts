@@ -1,12 +1,7 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer as createSocketServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { createServer, type ViteDevServer } from "vite";
+import type { Browser, BrowserContext, Page } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createInspectionsServer } from "../helpers/torres-inspections-server";
+import { readBrowserStorage, signIn, startTorresBrowserApp, type TorresBrowserApp } from "../helpers/torres-browser-app";
 
 /**
  * P1.6.4.3 — tela de criação de vistoria no Chrome: aplicativo REAL (Vite em memória, `envDir` vazio: nenhum
@@ -16,55 +11,20 @@ import { createInspectionsServer } from "../helpers/torres-inspections-server";
  */
 
 const V1 = "/api/v1/vistoria";
-/** Porta livre, escolhida pelo sistema: a origem precisa ser conhecida antes de o servidor subir. */
-async function freePort(): Promise<number> {
-  const probe = createSocketServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const { port } = probe.address() as AddressInfo;
-  await new Promise((resolve) => probe.close(resolve));
-  return port;
-}
 const PERSONAL = /Ana Sigilosa|123\.?456\.?789|98765|ana@sigilo|ABC1D23/i;
 
 describe.skipIf(process.env.TORRES_BROWSER_TESTS !== "1")("nova vistoria no Chrome", () => {
-  let server: Awaited<ReturnType<typeof createInspectionsServer>>;
-  let vite: ViteDevServer;
+  let app: TorresBrowserApp;
+  let server: TorresBrowserApp["server"];
   let browser: Browser;
   let origin: string;
-  const dirs: string[] = [];
   let accounts = 0;
 
   beforeAll(async () => {
-    const port = await freePort();
-    origin = `http://127.0.0.1:${port}`;
-    server = await createInspectionsServer(origin);
-    await server.app.listen({ host: "127.0.0.1", port: 0 });
-    const target = `http://127.0.0.1:${(server.app.server.address() as AddressInfo).port}`;
-    for (const name of ["env", "vite"]) dirs.push(mkdtempSync(path.join(tmpdir(), `torres-nova-${name}-`)));
-    process.env.VITE_AUTH_PROVIDER = "torres";
-    vite = await createServer({
-      configFile: path.resolve(__dirname, "../../vite.config.ts"),
-      root: path.resolve(__dirname, "../.."),
-      envDir: dirs[0]!,
-      cacheDir: dirs[1]!,
-      logLevel: "error",
-      server: { host: "127.0.0.1", port, strictPort: true, hmr: false, proxy: { "/api": { target, changeOrigin: false } } },
-    });
-    await vite.listen();
-    browser = await chromium.launch({ channel: "chrome", headless: true });
-    // Primeira carga: o Vite prepara as dependências fora do tempo dos testes.
-    const warm = await browser.newPage();
-    await warm.goto(`${origin}/login`, { timeout: 120_000 });
-    await warm.locator("#email").first().waitFor({ state: "attached", timeout: 60_000 });
-    await warm.close();
+    app = await startTorresBrowserApp();
+    ({ server, browser, origin } = app);
   }, 180_000);
-  afterAll(async () => {
-    delete process.env.VITE_AUTH_PROVIDER;
-    await browser?.close();
-    await vite?.close();
-    await server?.app.close();
-    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-  }, 60_000);
+  afterAll(() => app?.close(), 60_000);
 
   let context: BrowserContext;
   let page: Page;
@@ -101,24 +61,7 @@ describe.skipIf(process.env.TORRES_BROWSER_TESTS !== "1")("nova vistoria no Chro
     });
   });
   afterEach(async () => {
-    const stored = await page.evaluate(async () => {
-      const names = (await indexedDB.databases()).map((database) => database.name!);
-      const contents = await Promise.all(
-        names.map(
-          (name) =>
-            new Promise<unknown>((resolve) => {
-              const open = indexedDB.open(name);
-              open.onsuccess = () => {
-                const stores = [...open.result.objectStoreNames];
-                if (stores.length === 0) return resolve([]);
-                const all = stores.map((store) => open.result.transaction(store).objectStore(store).getAll());
-                all.at(-1)!.onsuccess = () => resolve(all.map((request) => request.result as unknown));
-              };
-            }),
-        ),
-      );
-      return JSON.stringify([{ ...localStorage }, { ...sessionStorage }, contents, history.state, location.href]);
-    });
+    const stored = await readBrowserStorage(page);
     await context.close();
     expect(stored).not.toMatch(PERSONAL);
     expect(server.logs.join("")).not.toMatch(PERSONAL);
@@ -147,22 +90,12 @@ describe.skipIf(process.env.TORRES_BROWSER_TESTS !== "1")("nova vistoria no Chro
       return document.elementFromPoint(left + width / 2, top + height / 2) === element;
     });
   const submit = () => button("Criar vistoria").click();
-  async function signIn(email: string) {
-    await page.locator("#email").filter({ visible: true }).waitFor({ timeout: 30_000 });
-    const consent = page.getByRole("button", { name: /aceitar|entendi|recusar/i }).first();
-    if (await consent.isVisible().catch(() => false)) await consent.click();
-    await page.locator("#email").filter({ visible: true }).fill(email);
-    await page.locator("#password").filter({ visible: true }).fill("frase simples");
-    const terms = page.locator("form input[type=checkbox]").filter({ visible: true });
-    if (!(await terms.isChecked())) await terms.check();
-    await button(/Entrar no painel/).filter({ visible: true }).click();
-  }
   /** Conta nova, já na tela de criação. */
   async function open(roles: Parameters<typeof server.person>[1] = { X: "INSPECTOR" }) {
     const email = `conta${++accounts}@x.test`;
     const id = server.person(email, roles);
     await page.goto(`${origin}/vistorias/nova`);
-    await signIn(email);
+    await signIn(page, email);
     await page.getByTestId("nova-vistoria-heading").waitFor({ timeout: 30_000 });
     return { id, email };
   }

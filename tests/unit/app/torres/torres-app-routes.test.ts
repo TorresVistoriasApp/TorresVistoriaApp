@@ -121,7 +121,6 @@ async function renderAt(path: string, role: UserRole | null) {
 describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
     [ROUTES.dashboard, "Dashboard"],
-    [ROUTES.inspectionEdit("abc"), "Edição da vistoria"],
     [ROUTES.inspectionReport("abc"), "Laudo da vistoria"],
     [ROUTES.financial, "Financeiro"],
     [ROUTES.reports, "Relatórios"],
@@ -165,6 +164,14 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     expect(markup).toContain("Carregando vistoria…");
     expect(markup).toMatch(new RegExp(`<a[^>]*href="${ROUTES.inspections}"[^>]*>.*?Voltar para Vistorias`));
     expect(markup).not.toContain("Ainda não disponível no modo Torres");
+  });
+
+  it("edição da vistoria: página integrada; nada editável antes de os dados chegarem", async () => {
+    const id = "6b1f0c2e-3a4d-4e5f-8a9b-0c1d2e3f4a5b";
+    const markup = await renderAt(ROUTES.inspectionEdit(id), UserRole.INSPECTOR);
+    expect(markup).toContain("Carregando vistoria…");
+    expect(markup).toMatch(new RegExp(`<a[^>]*href="${ROUTES.inspection(id)}"[^>]*>.*?Voltar para a vistoria`));
+    expect(markup).not.toMatch(/<form|Ainda não disponível no modo Torres/);
   });
 
   it("permissões valem também para módulos indisponíveis: vistoriador não abre Usuários", async () => {
