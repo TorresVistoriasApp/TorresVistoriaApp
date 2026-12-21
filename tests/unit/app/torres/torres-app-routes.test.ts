@@ -11,7 +11,7 @@ import { authRoutes } from "@/core/auth/routes";
 import type { TorresAuthPort, TorresSessionView } from "@/core/auth/torres";
 import { RequireAnyPermission, RequirePermission } from "@/core/rbac/components/require-permission";
 import { UserRole } from "@/core/rbac/roles";
-import type { TorresIdentity } from "@/infra/torres-api";
+import { INSPECTION_CONTENT_FIELDS, type TorresIdentity } from "@/infra/torres-api";
 import { adminRoutes } from "@/modules/admin/routes";
 import { torresConsultaRoutes } from "@/modules/torres-consulta/routes";
 import { torresVistoriaRoutes } from "@/modules/torres-vistoria/routes";
@@ -121,7 +121,6 @@ async function renderAt(path: string, role: UserRole | null) {
 describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
     [ROUTES.dashboard, "Dashboard"],
-    [ROUTES.inspectionNew, "Nova vistoria"],
     [ROUTES.inspectionEdit("abc"), "Edição da vistoria"],
     [ROUTES.inspectionReport("abc"), "Laudo da vistoria"],
     [ROUTES.financial, "Financeiro"],
@@ -145,7 +144,19 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     const markup = await renderAt(ROUTES.inspections, role);
     expect(markup).toMatch(/<h1[^>]*>Vistorias<\/h1>/);
     expect(markup).toContain(description);
+    expect(markup).toMatch(new RegExp(`<a[^>]*href="${ROUTES.inspectionNew}"`));
     for (const text of ["Não arquivadas", "Começo da placa", "Nome do cliente", "Carregando vistorias…"]) expect(markup).toContain(text);
+    expect(markup).not.toContain("Ainda não disponível no modo Torres");
+  });
+
+  it("nova vistoria: formulário integrado, com os 20 campos vazios e o catálogo carregando", async () => {
+    const markup = await renderAt(ROUTES.inspectionNew, UserRole.INSPECTOR);
+    expect(markup).toMatch(/<h1[^>]*>Nova vistoria<\/h1>/);
+    for (const text of ["Dados da vistoria", "Cliente", "Veículo", "Carregando tipos…", "Cancelar", "Criar vistoria"]) expect(markup).toContain(text);
+    const form = /<form[\s\S]*<\/form>/.exec(markup)![0];
+    const names = [...form.matchAll(/<(?:input|select)[^>]*\bname="([^"]+)"/g)].map((match) => match[1]);
+    expect(names.sort()).toEqual([...INSPECTION_CONTENT_FIELDS].sort());
+    expect(form).not.toMatch(/value="[^"]+"[^>]*name=|N\/A/);
     expect(markup).not.toContain("Ainda não disponível no modo Torres");
   });
 

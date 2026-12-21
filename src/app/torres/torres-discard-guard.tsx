@@ -1,0 +1,73 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useBlocker } from "react-router-dom";
+import { registerDiscardGuard } from "@/app/torres/torres-unsaved-changes";
+import { ConfirmDialog } from "@/shared/components/confirm-dialog";
+
+/**
+ * Pergunta antes de descartar um formulário preenchido (P1.6.4.3): navegação no aplicativo, "voltar" do
+ * navegador, "Sair" e, com o aviso do próprio navegador, fechar ou recarregar a página.
+ *
+ * Não cobre o fim da sessão decidido pelo servidor ou por outra aba: aí a tela é desmontada sem perguntar.
+ */
+export function useDiscardGuard(active: boolean, description: string): { dialog: ReactNode; release: () => void } {
+  const released = useRef(false);
+  const [asking, setAsking] = useState(false);
+  const pending = useRef<((proceed: boolean) => void) | null>(null);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => active && !released.current && currentLocation.pathname !== nextLocation.pathname);
+
+  const settle = useCallback((proceed: boolean) => {
+    pending.current?.(proceed);
+    pending.current = null;
+    setAsking(false);
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!released.current) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    const unregister = registerDiscardGuard(() => {
+      if (released.current) return Promise.resolve(true);
+      pending.current?.(false);
+      return new Promise((resolve) => {
+        pending.current = resolve;
+        setAsking(true);
+      });
+    });
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      unregister();
+    };
+  }, [active]);
+  // A tela acabou com a pergunta aberta: ninguém confirmou.
+  useEffect(() => () => pending.current?.(false), []);
+
+  /** Saída já decidida pela própria tela (ex.: depois de salvar): não pergunta mais. */
+  const release = useCallback(() => void (released.current = true), []);
+  const answer = (proceed: boolean) => {
+    if (blocker.state === "blocked") {
+      if (proceed) blocker.proceed();
+      else blocker.reset();
+    }
+    settle(proceed);
+  };
+
+  return {
+    release,
+    dialog: (
+      <ConfirmDialog
+        open={blocker.state === "blocked" || asking}
+        onOpenChange={(open) => {
+          if (!open) answer(false);
+        }}
+        title="Descartar o que foi preenchido?"
+        description={description}
+        confirmLabel="Descartar"
+        cancelLabel="Continuar preenchendo"
+        destructive
+        onConfirm={() => answer(true)}
+      />
+    ),
+  };
+}

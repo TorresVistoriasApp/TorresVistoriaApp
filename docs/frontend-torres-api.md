@@ -695,7 +695,8 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura), listagem (P1.6.2) e detalhe (P1.6.3) de vistorias e páginas institucionais.
+  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3) e criação (P1.6.4.3) de vistorias e
+  páginas institucionais.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
@@ -790,7 +791,7 @@ RLS estão em `docs/backend-business-data.md`.
 
 ## Listagem de vistorias (P1.6.2)
 
-Tela `/vistorias`, só leitura. Rota, escopo e regras estão em `docs/backend-business-data.md`.
+Tela `/vistorias`. Rota, escopo e regras estão em `docs/backend-business-data.md`.
 
 - **Cliente:** `createTorresVistoriaApi().listInspections({ limit, offset, status, plate, clientName, signal })`.
   A resposta é validada por Zod. Opção fora dos limites → `RangeError`, sem requisição. Empresa e
@@ -825,7 +826,7 @@ Tela `/vistorias/:id`, só leitura.
 
 ## Criação e edição de vistoria: cliente (P1.6.4.1)
 
-Só os métodos do cliente. **Nenhuma tela os usa ainda.**
+Só os métodos do cliente. A tela de criação (P1.6.4.3) usa `createInspection`; `updateInspection` ainda não tem tela.
 
 - **`createInspection(input)`:** `POST /api/v1/vistoria/inspections`, 201 com a vistoria completa.
 - **`updateInspection(id, { rowVersion, ...campos })`:** `PATCH /api/v1/vistoria/inspections/:id`, 200 com a
@@ -846,7 +847,8 @@ Só os métodos do cliente. **Nenhuma tela os usa ainda.**
 
 ## Regras do formulário de vistoria (P1.6.4.2)
 
-`src/app/torres/torres-inspection-form.ts`: funções puras, sem React. **Nenhuma tela as usa ainda.**
+`src/app/torres/torres-inspection-form.ts`: funções puras, sem React. A tela de criação (P1.6.4.3) usa
+`emptyInspectionForm` e `prepareInspectionCreation`; as funções de edição ainda não têm tela.
 
 - **Valores:** no formulário todo campo é texto. Ausente (`undefined`) não é enviado; `""` vira `null`; `"0"` é zero.
 - **Regras:** as de `inspection-input.ts` do backend, comparadas por teste campo a campo com o validador real.
@@ -859,3 +861,21 @@ Só os métodos do cliente. **Nenhuma tela os usa ainda.**
 - **`rebaseInspectionEdit(original, values, current)`:** depois de um 409, reaplica as edições à versão atual e lista
   os campos mudados pelos dois lados. Não envia nada; o próximo `prepareInspectionEdit` usa `current`.
 - **Testes:** `tests/unit/app/torres/torres-inspection-form.test.ts`.
+
+## Criação de vistoria: tela (P1.6.4.3)
+
+Tela `/vistorias/nova`. Exige ao menos um campo preenchido. Depois de criar, abre o detalhe.
+
+- **Contra duplicidade:** a criação não é idempotente. `createInspectionCreator` aceita um envio por vez e só
+  libera outro depois de uma recusa clara (4xx). Rede, 5xx e resposta inválida são **incertos**: o envio fica
+  trancado, a tela avisa que a vistoria pode existir e leva à listagem, já atualizada.
+- **Tipos:** todos os ativos da empresa da sessão. Sem tipos, ou com falha ao carregá-los, dá para criar sem tipo.
+  Se o tipo escolhido é recusado (422), a lista é recarregada e ele sai do formulário se não estiver mais nela.
+- **Descarte:** `useDiscardGuard` pergunta antes de navegar, voltar ou sair com o formulário preenchido
+  (`torres-unsaved-changes.ts` liga a pergunta ao "Sair"). Fechar a página usa o aviso do navegador. O fim da sessão
+  pelo servidor ou por outra aba descarta sem perguntar.
+- **Dados:** só na memória do formulário. Nada em armazenamento, URL ou log.
+- **Testes:** `tests/unit/app/torres/torres-inspection-create.test.ts`,
+  `tests/integration/torres-inspection-create.test.ts` e, no Chrome, com o servidor real sobre dados em memória:
+  `TORRES_BROWSER_TESTS=1 npx vitest run tests/integration/torres-inspection-create.browser.test.ts` (ignorado sem a
+  variável; exige o Google Chrome instalado).

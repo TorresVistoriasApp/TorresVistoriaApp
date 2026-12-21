@@ -18,12 +18,14 @@ import {
   NEXT_NUMBER_SQL,
   UPDATE_INSPECTION_CONTENT_SQL,
 } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
+import { COUNT_ACTIVE_INSPECTION_TYPES_SQL, INSPECTION_TYPE_REPOSITORY_SQL } from "../../server/src/modules/vistoria/inspection-types/inspection-type-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
  * resposta) sobre dados em memória. O "banco" só interpreta a listagem, o detalhe, a criação e a edição
- * de vistorias, pelos mesmos parâmetros das consultas. Não há rollback nem trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
+ * de vistorias e o catálogo de tipos ativos, pelos mesmos parâmetros das consultas. Não há rollback nem
+ * trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
  */
 
 const UNSET = {
@@ -100,7 +102,7 @@ export async function createInspectionsServer(origin: string) {
 
   const rows: Row[] = [];
   const state = { failing: false };
-  const activeTypes = new Set<string>();
+  const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
   const logs: string[] = [];
   const addRow = (tenantId: string, responsible: string, fields: Partial<Row>): Row => {
     const at = new Date(Date.UTC(2026, 11, 1) + rows.length * 60_000).toISOString();
@@ -134,7 +136,11 @@ export async function createInspectionsServer(origin: string) {
             context = values[0];
             return result([]);
           }
-          if (text === ACTIVE_TYPE_EXISTS_SQL) return result(values[0] === context && activeTypes.has(`${String(values[0])}:${String(values[1])}`) ? [{}] : []);
+          if (text === ACTIVE_TYPE_EXISTS_SQL) return result(values[0] === context && activeTypes.some((type) => type.tenant_id === values[0] && type.id === values[1]) ? [{}] : []);
+          if (INSPECTION_TYPE_REPOSITORY_SQL.includes(text)) {
+            const own = activeTypes.filter((type) => type.tenant_id === values[0] && type.tenant_id === context);
+            return result(text === COUNT_ACTIVE_INSPECTION_TYPES_SQL ? [{ total: own.length }] : own.slice(Number(values[2]), Number(values[2]) + Number(values[1])));
+          }
           if (text === NEXT_NUMBER_SQL) return result([{ last_number: rows.filter((row) => row.tenant_id === values[0]).length + 1 }]);
           if (text === INSERT_CREATED_EVENT_SQL || text === INSERT_INSPECTION_EVENT_SQL) return result([]);
           if (text === INSERT_INSPECTION_SQL) {
@@ -192,9 +198,9 @@ export async function createInspectionsServer(origin: string) {
     /** Linhas do log do servidor. */
     logs,
     /** Tipo de vistoria ativo da empresa. */
-    activeType(tenant: keyof typeof tenants): string {
+    activeType(tenant: keyof typeof tenants, name = "Vistoria Cautelar"): string {
       const id = randomUUID();
-      activeTypes.add(`${tenants[tenant]}:${id}`);
+      activeTypes.push({ id, tenant_id: tenants[tenant], name, price: "350.00", sort_order: activeTypes.length });
       return id;
     },
     /** `failing`: o banco recusa toda transação (500). */

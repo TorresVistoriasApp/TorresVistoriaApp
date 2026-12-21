@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
@@ -30,7 +31,7 @@ import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 
 /**
- * Vistorias da empresa da sessão (P1.6.2). Só leitura; cada item abre o detalhe (P1.6.3).
+ * Vistorias da empresa da sessão (P1.6.2). Cada item abre o detalhe (P1.6.3); o botão leva à criação (P1.6.4.3).
  * A área da empresa remonta a cada sessão (`key`): filtros e página não passam de uma para outra.
  */
 export function TorresInspectionsPage() {
@@ -52,6 +53,16 @@ export function TorresInspectionsPage() {
         title="Vistorias"
         description={can("inspections.read.all") ? "Vistorias da empresa." : "Vistorias sob sua responsabilidade."}
         testId="vistorias-heading"
+        actions={
+          can("inspections.create") ? (
+            <Button asChild className="w-full sm:w-auto">
+              <Link to={ROUTES.inspectionNew}>
+                <Plus className="h-4 w-4" aria-hidden />
+                Nova vistoria
+              </Link>
+            </Button>
+          ) : null
+        }
       />
       <InspectionsFilters filters={filters} onChange={applyFilters} />
       <InspectionsResults

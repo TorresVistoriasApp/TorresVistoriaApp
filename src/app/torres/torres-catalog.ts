@@ -1,5 +1,5 @@
 import { torresErrorKind } from "@/core/auth/torres";
-import type { TorresVistoriaApi } from "@/infra/torres-api";
+import { INSPECTION_TYPE_MAX_LIMIT, INSPECTION_TYPE_MAX_OFFSET, type TorresInspectionType, type TorresVistoriaApi } from "@/infra/torres-api";
 
 /**
  * Catálogo de tipos de vistoria no modo Torres (P1.4.4.2), sem React.
@@ -19,6 +19,24 @@ export function inspectionTypesQueryOptions(api: Pick<TorresVistoriaApi, "listIn
     queryKey: [...TORRES_INSPECTION_TYPES_QUERY_KEY, { limit: CATALOG_PAGE_SIZE, offset }] as const,
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       api.listInspectionTypes({ limit: CATALOG_PAGE_SIZE, offset, sort: "sortOrder", signal }),
+    retry: false,
+    staleTime: 30_000,
+  };
+}
+
+/** TODOS os tipos ativos da empresa da sessão, para escolher um (a API devolve no máximo 100 por página). */
+export function activeInspectionTypesQueryOptions(api: Pick<TorresVistoriaApi, "listInspectionTypes">) {
+  return {
+    queryKey: [...TORRES_INSPECTION_TYPES_QUERY_KEY, "active"] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<TorresInspectionType[]> => {
+      const types = new Map<string, TorresInspectionType>();
+      for (let offset = 0; offset <= INSPECTION_TYPE_MAX_OFFSET; offset += INSPECTION_TYPE_MAX_LIMIT) {
+        const { items, page } = await api.listInspectionTypes({ limit: INSPECTION_TYPE_MAX_LIMIT, offset, sort: "sortOrder", signal });
+        for (const type of items) types.set(type.id, type);
+        if (items.length === 0 || offset + items.length >= page.total) break;
+      }
+      return [...types.values()];
+    },
     retry: false,
     staleTime: 30_000,
   };

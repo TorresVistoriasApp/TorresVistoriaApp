@@ -5,6 +5,7 @@ import { TorresElevationProvider } from "@/app/torres/torres-elevation-provider"
 import { createSingleFlight } from "@/app/torres/torres-forms";
 import { readTorresLocalWork } from "@/app/torres/torres-local-data";
 import { confirmSignOut, describeSignOutPrompt, type SignOutPrompt } from "@/app/torres/torres-sign-out";
+import { confirmDiscard } from "@/app/torres/torres-unsaved-changes";
 import { AuthContext } from "@/core/auth/auth-context";
 import { PrincipalContext } from "@/core/auth/principal-context";
 import { SessionContext } from "@/core/auth/session-context";
@@ -29,14 +30,16 @@ export function TorresAppSessionProviders({ current, children }: { current: Torr
   // A sessão acabou ou mudou com a pergunta aberta: não há mais o que confirmar.
   useEffect(() => () => answerPrompt.current?.(false), []);
 
-  const confirm = useCallback(() => {
+  const confirm = useCallback(async () => {
     const { isCurrent } = currentStorageContext();
     if (!isCurrent()) {
       // Espaço bloqueado (a sessão mudou em outra aba): sem poder ver o que seria apagado, não se sai.
       void revalidate();
       toast({ title: "Sua sessão está sendo verificada. Tente sair de novo em instantes.", type: "error" });
-      return Promise.resolve(false);
+      return false;
     }
+    // Formulário preenchido e não salvo: pergunta a tela que o mostra.
+    if (!(await confirmDiscard())) return false;
     return confirmSignOut({
       readWork: readTorresLocalWork,
       isCurrent,
