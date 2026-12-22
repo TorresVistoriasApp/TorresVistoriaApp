@@ -17,6 +17,12 @@ describe("catálogo de fotos: backend = oficial do frontend", () => {
     expect(Object.isFrozen(PHOTO_CATALOG) && Object.isFrozen(PHOTO_CATALOG[0]!.categories)).toBe(true);
   });
 
+  it("mesmos nomes de seção e categoria (usados no relatório em PDF da API, P1.6.9)", () => {
+    const names = (sections: ReadonlyArray<{ name: string; categories: ReadonlyArray<{ name: string }> }>) =>
+      sections.map((section) => [section.name, section.categories.map((category) => category.name)]);
+    expect(names(PHOTO_CATALOG)).toEqual(names(PHOTO_CAPTURE_SECTIONS));
+  });
+
   it("limites e tipos iguais no backend, no cliente e na compressão do frontend", () => {
     expect(PHOTO_MAX_BYTES).toBe(PHOTO_MAX_OUTPUT_BYTES);
     expect(TORRES_PHOTO_MAX_BYTES).toBe(PHOTO_MAX_BYTES);
