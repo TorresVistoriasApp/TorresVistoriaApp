@@ -35,6 +35,8 @@ import { sessionIdentityRoutes } from "./modules/auth/session/session-identity.r
 import { createSessionManagementService, type SessionManagementService } from "./modules/auth/session/session-management-service.ts";
 import { sessionManagementRoutes } from "./modules/auth/session/session-management.routes.ts";
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
+import { checklistRoutes } from "./modules/vistoria/checklist/checklist.routes.ts";
+import { createChecklistService } from "./modules/vistoria/checklist/checklist-service.ts";
 import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
 import { createInspectionService } from "./modules/vistoria/inspections/inspection-service.ts";
@@ -226,6 +228,9 @@ export async function buildApp({
 
   // Vistorias (P1.4.4.3): rascunho, consulta e listagem no escopo da sessão (empresa + responsável).
   void app.register(inspectionRoutes, { service: app.db ? createInspectionService({ db: app.db }) : null });
+
+  // Checklist da vistoria (P1.6.5): respostas por item, com versão própria, no mesmo escopo das vistorias.
+  void app.register(checklistRoutes, { service: app.db ? createChecklistService({ db: app.db }) : null });
 
   // Chaves dos dados locais do navegador: contrato pronto, entrega desligada até haver KMS.
   void app.register(localDataKeyRoutes, { service: localDataKeys });

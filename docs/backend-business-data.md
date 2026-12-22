@@ -510,3 +510,54 @@ empresa).
 - O detalhe não expõe `archivedAt` nem `statusBeforeArchive` (contrato existente
   preservado).
 - Arquivar `COMPLETED` depende do futuro modelo de laudo.
+
+## Checklist da vistoria (P1.6.5)
+
+Respostas do checklist por item, com versão própria. Decisões aprovadas na P1.6.5: catálogo fixo como constante no
+backend, salvamento por item com concorrência otimista do item, conclusão por validação calculada (sem estado gravado).
+
+### Catálogo
+
+`server/src/modules/vistoria/checklist/checklist-catalog.ts`: as mesmas 8 categorias e 45 itens do legado
+(`src/modules/torres-vistoria/domain/checklist/checklist-catalog.ts`), iguais para todo tipo de vistoria, com rótulo,
+descrição e critério. O backend só aceita respostas para estes itens. Mudar um item exige mudar os dois lados; o teste
+`tests/unit/app/torres/torres-inspection-checklist.test.ts` compara item a item.
+
+### Modelo (`vistoria.inspection_checklist_items`)
+
+Migration `20261222120000000_create-vistoria-inspection-checklist`.
+
+- Uma linha por (empresa, vistoria, categoria, item). Item sem linha = `PENDENTE`, versão 0.
+- `status`: `PENDENTE`, `CONFORME`, `NAO_CONFORME`, `NA` (os do legado). `notes`: até 1000 caracteres, aparada,
+  aceita quebra de linha, sem outro caractere de controle.
+- FKs compostas: vistoria da MESMA empresa (`(tenant_id, inspection_id)`); criador e autor da última alteração com vínculo
+  na MESMA empresa.
+- Gatilho `inspection_checklist_items_before_write`: só rascunho (DRAFT, não excluído) recebe respostas; empresa, vistoria,
+  item, criador e `created_at` imutáveis; UPDATE sem mudança recusado; `row_version` e `updated_at` pelo banco.
+- Sem exclusão física (gatilho e nenhuma política de DELETE); TRUNCATE recusado. RLS ENABLE + FORCE, políticas por comando.
+- `torres_runtime`: `SELECT, INSERT, UPDATE`.
+- Down: recusa se houver respostas.
+- A trilha `vistoria.inspection_events` é por versão da VISTORIA; o checklist não muda essa versão, então não entra nela.
+  Cada linha guarda quem e quando alterou por último. Uma trilha própria do checklist fica pendente.
+
+### Rotas
+
+| Rota | Uso |
+| --- | --- |
+| `GET /api/v1/vistoria/inspections/:id/checklist` | Catálogo com a resposta de cada item, `editable` (só rascunho) e o resumo. Qualquer status, no escopo da sessão. |
+| `PUT /api/v1/vistoria/inspections/:id/checklist/items` | Grava UM item: `{ category, itemName, status, notes, rowVersion }`. |
+
+- Política das vistorias: TENANT_MEMBER (SUPER_ADMIN e INSPECTOR); INSPECTOR só nas vistorias em que é o responsável.
+  Fora do escopo, excluída ou inexistente: 404 `INSPECTION_NOT_FOUND`, sem distinguir.
+- Gravação numa transação: a vistoria é bloqueada no escopo (`FOR UPDATE`, que também serializa as gravações do
+  checklist dela); não rascunho → 409 `INSPECTION_INVALID_STATE`; versão do item diferente → 409
+  `CHECKLIST_ITEM_VERSION_CONFLICT`, sem sobrescrever; sem mudança efetiva → estado atual, sem nova versão. A versão da
+  vistoria não muda.
+- Empresa e conta só do `TenantScope`; o corpo recusa qualquer outro nome (400), e item fora do catálogo também.
+- Resumo e conclusão: completo = nenhum `PENDENTE` e toda resposta `NAO_CONFORME` com observação (regra do legado).
+
+### Testes
+
+- `tests/server/checklist.test.ts`: rotas, política, validação e concorrência, sem banco.
+- `tests/server/checklist.integration.test.ts`: RLS, gatilhos, FKs, concorrência real e isolamento no PostgreSQL
+  (banco temporário; só pelo procedimento de homologação).

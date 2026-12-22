@@ -507,6 +507,10 @@ describe("GET /api/v1/vistoria/inspections", () => {
         `POST ${INSPECTIONS_URL}/:id/archive`,
         `POST ${INSPECTIONS_URL}/:id/unarchive`,
         `DELETE ${INSPECTIONS_URL}/:id`,
+        // P1.6.5: checklist da vistoria, com a mesma política das vistorias.
+        `GET ${INSPECTIONS_URL}/:id/checklist`,
+        `HEAD ${INSPECTIONS_URL}/:id/checklist`,
+        `PUT ${INSPECTIONS_URL}/:id/checklist/items`,
       ].sort(),
     );
     for (const route of routes) {
