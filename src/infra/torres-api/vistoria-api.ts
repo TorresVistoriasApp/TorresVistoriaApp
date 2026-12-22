@@ -253,6 +253,57 @@ export interface TorresChecklistItemInput {
 }
 
 // ---------------------------------------------------------------------------
+// Laudo e conclusão (P1.6.10)
+// ---------------------------------------------------------------------------
+
+/** Pareceres técnicos (os do legado). */
+export const TORRES_INSPECTION_OPINIONS = ["APROVADO", "APROVADO_COM_OBSERVACOES", "REPROVADO"] as const;
+export type TorresInspectionOpinion = (typeof TORRES_INSPECTION_OPINIONS)[number];
+/** Observações técnicas: até 5000 caracteres; pelo menos 10 para concluir. */
+export const TORRES_TECHNICAL_NOTES_LIMITS = Object.freeze({ completionMin: 10, max: 5000 });
+
+const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
+const torresLaudoSchema = z.object({
+  id: z.guid(),
+  laudoNumber: z.string().regex(/^TV-\d{4}-\d{6,10}$/),
+  verificationCode: z.string().regex(/^TV-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/),
+  contentDigest: hex64,
+  sizeBytes: z.number().int().min(1),
+  sha256: hex64,
+  issuedByAccountId: z.guid(),
+  issuedAt: z.iso.datetime(),
+});
+const completionRequirementSchema = z.object({ code: z.string().min(1), message: z.string().min(1), fields: z.array(z.string()).optional() });
+/** Avaliação técnica, laudo emitido e, no rascunho, o que falta para concluir. */
+export const torresLaudoOverviewSchema = z.object({
+  inspectionId: z.guid(),
+  status: z.enum(TORRES_INSPECTION_STATUSES),
+  editable: z.boolean(),
+  assessment: z.object({
+    opinion: z.enum(TORRES_INSPECTION_OPINIONS).nullable(),
+    technicalNotes: z.string().max(TORRES_TECHNICAL_NOTES_LIMITS.max).nullable(),
+    rowVersion: z.number().int().min(0),
+    updatedAt: z.iso.datetime().nullable(),
+  }),
+  laudo: torresLaudoSchema.nullable(),
+  requirements: z.object({ ready: z.boolean(), missing: z.array(completionRequirementSchema) }),
+});
+
+export type TorresLaudo = z.infer<typeof torresLaudoSchema>;
+export type TorresLaudoOverview = z.infer<typeof torresLaudoOverviewSchema>;
+export type TorresCompletionRequirement = z.infer<typeof completionRequirementSchema>;
+export interface TorresAssessmentInput {
+  opinion: TorresInspectionOpinion | null;
+  technicalNotes: string | null;
+  /** Versão da avaliação que a tela mostrava (0 = ainda não gravada). */
+  rowVersion: number;
+}
+export interface TorresCompletedInspection {
+  inspection: TorresInspection;
+  laudo: TorresLaudo;
+}
+
+// ---------------------------------------------------------------------------
 // Fotos da vistoria (P1.6.7)
 // ---------------------------------------------------------------------------
 
@@ -333,6 +384,17 @@ export interface TorresVistoriaApi {
    * busca e reduz as fotos). Nada é gravado: cada chamada gera de novo.
    */
   downloadInspectionReport(id: string, options?: { signal?: AbortSignal }): Promise<Blob>;
+  /** Avaliação técnica, laudo emitido e o que falta para concluir (P1.6.10). */
+  getInspectionLaudo(id: string, options?: { signal?: AbortSignal }): Promise<TorresLaudoOverview>;
+  /** Grava parecer e observações técnicas (só rascunho) na versão informada. Nunca repete sozinho. */
+  saveInspectionAssessment(id: string, input: TorresAssessmentInput): Promise<TorresLaudoOverview>;
+  /**
+   * Conclui o rascunho na versão informada e emite o laudo (tudo ou nada). Sem resposta válida (`network`,
+   * `server`, `unavailable`, `invalid_response`), pode ter concluído: recarregue antes de tentar de novo.
+   */
+  completeInspection(id: string, rowVersion: number): Promise<TorresCompletedInspection>;
+  /** PDF do laudo emitido, pela API (nunca URL do armazenamento). */
+  downloadInspectionLaudo(id: string, options?: { signal?: AbortSignal }): Promise<Blob>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -527,6 +589,49 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
 
     async downloadInspectionReport(id, { signal } = {}) {
       return client.requestFile(`${inspectionPath(id)}/report`, TORRES_PDF_TYPES, signal ? { signal } : {});
+    },
+
+    async getInspectionLaudo(id, { signal } = {}) {
+      return client.request("GET", `${inspectionPath(id)}/laudo`, {
+        parse: (body) => {
+          const overview = torresLaudoOverviewSchema.parse(body);
+          if (overview.inspectionId.toLowerCase() !== id.toLowerCase()) throw new Error("Laudo de outra vistoria.");
+          return overview;
+        },
+        ...(signal ? { signal } : {}),
+      });
+    },
+
+    async saveInspectionAssessment(id, { opinion, technicalNotes, rowVersion }) {
+      if (!Number.isInteger(rowVersion) || rowVersion < 0 || rowVersion > INSPECTION_MAX_ROW_VERSION) throw new RangeError("rowVersion inválida.");
+      if (opinion !== null && !(TORRES_INSPECTION_OPINIONS as readonly string[]).includes(opinion)) throw new RangeError("Parecer inválido.");
+      if (technicalNotes !== null && [...technicalNotes].length > TORRES_TECHNICAL_NOTES_LIMITS.max) throw new RangeError("Observações técnicas longas demais.");
+      return client.request("PUT", `${inspectionPath(id)}/assessment`, {
+        // Só estes três nomes: empresa, conta e vistoria nunca vão no corpo.
+        body: { opinion, technicalNotes, rowVersion },
+        parse: (body) => {
+          const overview = torresLaudoOverviewSchema.parse(body);
+          if (overview.inspectionId.toLowerCase() !== id.toLowerCase()) throw new Error("Laudo de outra vistoria.");
+          return overview;
+        },
+      });
+    },
+
+    async completeInspection(id, rowVersion) {
+      if (!Number.isInteger(rowVersion) || rowVersion < 1 || rowVersion > INSPECTION_MAX_ROW_VERSION) throw new RangeError("rowVersion inválida.");
+      return client.request("POST", `${inspectionPath(id)}/complete`, {
+        body: { rowVersion },
+        parse: (body) => {
+          const parsed = z.object({ inspection: torresInspectionSchema, laudo: torresLaudoSchema }).parse(body);
+          if (parsed.inspection.id.toLowerCase() !== id.toLowerCase()) throw new Error("Vistoria diferente da pedida.");
+          if (parsed.inspection.status !== "COMPLETED") throw new Error("Vistoria não concluída.");
+          return parsed;
+        },
+      });
+    },
+
+    async downloadInspectionLaudo(id, { signal } = {}) {
+      return client.requestFile(`${inspectionPath(id)}/laudo/content`, TORRES_PDF_TYPES, signal ? { signal } : {});
     },
 
     async updateInspection(id, { rowVersion, ...input }) {

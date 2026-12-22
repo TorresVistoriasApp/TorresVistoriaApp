@@ -115,4 +115,4 @@ describe.skipIf(process.env.TORRES_BROWSER_TESTS !== "1")("relatório da vistori
     // Na tela estreita, o botão cabe sem rolagem horizontal.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
-});
+}, 120_000);

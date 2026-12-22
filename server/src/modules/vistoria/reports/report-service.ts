@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import type { TDocumentDefinitions } from "pdfmake/interfaces.js";
 import type { Database } from "../../../infra/database/postgres.ts";
-import { photoObjectKey, PhotoStorageError, type PhotoStorage } from "../../../infra/storage/photo-storage.ts";
+import type { PhotoStorage } from "../../../infra/storage/photo-storage.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
 import type { TenantScope } from "../../auth/tenant-scope.ts";
 import { withTenantTransaction } from "../../auth/tenant-transaction.ts";
@@ -11,7 +10,8 @@ import { findInspectionById } from "../inspections/inspection-repository.ts";
 import { inspectionNotFound } from "../inspections/inspection-service.ts";
 import { buildInspectionReportDefinition, type InspectionReportData, type ReportImage } from "./report-document.ts";
 import { prepareReportImage, renderReportPdf } from "./report-renderer.ts";
-import { findReportInspectionTypeName, findReportTenantName, listReportPhotos, type ReportPhoto } from "./report-repository.ts";
+import { createGenerationGate, ImageLoadAbortedError, loadReportImages } from "./report-images.ts";
+import { findReportInspectionTypeName, findReportTenantName, listReportPhotos } from "./report-repository.ts";
 
 /**
  * Relatório em PDF da vistoria (P1.6.9), gerado sob demanda pela API, sempre no escopo da sessão (empresa;
@@ -71,73 +71,14 @@ export interface InspectionReportServiceOptions {
   limits?: Partial<ReportLimits>;
 }
 
-class AbortedError extends Error {}
-
-/** Fila simples por processo: `maxConcurrent` em execução, `maxQueued` esperando. */
-function createGate(maxConcurrent: number, maxQueued: number) {
-  let active = 0;
-  const waiting: Array<() => void> = [];
-  return {
-    async enter(): Promise<void> {
-      if (active < maxConcurrent) {
-        active += 1;
-        return;
-      }
-      if (waiting.length >= maxQueued) throw reportBusy();
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    },
-    leave(): void {
-      const next = waiting.shift();
-      if (next) next();
-      else active -= 1;
-    },
-  };
-}
-
 export function createInspectionReportService(options: InspectionReportServiceOptions): InspectionReportService {
   const logger = options.logger ?? { warn: () => undefined, error: () => undefined };
   const now = options.now ?? (() => new Date());
   const render = options.render ?? renderReportPdf;
   const prepareImage = options.prepareImage ?? prepareReportImage;
   const limits = { ...REPORT_LIMITS, ...options.limits };
-  const gate = createGate(limits.maxConcurrent, limits.maxQueued);
+  const gate = createGenerationGate(limits.maxConcurrent, limits.maxQueued, reportBusy);
 
-  async function loadImage(scope: TenantScope, inspectionId: string, photo: ReportPhoto): Promise<ReportImage | null> {
-    const unavailable = (reason: string) => {
-      logger.warn({ code: "REPORT_PHOTO_UNAVAILABLE", photoId: photo.id, reason }, "foto fora do relatório");
-      return null;
-    };
-    if (!options.storage) return unavailable("storage_not_configured");
-    // Defensivo (o banco já garante): só a chave da própria empresa, vistoria e foto.
-    if (photo.objectKey !== photoObjectKey(scope.tenantId, inspectionId, photo.id)) return unavailable("invalid_key");
-    let bytes: Buffer;
-    try {
-      bytes = await options.storage.get(photo.objectKey);
-    } catch (error) {
-      return unavailable(error instanceof PhotoStorageError ? error.code : "unexpected");
-    }
-    if (bytes.length !== photo.sizeBytes || createHash("sha256").update(bytes).digest("hex") !== photo.sha256) return unavailable("integrity");
-    try {
-      return await prepareImage(bytes);
-    } catch {
-      return unavailable("unreadable");
-    }
-  }
-
-  async function loadImages(scope: TenantScope, inspectionId: string, photos: readonly ReportPhoto[], signal?: AbortSignal) {
-    const images = new Map<string, ReportImage | null>();
-    let next = 0;
-    const worker = async () => {
-      while (next < photos.length) {
-        if (signal?.aborted) throw new AbortedError();
-        const photo = photos[next]!;
-        next += 1;
-        images.set(photo.id, await loadImage(scope, inspectionId, photo));
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(limits.imageConcurrency, photos.length) }, worker));
-    return images;
-  }
 
   return {
     async generate(scope, inspectionId, { signal } = {}) {
@@ -157,9 +98,18 @@ export function createInspectionReportService(options: InspectionReportServiceOp
         });
         let images: Map<string, ReportImage | null>;
         try {
-          images = await loadImages(scope, loaded.inspection.id, loaded.photos, signal);
+          images = await loadReportImages({
+            storage: options.storage,
+            tenantId: scope.tenantId,
+            inspectionId: loaded.inspection.id,
+            photos: loaded.photos,
+            prepareImage,
+            concurrency: limits.imageConcurrency,
+            ...(signal ? { signal } : {}),
+            onUnavailable: (photo, reason) => logger.warn({ code: "REPORT_PHOTO_UNAVAILABLE", photoId: photo.id, reason }, "foto fora do relatório"),
+          });
         } catch (error) {
-          if (error instanceof AbortedError) throw new HttpError(503, "REPORT_TIMEOUT", "O relatório demorou demais para ser gerado. Tente novamente.");
+          if (error instanceof ImageLoadAbortedError) throw new HttpError(503, "REPORT_TIMEOUT", "O relatório demorou demais para ser gerado. Tente novamente.");
           throw error;
         }
         const data: InspectionReportData = {

@@ -15,6 +15,8 @@ import {
   INSERT_INSPECTION_EVENT_SQL,
   INSERT_INSPECTION_SQL,
   LOCK_INSPECTION_SQL,
+  ARCHIVE_COMPLETED_INSPECTION_SQL,
+  COMPLETE_INSPECTION_SQL,
   NEXT_NUMBER_SQL,
   UPDATE_INSPECTION_CONTENT_SQL,
 } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
@@ -31,6 +33,14 @@ import {
   MARK_PHOTO_STORED_SQL,
 } from "../../server/src/modules/vistoria/photos/photo-repository.ts";
 import { GET_REPORT_INSPECTION_TYPE_SQL, GET_REPORT_TENANT_NAME_SQL, LIST_REPORT_PHOTOS_SQL } from "../../server/src/modules/vistoria/reports/report-repository.ts";
+import {
+  GET_ASSESSMENT_SQL,
+  GET_LAUDO_SQL,
+  INSERT_ASSESSMENT_SQL,
+  INSERT_LAUDO_SQL,
+  TRANSACTION_NOW_SQL,
+  UPDATE_ASSESSMENT_SQL,
+} from "../../server/src/modules/vistoria/laudos/laudo-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 import { createMemoryPhotoStorage } from "./memory-photo-storage.ts";
 
@@ -106,7 +116,10 @@ type ListValues = [
 /** Desfaz o escape de LIKE (\\, \%, \_) para comparar em memória. */
 const unescapeLike = (value: string) => value.replace(/\\(.)/g, "$1");
 
-export async function createInspectionsServer(origin: string, options: { reportOptions?: BuildAppOptions["reportOptions"] } = {}) {
+export async function createInspectionsServer(
+  origin: string,
+  options: { reportOptions?: BuildAppOptions["reportOptions"]; laudoOptions?: BuildAppOptions["laudoOptions"] } = {},
+) {
   const config = loadConfig({ NODE_ENV: "test", API_LOG_LEVEL: "info", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
   const fake = createFakeSessionDb(Date.now());
   const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
@@ -157,6 +170,9 @@ export async function createInspectionsServer(origin: string, options: { reportO
   let currentContext: unknown = null;
   const context = () => currentContext;
   const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
+  /** Avaliação técnica e laudos (P1.6.10), como as tabelas vistoria.inspection_assessments e inspection_laudos. */
+  const assessments: Array<{ tenant_id: string; inspection_id: string; opinion: string | null; technical_notes: string | null; row_version: number; updated_at: string }> = [];
+  const laudos: Array<Record<string, unknown> & { tenant_id: string; inspection_id: string; id: string }> = [];
   /** Nome de exibição das empresas (tenancy.tenants.display_name), quando houver. */
   const tenantNames = new Map<string, string>();
   const logs: string[] = [];
@@ -231,6 +247,62 @@ export async function createInspectionsServer(origin: string, options: { reportO
           }
           if (text === LIST_REPORT_PHOTOS_SQL) {
             return result(visiblePhotos().filter((photo) => photo.inspection_id === values[1] && photo.stored_at !== null && photo.deleted_at === null).map((photo) => ({ ...photo })));
+          }
+          // Laudo e conclusão (P1.6.10), com as regras dos gatilhos do banco.
+          const ownInspection = (tenantId: unknown, inspectionId: unknown) => rows.find((row) => row.id === inspectionId && row.tenant_id === tenantId && row.tenant_id === context);
+          if (text === GET_ASSESSMENT_SQL) {
+            return result(assessments.filter((entry) => entry.tenant_id === values[0] && entry.tenant_id === context && entry.inspection_id === values[1]).map((entry) => ({ ...entry })));
+          }
+          if (text === INSERT_ASSESSMENT_SQL || text === UPDATE_ASSESSMENT_SQL) {
+            const [tenantId, inspectionId, opinion, notes, , version] = values as [string, string, string | null, string | null, string, number];
+            const inspection = ownInspection(tenantId, inspectionId);
+            if (!inspection || inspection.status !== "DRAFT" || inspection.deleted_at !== null) throw new DatabaseQueryError("23514");
+            const found = assessments.find((entry) => entry.tenant_id === tenantId && entry.inspection_id === inspectionId);
+            const updated_at = new Date().toISOString();
+            if (text === INSERT_ASSESSMENT_SQL) {
+              if (found) throw new DatabaseQueryError("23505");
+              const entry = { tenant_id: tenantId, inspection_id: inspectionId, opinion, technical_notes: notes, row_version: 1, updated_at };
+              assessments.push(entry);
+              return result([{ ...entry }]);
+            }
+            if (!found || found.row_version !== version) return result([]);
+            Object.assign(found, { opinion, technical_notes: notes, row_version: found.row_version + 1, updated_at });
+            return result([{ ...found }]);
+          }
+          if (text === GET_LAUDO_SQL) {
+            return result(laudos.filter((entry) => entry.tenant_id === values[0] && entry.tenant_id === context && entry.inspection_id === values[1]).map((entry) => ({ ...entry })));
+          }
+          if (text === TRANSACTION_NOW_SQL) return result(ownInspection(values[0], values[1]) ? [{ now: new Date() }] : []);
+          if (text === INSERT_LAUDO_SQL) {
+            const [tenantId, id, inspectionId, number, code, digest, key, size, sha256, account] = values as [string, string, string, string, string, string, string, number, string, string];
+            const inspection = ownInspection(tenantId, inspectionId);
+            if (!inspection || inspection.status !== "DRAFT" || inspection.deleted_at !== null) throw new DatabaseQueryError("23514");
+            if (laudos.some((entry) => entry.tenant_id === tenantId && entry.inspection_id === inspectionId)) throw new DatabaseQueryError("23505");
+            if (key !== `tenants/${tenantId}/inspections/${inspectionId}/laudos/${id}.pdf`) throw new DatabaseQueryError("23514");
+            const entry = { tenant_id: tenantId, id, inspection_id: inspectionId, laudo_number: number, verification_code: code, content_digest: digest, object_key: key, size_bytes: size, sha256, issued_by_account_id: account, issued_at: new Date().toISOString() };
+            laudos.push(entry);
+            return result([{ ...entry }]);
+          }
+          if (text === COMPLETE_INSPECTION_SQL || text === ARCHIVE_COMPLETED_INSPECTION_SQL) {
+            const [tenantId, id, version, responsible] = values;
+            const row = ownInspection(tenantId, id);
+            const from = text === COMPLETE_INSPECTION_SQL ? "DRAFT" : "COMPLETED";
+            if (!row || row.row_version !== version || row.status !== from || row.deleted_at !== null || (responsible !== null && row.responsible_account_id !== responsible)) return result([]);
+            if (text === COMPLETE_INSPECTION_SQL) {
+              // Gatilho e CHECK: laudo na mesma transação, avaliação completa, ao menos uma foto e campos obrigatórios.
+              const assessment = assessments.find((entry) => entry.tenant_id === tenantId && entry.inspection_id === id);
+              const ready =
+                laudos.some((entry) => entry.tenant_id === tenantId && entry.inspection_id === id) &&
+                Boolean(assessment?.opinion) &&
+                (assessment?.technical_notes ?? "").length >= 10 &&
+                photos.some((photo) => photo.tenant_id === tenantId && photo.inspection_id === id && photo.stored_at !== null && photo.deleted_at === null) &&
+                ["inspection_type_id", "inspection_date", "client_name", "plate", "chassis", "brand", "model", "situation"].every((column) => row[column] !== null && row[column] !== undefined);
+              if (!ready) throw new DatabaseQueryError("23514");
+              Object.assign(row, { status: "COMPLETED", row_version: Number(version) + 1 });
+            } else {
+              Object.assign(row, { status: "ARCHIVED", status_before_archive: "COMPLETED", row_version: Number(version) + 1 });
+            }
+            return result([{ ...row }]);
           }
           if (text === LIST_PHOTOS_SQL || text === GET_PHOTO_SQL) {
             const found = visiblePhotos().filter(
@@ -350,6 +422,7 @@ export async function createInspectionsServer(origin: string, options: { reportO
     logDestination: { write: (chunk) => void logs.push(chunk) },
     photoStorage,
     ...(options.reportOptions ? { reportOptions: options.reportOptions } : {}),
+    ...(options.laudoOptions ? { laudoOptions: options.laudoOptions } : {}),
   });
   const tenants = { X: fake.addTenant("active"), Y: fake.addTenant("active") };
   return {
@@ -363,6 +436,9 @@ export async function createInspectionsServer(origin: string, options: { reportO
       activeTypes.push({ id, tenant_id: tenants[tenant], name, price: "350.00", sort_order: activeTypes.length });
       return id;
     },
+    /** Avaliações técnicas e laudos emitidos (todas as empresas), P1.6.10. */
+    assessments,
+    laudos,
     /** Nome de exibição da empresa (aparece no relatório em PDF). */
     tenantName(tenant: keyof typeof tenants, name: string): void {
       tenantNames.set(tenants[tenant], name);

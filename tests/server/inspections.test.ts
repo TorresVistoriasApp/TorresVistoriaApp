@@ -525,6 +525,12 @@ describe("GET /api/v1/vistoria/inspections", () => {
         `DELETE ${INSPECTIONS_URL}/:id/photos/:photoId`,
         // P1.6.9: relatório em PDF, mesma política; sem HEAD (geraria o PDF inteiro para descartar).
         `GET ${INSPECTIONS_URL}/:id/report`,
+        // P1.6.10: laudo e conclusão, mesma política (o PDF do laudo sem HEAD).
+        `GET ${INSPECTIONS_URL}/:id/laudo`,
+        `HEAD ${INSPECTIONS_URL}/:id/laudo`,
+        `GET ${INSPECTIONS_URL}/:id/laudo/content`,
+        `PUT ${INSPECTIONS_URL}/:id/assessment`,
+        `POST ${INSPECTIONS_URL}/:id/complete`,
       ].sort(),
     );
     for (const route of routes) {

@@ -141,6 +141,21 @@ export const ARCHIVE_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = 
     AND ($4::uuid IS NULL OR responsible_account_id = $4)
   RETURNING ${DETAIL_COLUMNS}`;
 
+/** Arquivar uma CONCLUÍDA (P1.6.10: só com laudo, conferido pelo serviço): status anterior real, data do banco. */
+export const ARCHIVE_COMPLETED_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = 'ARCHIVED', status_before_archive = status, archived_at = now()
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'COMPLETED' AND deleted_at IS NULL
+    AND ($4::uuid IS NULL OR responsible_account_id = $4)
+  RETURNING ${DETAIL_COLUMNS}`;
+
+/**
+ * Concluir (P1.6.10): DRAFT → COMPLETED na versão esperada. O gatilho do banco só aceita com o laudo emitido na
+ * mesma transação, a avaliação técnica completa e ao menos uma foto; o CHECK exige os campos obrigatórios.
+ */
+export const COMPLETE_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = 'COMPLETED'
+  WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'DRAFT' AND deleted_at IS NULL
+    AND ($4::uuid IS NULL OR responsible_account_id = $4)
+  RETURNING ${DETAIL_COLUMNS}`;
+
 /** Desarquivar: volta EXATAMENTE ao status guardado (nunca a um destino do cliente) e limpa os metadados. */
 export const UNARCHIVE_INSPECTION_SQL = `UPDATE vistoria.inspections SET status = status_before_archive, status_before_archive = NULL, archived_at = NULL
   WHERE tenant_id = $1 AND id = $2 AND row_version = $3 AND status = 'ARCHIVED' AND deleted_at IS NULL
@@ -180,6 +195,8 @@ export const INSPECTION_REPOSITORY_SQL: readonly string[] = Object.freeze([
   LOCK_INSPECTION_SQL,
   UPDATE_INSPECTION_CONTENT_SQL,
   ARCHIVE_INSPECTION_SQL,
+  ARCHIVE_COMPLETED_INSPECTION_SQL,
+  COMPLETE_INSPECTION_SQL,
   UNARCHIVE_INSPECTION_SQL,
   SOFT_DELETE_INSPECTION_SQL,
   INSERT_INSPECTION_EVENT_SQL,
@@ -416,7 +433,7 @@ export interface LockedInspection {
 /** Evento de ciclo de vida: só NOMES de colunas em `changedFields`, nunca valores. */
 export interface InspectionEventInput {
   inspectionId: string;
-  event: "updated" | "archived" | "unarchived" | "deleted";
+  event: "updated" | "archived" | "unarchived" | "deleted" | "completed";
   fromStatus: string;
   toStatus: string;
   changedFields: string[];
@@ -476,6 +493,22 @@ export async function updateDraftContent(
 export async function archiveDraft(tx: TenantTransaction, id: string, expectedVersion: number): Promise<InspectionView | null> {
   assertTenantTransaction(tx);
   const result = await tx.query<InspectionRow>(ARCHIVE_INSPECTION_SQL, [tx.scope.tenantId, id, expectedVersion, responsibleScopeOf(tx)]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+/** Arquiva uma CONCLUÍDA na versão esperada (o serviço confere o laudo antes). `null` se nenhuma linha atendeu. */
+export async function archiveCompleted(tx: TenantTransaction, id: string, expectedVersion: number): Promise<InspectionView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionRow>(ARCHIVE_COMPLETED_INSPECTION_SQL, [tx.scope.tenantId, id, expectedVersion, responsibleScopeOf(tx)]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+/** Conclui um DRAFT na versão esperada. `null` se nenhuma linha atendeu às condições. */
+export async function completeDraft(tx: TenantTransaction, id: string, expectedVersion: number): Promise<InspectionView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionRow>(COMPLETE_INSPECTION_SQL, [tx.scope.tenantId, id, expectedVersion, responsibleScopeOf(tx)]);
   const row = result.rows[0];
   return row ? toView(row) : null;
 }

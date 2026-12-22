@@ -13,6 +13,7 @@ import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-tra
 import { parseUpdateInspection } from "../../server/src/modules/vistoria/inspections/inspection-input.ts";
 import {
   ACTIVE_TYPE_EXISTS_SQL,
+  ARCHIVE_COMPLETED_INSPECTION_SQL,
   ARCHIVE_INSPECTION_SQL,
   INSERT_INSPECTION_EVENT_SQL,
   LOCK_INSPECTION_SQL,
@@ -21,6 +22,7 @@ import {
   UPDATE_INSPECTION_CONTENT_SQL,
 } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
 import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/inspections.routes.ts";
+import { GET_LAUDO_SQL } from "../../server/src/modules/vistoria/laudos/laudo-repository.ts";
 import { createFakeSessionDb } from "./support/fake-session-db.ts";
 
 /**
@@ -98,7 +100,16 @@ const CONTENT_COLUMNS = [
  * sem fator ativo (só fora de production).
  */
 function fakeDatabase(
-  options: { locked?: ReturnType<typeof row> | null; typeActive?: boolean; failOn?: string; elevation?: boolean; withoutFactor?: boolean; sessionActive?: boolean } = {},
+  options: {
+    locked?: ReturnType<typeof row> | null;
+    typeActive?: boolean;
+    failOn?: string;
+    elevation?: boolean;
+    withoutFactor?: boolean;
+    sessionActive?: boolean;
+    /** P1.6.10: a vistoria tem laudo emitido (arquivar COMPLETED). */
+    laudo?: boolean;
+  } = {},
 ) {
   const transactions: Logged[][] = [];
   const locked = options.locked === undefined ? row() : options.locked;
@@ -127,7 +138,14 @@ function fakeDatabase(
             const content = Object.fromEntries(CONTENT_COLUMNS.map((column, index) => [column, values![index + 4]]));
             return result([{ ...next, ...content }]);
           }
-          if (text === ARCHIVE_INSPECTION_SQL) return result([{ ...next, status: "ARCHIVED", status_before_archive: locked!.status }]);
+          if (text === ARCHIVE_INSPECTION_SQL || text === ARCHIVE_COMPLETED_INSPECTION_SQL) return result([{ ...next, status: "ARCHIVED", status_before_archive: locked!.status }]);
+          if (text === GET_LAUDO_SQL) {
+            return result(
+              options.laudo
+                ? [{ id: ID, laudo_number: "TV-2026-000001", verification_code: "TV-AAAA-BBBB-CCCC", content_digest: "a".repeat(64), object_key: "x", size_bytes: 1, sha256: "b".repeat(64), issued_by_account_id: ID, issued_at: new Date().toISOString() }]
+                : [],
+            );
+          }
           if (text === UNARCHIVE_INSPECTION_SQL) return result([{ ...next, status: locked!.status_before_archive, status_before_archive: null }]);
           if (text === SOFT_DELETE_INSPECTION_SQL) return result([{ status: locked!.status, row_version: next.row_version }]);
           if (text === INSERT_INSPECTION_EVENT_SQL) return result([]);
@@ -433,11 +451,17 @@ describe("POST /:id/archive e /:id/unarchive", () => {
     expect(event).toEqual({ text: INSERT_INSPECTION_EVENT_SQL, values: [TENANT_A, ID, accountId, "archived", "DRAFT", "ARCHIVED", [], 2] });
   });
 
-  it("arquivar COMPLETED → 409 INSPECTION_REPORT_REQUIRED (não há laudo no modelo); arquivar ARCHIVED → 409 INVALID_STATE", async () => {
+  it("arquivar COMPLETED sem laudo → 409 INSPECTION_REPORT_REQUIRED (P1.6.10: com laudo, arquiva); arquivar ARCHIVED → 409 INVALID_STATE", async () => {
     const completed = await archive("SUPER_ADMIN", { rowVersion: 1 }, { locked: row({ status: "COMPLETED" }) });
     expect(completed.response.statusCode).toBe(409);
     expect(completed.response.json()).toMatchObject({ error: { code: "INSPECTION_REPORT_REQUIRED" } });
-    expect(completed.fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_INSPECTION_SQL]);
+    expect(completed.fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_INSPECTION_SQL, GET_LAUDO_SQL]);
+
+    const withLaudo = await archive("SUPER_ADMIN", { rowVersion: 1 }, { locked: row({ status: "COMPLETED" }), laudo: true });
+    expect(withLaudo.response.statusCode).toBe(200);
+    expect(withLaudo.fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_INSPECTION_SQL, GET_LAUDO_SQL, ARCHIVE_COMPLETED_INSPECTION_SQL, INSERT_INSPECTION_EVENT_SQL]);
+    const [, , , , event] = withLaudo.fake.transactions[0]!;
+    expect(event!.values).toEqual([TENANT_A, ID, withLaudo.accountId, "archived", "COMPLETED", "ARCHIVED", [], 2]);
 
     const archived = await archive("SUPER_ADMIN", { rowVersion: 1 }, { locked: row({ status: "ARCHIVED", status_before_archive: "DRAFT" }) });
     expect(archived.response.statusCode).toBe(409);

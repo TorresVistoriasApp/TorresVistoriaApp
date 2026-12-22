@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { PHOTO_OBJECT_KEY_PATTERN, PhotoStorageError, type PhotoStorage } from "../../server/src/infra/storage/photo-storage.ts";
+import { LAUDO_OBJECT_KEY_PATTERN } from "../../server/src/modules/vistoria/laudos/laudo-requirements.ts";
 
 /**
  * Armazenamento de fotos em memória para testes (P1.6.7), no lugar do R2: mesma interface, mesmas garantias que a
@@ -25,7 +26,8 @@ export function createMemoryPhotoStorage(): MemoryPhotoStorage {
   const holds = new Map<string, { reached: () => void; gate: Promise<void> }>();
 
   async function enter(op: "put" | "get" | "delete", key: string) {
-    if (!PHOTO_OBJECT_KEY_PATTERN.test(key)) throw new Error(`chave fora do formato da API: ${key}`);
+    // Fotos (P1.6.7) e PDFs de laudo (P1.6.10): só as chaves no formato da API.
+    if (!PHOTO_OBJECT_KEY_PATTERN.test(key) && !LAUDO_OBJECT_KEY_PATTERN.test(key)) throw new Error(`chave fora do formato da API: ${key}`);
     calls.push({ op, key });
     const hold = holds.get(op);
     if (hold) {

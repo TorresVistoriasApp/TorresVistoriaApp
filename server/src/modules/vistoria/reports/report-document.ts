@@ -52,7 +52,24 @@ export interface InspectionReportData {
   inspectionTypeName: string | null;
   checklist: { categories: readonly ChecklistCategoryView[]; summary: ChecklistSummary };
   photos: readonly ReportPhotoEntry[];
+  /** Avaliação técnica (P1.6.10). Ausente: a seção não aparece (relatório informativo da P1.6.9). */
+  assessment?: { opinion: string | null; technicalNotes: string | null };
 }
+
+/** Identificação do laudo oficial (P1.6.10). Presente: o documento é o LAUDO, não o relatório informativo. */
+export interface LaudoIdentity {
+  laudoNumber: string;
+  verificationCode: string;
+  contentDigest: string;
+  issuedAt: Date;
+}
+
+export const OPINION_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  APROVADO: "Aprovado",
+  APROVADO_COM_OBSERVACOES: "Aprovado com observações",
+  REPROVADO: "Reprovado",
+});
+const OPINION_COLOR: Readonly<Record<string, string>> = { APROVADO: "#16a34a", APROVADO_COM_OBSERVACOES: "#92400e", REPROVADO: "#dc2626" };
 
 export const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({ DRAFT: "Rascunho", COMPLETED: "Concluída", ARCHIVED: "Arquivada" });
 export const SITUATION_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -328,16 +345,60 @@ function photosContent(photos: readonly ReportPhotoEntry[], images: ReadonlyMap<
 // Documento
 // ---------------------------------------------------------------------------
 
-export function buildInspectionReportDefinition(data: InspectionReportData, images: ReadonlyMap<string, ReportImage | null>, generatedAt: Date): TDocumentDefinitions {
+function assessmentContent(assessment: NonNullable<InspectionReportData["assessment"]>): Content[] {
+  const opinion = assessment.opinion ? (OPINION_LABELS[assessment.opinion] ?? pdfText(assessment.opinion)) : NOT_INFORMED;
+  const notes = assessment.technicalNotes ? pdfText(assessment.technicalNotes) : "";
+  return [
+    {
+      table: {
+        widths: [95, "*"],
+        body: [
+          [{ text: "Parecer técnico", style: "label" }, { text: opinion, style: opinion === NOT_INFORMED ? "missing" : "value", color: (assessment.opinion && OPINION_COLOR[assessment.opinion]) || undefined }],
+          [{ text: "Observações técnicas", style: "label" }, notes ? { text: notes, style: "cell" } : { text: NOT_INFORMED, style: "missing" }],
+        ],
+      },
+      layout: lightLayout,
+    } as ContentTable,
+  ];
+}
+
+function authenticityContent(laudo: LaudoIdentity): Content[] {
+  return [
+    fieldGrid([
+      ["Número do laudo", pdfText(laudo.laudoNumber)],
+      ["Código de verificação", pdfText(laudo.verificationCode)],
+      ["Emitido em", `${formatDateTime(laudo.issuedAt)} (horário de Brasília)`],
+    ]),
+    { text: "Digest do conteúdo (SHA-256)", style: "label", margin: [4, 6, 0, 0] },
+    { text: laudo.contentDigest, style: "cell", margin: [4, 1, 0, 0] },
+    {
+      text: "O código de verificação e o digest identificam este laudo e o conteúdo da vistoria registrado no Torres Vistorias no momento da emissão.",
+      style: "small",
+      margin: [4, 8, 0, 0],
+    },
+  ];
+}
+
+export function buildInspectionReportDefinition(
+  data: InspectionReportData,
+  images: ReadonlyMap<string, ReportImage | null>,
+  generatedAt: Date,
+  laudo?: LaudoIdentity,
+): TDocumentDefinitions {
   const { inspection } = data;
-  const title = `Relatório de vistoria nº ${inspection.number}`;
-  const generated = formatDateTime(generatedAt);
+  const kind = laudo ? "Laudo de vistoria" : "Relatório de vistoria";
+  const title = laudo ? `Laudo nº ${pdfText(laudo.laudoNumber)}` : `Relatório de vistoria nº ${inspection.number}`;
+  const generated = formatDateTime(laudo ? laudo.issuedAt : generatedAt);
   const status = STATUS_LABELS[inspection.status] ?? pdfText(inspection.status);
   const content: Content[] = [
-    { text: "Relatório de vistoria", style: "title" },
-    { text: `Vistoria nº ${inspection.number}  |  ${status}${inspection.plate ? `  |  Placa ${pdfText(inspection.plate)}` : ""}`, style: "subtitle", margin: [0, 2, 0, 0] },
+    { text: kind, style: "title" },
+    {
+      text: `${laudo ? `Laudo nº ${pdfText(laudo.laudoNumber)}  |  ` : ""}Vistoria nº ${inspection.number}  |  ${status}${inspection.plate ? `  |  Placa ${pdfText(inspection.plate)}` : ""}`,
+      style: "subtitle",
+      margin: [0, 2, 0, 0],
+    },
   ];
-  if (inspection.status === "DRAFT") {
+  if (inspection.status === "DRAFT" && !laudo) {
     content.push({
       table: { widths: ["*"], body: [[{ text: "Vistoria em rascunho: os dados podem mudar até a conclusão.", style: "banner" }]] },
       layout: { hLineWidth: () => 0, vLineWidth: () => 0, fillColor: () => REPORT_COLOR.warningSoft, paddingTop: () => 6, paddingBottom: () => 6, paddingLeft: () => 8 },
@@ -348,16 +409,18 @@ export function buildInspectionReportDefinition(data: InspectionReportData, imag
   content.push(sectionTitle("Veículo"), fieldGrid(vehicleFields(inspection)));
   content.push(sectionTitle("Cliente"), fieldGrid(clientFields(inspection)));
   content.push(sectionTitle("Checklist"), ...checklistContent(data.checklist));
+  if (data.assessment) content.push(sectionTitle("Avaliação técnica"), ...assessmentContent(data.assessment));
   content.push(sectionTitle("Registros fotográficos", data.photos.length > 0 ? { pageBreak: "before" } : {}), ...photosContent(data.photos, images));
+  if (laudo) content.push(sectionTitle("Autenticidade"), ...authenticityContent(laudo));
 
   const company = data.companyName ? pdfText(data.companyName) : "";
   return {
     pageSize: "A4",
     pageMargins: [40, 78, 40, 58],
     info: {
-      title,
+      title: laudo ? `Laudo de vistoria nº ${inspection.number}` : title,
       author: "Torres Vistorias",
-      subject: "Relatório de vistoria",
+      subject: kind,
       creator: "Torres Vistorias",
       producer: "Torres Vistorias",
       creationDate: generatedAt,
@@ -379,7 +442,12 @@ export function buildInspectionReportDefinition(data: InspectionReportData, imag
       ({
         margin: [40, 14, 40, 0],
         columns: [
-          { width: "*", stack: [{ text: `Gerado em ${generated} (horário de Brasília)`, style: "small" }, { text: REPORT_DISCLAIMER, style: "small" }] },
+          {
+            width: "*",
+            stack: laudo
+              ? [{ text: `Emitido em ${generated} (horário de Brasília)`, style: "small" }, { text: `Código de verificação: ${pdfText(laudo.verificationCode)}`, style: "small" }]
+              : [{ text: `Gerado em ${generated} (horário de Brasília)`, style: "small" }, { text: REPORT_DISCLAIMER, style: "small" }],
+          },
           { width: "auto", text: `Página ${currentPage} de ${pageCount}`, style: "small", alignment: "right" },
         ],
       }) as Content,

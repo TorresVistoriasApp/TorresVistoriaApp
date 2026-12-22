@@ -188,7 +188,8 @@ const listQuerySchema = {
 
 const s = (type: "string" | "integer") => ({ type: [type, "null"] }) as const;
 
-const inspectionSchema = {
+/** Vistoria como a API devolve (também na resposta da conclusão, P1.6.10). */
+export const inspectionSchema = {
   type: "object",
   required: [
     "id", "number", "status", "inspectionTypeId", "responsibleAccountId", "createdByAccountId",

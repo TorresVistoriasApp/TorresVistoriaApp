@@ -3,6 +3,7 @@ import { HttpError } from "../../../shared/errors/http-error.ts";
 import { confirmRecentMfa, type RecentMfaGrant } from "../../auth/session/recent-mfa.ts";
 import type { TenantScope } from "../../auth/tenant-scope.ts";
 import { withTenantTransaction } from "../../auth/tenant-transaction.ts";
+import { findLaudo } from "../laudos/laudo-repository.ts";
 import {
   CREATE_FIELD_COLUMNS,
   CREATE_FIELDS,
@@ -13,6 +14,7 @@ import {
 } from "./inspection-input.ts";
 import {
   activeInspectionTypeExists,
+  archiveCompleted,
   archiveDraft,
   findInspectionById,
   insertDraftInspection,
@@ -78,11 +80,11 @@ export const inspectionInvalidState = () =>
   new HttpError(409, "INSPECTION_INVALID_STATE", "Operação não permitida no estado atual da vistoria.");
 
 /**
- * Arquivar COMPLETED exige laudo oficial. O backend ainda não tem modelo de laudo: nenhuma vistoria
- * concluída pode ser arquivada por esta API até que ele exista.
+ * Arquivar COMPLETED exige o laudo oficial emitido (P1.6.10). Concluídas sem laudo (anteriores ao modelo de laudo)
+ * continuam sem arquivamento por esta API.
  */
 export const inspectionReportRequired = () =>
-  new HttpError(409, "INSPECTION_REPORT_REQUIRED", "Arquivar uma vistoria concluída exige o laudo oficial, ainda não disponível.");
+  new HttpError(409, "INSPECTION_REPORT_REQUIRED", "Arquivar uma vistoria concluída exige o laudo oficial emitido.");
 
 const forbidden = () => new HttpError(403, "FORBIDDEN", "Acesso negado.");
 
@@ -191,15 +193,17 @@ export function createInspectionService(options: { db: Pick<Database, "transacti
     archive(scope, id, rowVersion) {
       return withTenantTransaction(options.db, scope, async (tx) => {
         const locked = assertLockedAndCurrent(await lockInspection(tx, id), rowVersion);
-        if (locked.view.status === "COMPLETED") throw inspectionReportRequired();
-        if (locked.view.status !== "DRAFT") throw inspectionInvalidState();
+        // P1.6.10: concluída só arquiva com o laudo oficial emitido (concluídas sem laudo seguem recusadas).
+        const completed = locked.view.status === "COMPLETED";
+        if (completed && !(await findLaudo(tx, id))) throw inspectionReportRequired();
+        if (!completed && locked.view.status !== "DRAFT") throw inspectionInvalidState();
 
-        const archived = await archiveDraft(tx, id, rowVersion);
+        const archived = completed ? await archiveCompleted(tx, id, rowVersion) : await archiveDraft(tx, id, rowVersion);
         if (!archived) throw inspectionVersionConflict(); // defensivo: a linha está bloqueada
         await insertInspectionEvent(tx, {
           inspectionId: id,
           event: "archived",
-          fromStatus: "DRAFT",
+          fromStatus: completed ? "COMPLETED" : "DRAFT",
           toStatus: "ARCHIVED",
           changedFields: [],
           rowVersion: archived.rowVersion,

@@ -121,7 +121,6 @@ async function renderAt(path: string, role: UserRole | null) {
 describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
     [ROUTES.dashboard, "Dashboard"],
-    [ROUTES.inspectionReport("abc"), "Laudo da vistoria"],
     [ROUTES.financial, "Financeiro"],
     [ROUTES.reports, "Relatórios"],
     [ROUTES.users, "Usuários"],

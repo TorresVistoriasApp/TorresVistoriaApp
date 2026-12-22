@@ -319,7 +319,7 @@ download (`blob:` liberado logo depois).
 - **Documento**: A4, cabeçalho com a marca, a empresa, o número e a placa;
   rodapé com data e hora da geração (horário de Brasília), "Página X de Y" e o
   aviso de que é um relatório informativo que não substitui o laudo oficial
-  (que o backend ainda não tem). Seções: identificação, veículo, cliente,
+  (emitido na conclusão, P1.6.10). Seções: identificação, veículo, cliente,
   checklist (resumo e itens por categoria) e registros fotográficos na ordem do
   catálogo, com legenda e data. Rascunho ganha uma faixa de aviso. Dados
   completos, como no laudo (política de PII: nível "completo" só no PDF).
@@ -339,6 +339,79 @@ download (`blob:` liberado logo depois).
   `tests/unit/infra/torres-api-report.test.ts`,
   `tests/unit/app/torres/torres-inspection-report.test.ts` e
   `tests/integration/torres-inspection-report.browser.test.ts` (Chrome).
+
+## Laudo e conclusão da vistoria (P1.6.10)
+
+Migration `20261225090000000_create-vistoria-inspection-laudos.sql`; código em
+`server/src/modules/vistoria/laudos/`; tela `/vistorias/:id/laudo`.
+
+Decisões aprovadas na P1.6.10: parecer e observações técnicas como no legado;
+laudo em PDF guardado no armazenamento privado, sem página pública de
+validação nesta etapa; para concluir, ao menos uma foto (a obrigatoriedade por
+categoria está desligada no legado).
+
+- **Avaliação técnica** (`vistoria.inspection_assessments`, uma por vistoria):
+  parecer (`APROVADO`, `APROVADO_COM_OBSERVACOES`, `REPROVADO`) e observações
+  técnicas (até 5000 caracteres, várias linhas). Só rascunho a altera, com
+  versão própria (409 `ASSESSMENT_VERSION_CONFLICT` sem sobrescrever). Fica numa
+  tabela própria, no padrão do checklist, para não mexer nos 20 campos de
+  conteúdo da vistoria (criação, edição e resolução de conflito).
+- **Requisitos para concluir** (os do laudo do legado): campos obrigatórios
+  (tipo, data, cliente, placa, chassi, marca, modelo e situação, os mesmos do
+  CHECK da vistoria concluída), checklist completo (nada pendente, "não
+  conforme" com observação), ao menos uma foto, parecer e observações com pelo
+  menos 10 caracteres. `GET /inspections/:id/laudo` mostra o que falta; a
+  conclusão sem eles responde **422 `INSPECTION_INCOMPLETE`** com a lista.
+- **Conclusão** (`POST /inspections/:id/complete`, `{ rowVersion }`): UMA
+  transação, com a vistoria bloqueada do começo ao fim (checklist, fotos e
+  avaliação também passam por esse bloqueio para gravar):
+  1. escopo (404), rascunho (409), versão (409) e requisitos (422);
+  2. número público `TV-AAAA-NNNNNN` (ano da emissão em Brasília + número da
+     vistoria), código de verificação aleatório `TV-XXXX-XXXX-XXXX` (formato do
+     legado) e digest SHA-256 do conteúdo (dados, avaliação, checklist e o
+     SHA-256 de cada foto);
+  3. todas as fotos do armazenamento, conferidas; faltando alguma, **503
+     `LAUDO_PHOTOS_UNAVAILABLE`** (o laudo oficial não sai com foto faltando);
+  4. PDF impresso (o mesmo modelo do relatório, com título e número do laudo,
+     avaliação técnica, seção "Autenticidade" com código e digest e rodapé com
+     o código, sem o aviso de "informativo");
+  5. PDF gravado no armazenamento privado
+     (`tenants/<empresa>/inspections/<vistoria>/laudos/<laudo>.pdf`);
+  6. registro em `vistoria.inspection_laudos` (número, código, digest, chave,
+     tamanho, SHA-256, quem emitiu e quando), `DRAFT → COMPLETED` e evento
+     `completed`.
+
+  Tudo ou nada: falha depois do passo 5 desfaz a transação e remove o arquivo;
+  sem armazenamento configurado, 503 antes de qualquer coisa.
+- **Banco**: o gatilho da vistoria só aceita `DRAFT → COMPLETED` com o laudo
+  emitido na mesma transação, a avaliação completa e ao menos uma foto. O laudo
+  é imutável (sem UPDATE, exclusão física ou TRUNCATE; um por vistoria; chave do
+  objeto amarrada por CHECK). RLS ENABLE + FORCE nas duas tabelas;
+  `torres_runtime` com SELECT/INSERT/UPDATE na avaliação e SELECT/INSERT no
+  laudo.
+- **Depois de concluída**: dados, checklist, fotos e avaliação recusados (409
+  `INSPECTION_INVALID_STATE`, também pelos gatilhos). O laudo é baixado por
+  `GET /inspections/:id/laudo/content`: o arquivo GRAVADO, conferido (tamanho e
+  SHA-256) antes de sair. O relatório informativo (P1.6.9) continua disponível.
+  Arquivar a concluída passa a ser possível (com laudo); desarquivar volta a
+  `COMPLETED`.
+- **Permissões**: as das vistorias (SUPER_ADMIN e o INSPECTOR responsável);
+  empresa e conta só pela sessão; nenhum campo extra no corpo (400).
+- **Proteção do processo**: até 2 emissões simultâneas e 4 na fila por processo
+  (503 `LAUDO_BUSY`); prazo da rota de até 90 s. A rota de conclusão usa um
+  sinal de cancelamento próprio (conexão fechada ou prazo): o `request.signal`
+  do Fastify dispara assim que o corpo da requisição termina de ser lido.
+- **Tela**: avaliação técnica, pendências com o caminho para corrigir (editar
+  dados, checklist, fotos), conclusão com confirmação, laudo emitido com número,
+  código e download. O detalhe mostra a situação do laudo.
+- **Fora desta etapa**: validação pública por código, reemissão ou cancelamento
+  de laudo (a concluída é imutável) e responsável/assinatura no PDF (a conta só
+  tem e-mail).
+- **Testes**: `tests/server/laudo-rules.test.ts`, `tests/server/laudos.test.ts`,
+  `tests/server/laudos.integration.test.ts` (PostgreSQL com o papel da API),
+  `tests/unit/infra/torres-api-laudo.test.ts`,
+  `tests/unit/app/torres/torres-inspection-laudo.test.ts` e
+  `tests/integration/torres-inspection-laudo.browser.test.ts` (Chrome).
 
 ## Limitações conhecidas
 
@@ -471,7 +544,8 @@ Mensagens de erro citam o campo e a regra, nunca o valor.
 - Edição, arquivamento, desarquivamento e exclusão lógica: P1.4.4.4. A etapa 1
   (modelo de dados) está na seção seguinte; as rotas estão implementadas na
   seção "Vistorias: edição e ciclo de vida pela API (P1.4.4.4, etapa 2)".
-- Conclusão (`COMPLETED`) só com a emissão oficial do laudo.
+- Conclusão (`COMPLETED`) só com a emissão oficial do laudo (P1.6.10, seção
+  "Laudo e conclusão da vistoria").
 - Busca por nome do cliente com `ILIKE '%…%'`: sem índice de trigramas
   (`pg_trgm` exige criar uma extensão). Aceitável no volume atual.
 - A migration não foi aplicada no `torres_dev`: `npm run api:migrate`.
@@ -595,8 +669,8 @@ empresa).
   mudança efetiva (inclusive `HH:MM` igual a `HH:MM:SS` e uuid em maiúsculas):
   **200** com o estado atual, sem evento e sem nova versão. Manter um tipo que
   ficou inativo é permitido; trocar exige tipo ativo da empresa.
-- **Arquivar:** só `DRAFT`. `COMPLETED` exige o laudo oficial, que ainda não
-  existe no backend: **409 `INSPECTION_REPORT_REQUIRED`** até lá.
+- **Arquivar:** `DRAFT`; `COMPLETED` só com o laudo oficial emitido (P1.6.10).
+  Concluída sem laudo: **409 `INSPECTION_REPORT_REQUIRED`**.
 - **Desarquivar:** volta **exatamente** ao status guardado pelo banco
   (`status_before_archive`); o destino nunca vem do cliente.
 - **Excluir (lógica):** `DRAFT` ou `ARCHIVED` vinda de `DRAFT`; nunca
@@ -646,7 +720,7 @@ empresa).
 
 - O detalhe não expõe `archivedAt` nem `statusBeforeArchive` (contrato existente
   preservado).
-- Arquivar `COMPLETED` depende do futuro modelo de laudo.
+- Arquivar `COMPLETED` exige o laudo emitido (P1.6.10).
 
 ## Checklist da vistoria (P1.6.5)
 
