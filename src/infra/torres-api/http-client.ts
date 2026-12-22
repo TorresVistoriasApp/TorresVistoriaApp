@@ -72,6 +72,8 @@ export interface TorresApiRequestOptions<T> {
 
 /** Tipos de imagem que `requestImage` aceita na resposta. */
 export const TORRES_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+/** Tipo do relatório em PDF (P1.6.9). */
+export const TORRES_PDF_TYPES = ["application/pdf"] as const;
 
 export interface TorresApiClient {
   readonly baseUrl: string;
@@ -84,6 +86,11 @@ export interface TorresApiClient {
    * JPEG, PNG ou WebP, senão `invalid_response`.
    */
   requestImage(path: string, options?: Pick<TorresApiRequestOptions<never>, "signal">): Promise<Blob>;
+  /**
+   * GET de um arquivo (P1.6.9): as mesmas regras do `requestImage`, com os tipos aceitos informados (ex.:
+   * `TORRES_PDF_TYPES`). Resposta 2xx de outro tipo, vazia ou fora de 200 → `invalid_response`.
+   */
+  requestFile(path: string, types: readonly string[], options?: Pick<TorresApiRequestOptions<never>, "signal">): Promise<Blob>;
 }
 
 /**
@@ -342,10 +349,11 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
     }
   }
 
-  async function requestImage(path: string, requestOptions: Pick<TorresApiRequestOptions<never>, "signal"> = {}): Promise<Blob> {
-    const { response, invalid, assertStillBound } = await send("GET", path, requestOptions, TORRES_IMAGE_TYPES.join(", "));
+  async function requestFile(path: string, types: readonly string[], requestOptions: Pick<TorresApiRequestOptions<never>, "signal"> = {}): Promise<Blob> {
+    if (types.length === 0) throw new TypeError("Informe os tipos aceitos.");
+    const { response, invalid, assertStillBound } = await send("GET", path, requestOptions, types.join(", "));
     const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-    if (response.status !== 200 || !(TORRES_IMAGE_TYPES as readonly string[]).includes(type)) {
+    if (response.status !== 200 || !types.includes(type)) {
       await response.body?.cancel().catch(() => undefined);
       assertStillBound(response.status);
       throw invalid();
@@ -363,5 +371,7 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
     return new Blob([bytes], { type });
   }
 
-  return { baseUrl, url, request, requestImage };
+  const requestImage = (path: string, requestOptions: Pick<TorresApiRequestOptions<never>, "signal"> = {}) => requestFile(path, TORRES_IMAGE_TYPES, requestOptions);
+
+  return { baseUrl, url, request, requestImage, requestFile };
 }

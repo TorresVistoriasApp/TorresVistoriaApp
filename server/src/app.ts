@@ -45,6 +45,8 @@ import { createInspectionService } from "./modules/vistoria/inspections/inspecti
 import { inspectionRoutes } from "./modules/vistoria/inspections/inspections.routes.ts";
 import { createPhotoService } from "./modules/vistoria/photos/photo-service.ts";
 import { photoRoutes } from "./modules/vistoria/photos/photos.routes.ts";
+import { createInspectionReportService, type InspectionReportServiceOptions } from "./modules/vistoria/reports/report-service.ts";
+import { REPORT_TIMEOUT_MS, reportRoutes } from "./modules/vistoria/reports/report.routes.ts";
 import { localDataKeyRoutes } from "./modules/local-data/local-data-key.routes.ts";
 import type { LocalDataKeyService } from "./modules/local-data/local-data-key-service.ts";
 
@@ -82,6 +84,8 @@ export interface BuildAppOptions {
    * (ou nenhum, sem configuração: rotas de fotos em 503).
    */
   photoStorage?: PhotoStorage | null;
+  /** Relatório em PDF (P1.6.9): impressão e limites substituíveis nos testes. Ausente: os de produção. */
+  reportOptions?: Pick<InspectionReportServiceOptions, "render" | "prepareImage" | "limits">;
 }
 
 /**
@@ -105,6 +109,7 @@ export async function buildApp({
   sessionIdentity,
   localDataKeys = null,
   photoStorage,
+  reportOptions,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -249,6 +254,21 @@ export async function buildApp({
       app.db && storage
         ? createPhotoService({ db: app.db, storage, logger: { warn: (object, message) => app.log.warn(object, message) } })
         : null,
+  });
+
+  // Relatório em PDF da vistoria (P1.6.9): gerado na hora pela API, no escopo da sessão; fotos pelo mesmo
+  // armazenamento privado (sem ele, o relatório sai com as fotos marcadas como indisponíveis). Prazo próprio, maior
+  // que o das demais rotas e sempre abaixo do tempo de inatividade da conexão.
+  void app.register(reportRoutes, {
+    service: app.db
+      ? createInspectionReportService({
+          ...reportOptions,
+          db: app.db,
+          storage,
+          logger: { warn: (object, message) => app.log.warn(object, message), error: (object, message) => app.log.error(object, message) },
+        })
+      : null,
+    timeoutMs: Math.max(config.timeouts.handlerMs, Math.min(REPORT_TIMEOUT_MS, config.timeouts.connectionMs - 10_000)),
   });
 
   // Chaves dos dados locais do navegador: contrato pronto, entrega desligada até haver KMS.

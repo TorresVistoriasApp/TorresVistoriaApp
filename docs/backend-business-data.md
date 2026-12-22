@@ -228,7 +228,8 @@ privado**, pela API compatível com S3.
 - **Catálogo**: o oficial do frontend
   (`src/modules/torres-vistoria/domain/photos/photo-catalog.ts`,
   `PHOTO_CAPTURE_SECTIONS`) e a cópia mínima do backend
-  (`server/src/modules/vistoria/photos/photo-catalog.ts`: chave, tipo e máximo),
+  (`server/src/modules/vistoria/photos/photo-catalog.ts`: chave, nome, tipo e
+  máximo; o nome é usado no relatório em PDF),
   mantidas iguais por `tests/unit/app/torres/photo-catalog-parity.test.ts`.
 
 ### Limpeza do armazenamento de fotos (P1.6.8)
@@ -286,6 +287,58 @@ rota HTTP a dispara). Migration `20261224090000000_add-vistoria-photo-maintenanc
   bucket; pelo desenho da P1.6.7 isso não acontece) e fotos de vistorias
   excluídas logicamente (continuam guardadas: a exclusão de vistoria não decide
   descarte de arquivos).
+
+## Relatório em PDF da vistoria (P1.6.9)
+
+`GET /api/v1/vistoria/inspections/:id/report` devolve o relatório da vistoria em
+PDF, **gerado na hora pela API** (`server/src/modules/vistoria/reports/`). Nada é
+gravado: não há arquivo no R2 nem registro no banco. O frontend (detalhe da
+vistoria, cartão "Relatório") baixa o arquivo e o entrega ao navegador como
+download (`blob:` liberado logo depois).
+
+- **Escopo e permissão**: mesma política do detalhe, do checklist e das fotos
+  (`TENANT_MEMBER`: SUPER_ADMIN vê a empresa; INSPECTOR só as vistorias em que
+  é o responsável). Empresa e conta só pelo `TenantScope`; nenhuma query string
+  é aceita (400). Fora do escopo, excluída ou inexistente: 404, sem ler nenhuma
+  foto. Sem rota HEAD automática.
+- **Dados**: uma transação no escopo, só com leituras: a vistoria
+  (`findInspectionById`), o nome de exibição da empresa, o nome do tipo (mesmo
+  se desativado depois), o checklist (catálogo + respostas, o mesmo
+  `buildCategories` da tela) e as fotos armazenadas e vigentes. Só o que está
+  registrado: campo vazio aparece como "Não informado". O responsável não
+  aparece (a conta só tem e-mail, que não vai para o documento).
+- **Fotos**: buscadas no armazenamento privado PELA API, conferidas como na
+  leitura de uma foto (chave da própria empresa/vistoria/foto, tamanho e
+  SHA-256) e regravadas em JPEG de até 1000 px (o pdfkit não embute WebP; a
+  regravação descarta metadados). Foto que não vier (armazenamento fora,
+  ausente, corrompida, ilegível) vira "Imagem indisponível no momento da
+  geração"; o log registra o código `REPORT_PHOTO_UNAVAILABLE` e o motivo
+  (`not_found`, `integrity`, `unavailable`, `unreadable`...), com o `photoId`
+  mascarado pela higienização dos logs da API. Sem armazenamento
+  configurado, o relatório sai com todas as fotos marcadas como indisponíveis.
+- **Documento**: A4, cabeçalho com a marca, a empresa, o número e a placa;
+  rodapé com data e hora da geração (horário de Brasília), "Página X de Y" e o
+  aviso de que é um relatório informativo que não substitui o laudo oficial
+  (que o backend ainda não tem). Seções: identificação, veículo, cliente,
+  checklist (resumo e itens por categoria) e registros fotográficos na ordem do
+  catálogo, com legenda e data. Rascunho ganha uma faixa de aviso. Dados
+  completos, como no laudo (política de PII: nível "completo" só no PDF).
+  Fontes padrão do PDF (Helvetica, WinAnsi): o texto é filtrado, e emojis e
+  símbolos fora da fonte são removidos. Nenhum identificador interno no
+  documento nem nos metadados.
+- **Proteção do processo**: até 2 gerações simultâneas e 4 na fila por
+  processo (além disso, 503 `REPORT_BUSY`); fotos buscadas 4 por vez; prazo da
+  rota de 90 s (limitado ao tempo de inatividade da conexão), com a busca das
+  fotos interrompida se o prazo acabar (503 `REPORT_TIMEOUT`). Falha na
+  impressão: 500 `REPORT_GENERATION_FAILED`, sem detalhes.
+- **Dependências do servidor**: `pdfmake` (impressão) e `sharp` (fotos) em
+  `server/package.json`; as versões são as já instaladas na raiz.
+- **Testes**: `tests/server/report-document.test.ts` (definição e impressão),
+  `tests/server/reports.test.ts` (API com banco e armazenamento em memória),
+  `tests/server/reports.integration.test.ts` (PostgreSQL com o papel da API),
+  `tests/unit/infra/torres-api-report.test.ts`,
+  `tests/unit/app/torres/torres-inspection-report.test.ts` e
+  `tests/integration/torres-inspection-report.browser.test.ts` (Chrome).
 
 ## Limitações conhecidas
 

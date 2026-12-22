@@ -63,8 +63,8 @@ export const checklistItemVersionConflict = () =>
 
 const keyOf = (category: string, itemName: string) => `${category}\u0000${itemName}`;
 
-/** Catálogo + respostas gravadas, na ordem do catálogo. */
-function buildCategories(stored: readonly StoredChecklistItem[]): ChecklistCategoryView[] {
+/** Catálogo + respostas gravadas, na ordem do catálogo (também usado pelo relatório em PDF, P1.6.9). */
+export function buildCategories(stored: readonly StoredChecklistItem[]): ChecklistCategoryView[] {
   const byKey = new Map(stored.map((item) => [keyOf(item.category, item.itemName), item]));
   return CHECKLIST_CATALOG.map((category) => ({
     key: category.key,
@@ -84,7 +84,7 @@ function buildCategories(stored: readonly StoredChecklistItem[]): ChecklistCateg
   }));
 }
 
-const summaryOf = (categories: readonly ChecklistCategoryView[]) => summarizeChecklist(categories.flatMap((category) => category.items));
+export const summaryOf = (categories: readonly ChecklistCategoryView[]) => summarizeChecklist(categories.flatMap((category) => category.items));
 
 export function createChecklistService(options: { db: Pick<Database, "transaction"> }): ChecklistService {
   return {

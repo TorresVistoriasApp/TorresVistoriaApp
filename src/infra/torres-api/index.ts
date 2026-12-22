@@ -7,6 +7,7 @@ export {
   createTorresApiClient,
   createXhrUpload,
   TORRES_IMAGE_TYPES,
+  TORRES_PDF_TYPES,
   type UploadTransport,
   CSRF_HEADER,
   CSRF_HEADER_VALUE,

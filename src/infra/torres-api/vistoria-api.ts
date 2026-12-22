@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TorresApiError } from "@/infra/torres-api/errors";
-import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/http-client";
+import { createTorresApiClient, TORRES_PDF_TYPES, type TorresApiClient } from "@/infra/torres-api/http-client";
 
 /**
  * Dados de negócio do Torres Vistoria na API própria (P1.4.4.2; vistorias na P1.6.2).
@@ -328,6 +328,11 @@ export interface TorresVistoriaApi {
   uploadInspectionPhoto(id: string, input: TorresPhotoUpload, options?: TorresPhotoUploadOptions): Promise<TorresPhoto>;
   /** Exclui uma foto (só rascunho). */
   deleteInspectionPhoto(id: string, photoId: string): Promise<void>;
+  /**
+   * Relatório da vistoria em PDF (P1.6.9), gerado pela API no escopo da sessão. Pode levar alguns segundos (a API
+   * busca e reduz as fotos). Nada é gravado: cada chamada gera de novo.
+   */
+  downloadInspectionReport(id: string, options?: { signal?: AbortSignal }): Promise<Blob>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -518,6 +523,10 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
 
     async deleteInspectionPhoto(id, photoId) {
       await client.request("DELETE", photoPath(id, photoId));
+    },
+
+    async downloadInspectionReport(id, { signal } = {}) {
+      return client.requestFile(`${inspectionPath(id)}/report`, TORRES_PDF_TYPES, signal ? { signal } : {});
     },
 
     async updateInspection(id, { rowVersion, ...input }) {

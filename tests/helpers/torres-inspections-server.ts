@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../../server/src/app.ts";
+import { buildApp, type BuildAppOptions } from "../../server/src/app.ts";
 import { loadConfig } from "../../server/src/config/env.ts";
 import type { Database, DatabaseTransaction } from "../../server/src/infra/database/postgres.ts";
 import type { LoginService } from "../../server/src/modules/auth/login/login-service.ts";
@@ -30,6 +30,7 @@ import {
   MARK_PHOTO_PURGED_SQL,
   MARK_PHOTO_STORED_SQL,
 } from "../../server/src/modules/vistoria/photos/photo-repository.ts";
+import { GET_REPORT_INSPECTION_TYPE_SQL, GET_REPORT_TENANT_NAME_SQL, LIST_REPORT_PHOTOS_SQL } from "../../server/src/modules/vistoria/reports/report-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 import { createMemoryPhotoStorage } from "./memory-photo-storage.ts";
 
@@ -105,7 +106,7 @@ type ListValues = [
 /** Desfaz o escape de LIKE (\\, \%, \_) para comparar em memória. */
 const unescapeLike = (value: string) => value.replace(/\\(.)/g, "$1");
 
-export async function createInspectionsServer(origin: string) {
+export async function createInspectionsServer(origin: string, options: { reportOptions?: BuildAppOptions["reportOptions"] } = {}) {
   const config = loadConfig({ NODE_ENV: "test", API_LOG_LEVEL: "info", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
   const fake = createFakeSessionDb(Date.now());
   const sessions = createSessionService({ db: fake.db, config: config.session, environment: "test" });
@@ -156,6 +157,8 @@ export async function createInspectionsServer(origin: string) {
   let currentContext: unknown = null;
   const context = () => currentContext;
   const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
+  /** Nome de exibição das empresas (tenancy.tenants.display_name), quando houver. */
+  const tenantNames = new Map<string, string>();
   const logs: string[] = [];
   const addRow = (tenantId: string, responsible: string, fields: Partial<Row>): Row => {
     const at = new Date(Date.UTC(2026, 11, 1) + rows.length * 60_000).toISOString();
@@ -217,6 +220,17 @@ export async function createInspectionsServer(origin: string) {
             draftOf(photo.tenant_id, photo.inspection_id);
             photo.stored_at = new Date().toISOString();
             return result([{ ...photo }]);
+          }
+          // Relatório em PDF (P1.6.9): nome da empresa, nome do tipo (mesmo inativo) e fotos com a chave do objeto.
+          if (text === GET_REPORT_TENANT_NAME_SQL) {
+            return result(values[0] === context ? [{ display_name: tenantNames.get(values[0] as string) ?? null }] : []);
+          }
+          if (text === GET_REPORT_INSPECTION_TYPE_SQL) {
+            const type = activeTypes.find((entry) => entry.tenant_id === values[0] && entry.tenant_id === context && entry.id === values[1]);
+            return result(type ? [{ name: type.name }] : []);
+          }
+          if (text === LIST_REPORT_PHOTOS_SQL) {
+            return result(visiblePhotos().filter((photo) => photo.inspection_id === values[1] && photo.stored_at !== null && photo.deleted_at === null).map((photo) => ({ ...photo })));
           }
           if (text === LIST_PHOTOS_SQL || text === GET_PHOTO_SQL) {
             const found = visiblePhotos().filter(
@@ -335,6 +349,7 @@ export async function createInspectionsServer(origin: string) {
     sessionIdentity: createSessionIdentityService({ db: identityDb, principals }),
     logDestination: { write: (chunk) => void logs.push(chunk) },
     photoStorage,
+    ...(options.reportOptions ? { reportOptions: options.reportOptions } : {}),
   });
   const tenants = { X: fake.addTenant("active"), Y: fake.addTenant("active") };
   return {
@@ -347,6 +362,10 @@ export async function createInspectionsServer(origin: string) {
       const id = randomUUID();
       activeTypes.push({ id, tenant_id: tenants[tenant], name, price: "350.00", sort_order: activeTypes.length });
       return id;
+    },
+    /** Nome de exibição da empresa (aparece no relatório em PDF). */
+    tenantName(tenant: keyof typeof tenants, name: string): void {
+      tenantNames.set(tenants[tenant], name);
     },
     /** `failing`: o banco recusa toda transação (500). */
     state,
