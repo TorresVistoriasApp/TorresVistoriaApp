@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createTorresAppActions, toAppContexts, type TorresAppSession } from "@/app/torres/torres-app-contexts";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
 import { TorresElevationProvider } from "@/app/torres/torres-elevation-provider";
+import { TorresInspectionsViewProvider } from "@/app/torres/torres-inspections-view";
 import { createSingleFlight } from "@/app/torres/torres-forms";
 import { readTorresLocalWork } from "@/app/torres/torres-local-data";
 import { confirmSignOut, describeSignOutPrompt, type SignOutPrompt } from "@/app/torres/torres-sign-out";
@@ -69,7 +70,9 @@ export function TorresAppSessionProviders({ current, children }: { current: Torr
           <UserContext.Provider value={contexts.user}>
             <TenantContext.Provider value={contexts.tenant}>
               <PermissionProvider>
-                <TorresElevationProvider>{children}</TorresElevationProvider>
+                <TorresElevationProvider>
+                  <TorresInspectionsViewProvider>{children}</TorresInspectionsViewProvider>
+                </TorresElevationProvider>
               </PermissionProvider>
               <ConfirmDialog
                 open={prompt !== null}

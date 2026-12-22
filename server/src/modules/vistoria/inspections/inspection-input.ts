@@ -240,6 +240,15 @@ export const INSPECTION_LIST_SORTS = ["createdAt", "number", "inspectionDate"] a
 export type InspectionListSort = (typeof INSPECTION_LIST_SORTS)[number];
 export const INSPECTION_PAGE_LIMITS = Object.freeze({ defaultLimit: 25, maxLimit: 100, maxOffset: 10_000 });
 
+/** Pesquisa geral (P1.6.6.1): aparada, de 2 a 100 caracteres, sem caracteres de controle. */
+export const INSPECTION_SEARCH_LIMITS = Object.freeze({ min: 2, max: 100 });
+const search = z
+  .string()
+  .transform((value) => value.trim())
+  .refine((value) => length(value) >= INSPECTION_SEARCH_LIMITS.min && length(value) <= INSPECTION_SEARCH_LIMITS.max && !CONTROL_CHARS.test(value), {
+    message: `deve ter de ${INSPECTION_SEARCH_LIMITS.min} a ${INSPECTION_SEARCH_LIMITS.max} caracteres, sem caracteres de controle`,
+  });
+
 export const listInspectionsSchema = z
   .object({
     limit: z.number().int().min(1).max(INSPECTION_PAGE_LIMITS.maxLimit).default(INSPECTION_PAGE_LIMITS.defaultLimit),
@@ -250,8 +259,18 @@ export const listInspectionsSchema = z
     plateMatch: z.enum(["prefix", "exact"]).default("prefix"),
     clientName: text(200).optional(),
     inspectionTypeId: z.guid().optional(),
+    // P1.6.6.1: período inclusivo sobre inspection_date (mesma regra de data da criação) e pesquisa geral.
+    dateFrom: date.optional(),
+    dateTo: date.optional(),
+    q: search.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    // Comparação de texto vale para AAAA-MM-DD já validado.
+    if (value.dateFrom && value.dateTo && value.dateFrom > value.dateTo) {
+      context.addIssue({ code: "custom", path: ["dateFrom"], message: "não pode ser posterior a dateTo" });
+    }
+  });
 
 export interface InspectionListFilters {
   limit: number;
@@ -262,6 +281,12 @@ export interface InspectionListFilters {
   plateMatch: "prefix" | "exact";
   clientName: string | null;
   inspectionTypeId: string | null;
+  /** Início do período (AAAA-MM-DD), inclusivo. */
+  dateFrom: string | null;
+  /** Fim do período (AAAA-MM-DD), inclusivo. */
+  dateTo: string | null;
+  /** Pesquisa geral (aparada). */
+  q: string | null;
 }
 
 export function parseListInspections(query: unknown): InspectionListFilters {
@@ -277,8 +302,14 @@ export function parseListInspections(query: unknown): InspectionListFilters {
     plateMatch: value.plateMatch,
     clientName: value.clientName ?? null,
     inspectionTypeId: value.inspectionTypeId ?? null,
+    dateFrom: value.dateFrom ?? null,
+    dateTo: value.dateTo ?? null,
+    q: value.q ?? null,
   };
 }
+
+/** Placa e chassi na pesquisa geral: sem os separadores comuns, em maiúsculas (como são gravados). */
+export const compactSearchCode = (value: string): string => value.replace(/[\s.\-/]/g, "").toUpperCase();
 
 /** Escapa `\`, `%` e `_` para LIKE/ILIKE com `ESCAPE '\'` (o termo vale literalmente). */
 export function escapeLikePattern(value: string): string {

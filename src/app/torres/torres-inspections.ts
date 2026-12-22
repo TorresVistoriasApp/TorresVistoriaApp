@@ -1,7 +1,10 @@
 import { catalogPagination, describeCatalogError, type CatalogPagination } from "@/app/torres/torres-catalog";
 import { torresErrorKind } from "@/core/auth/torres";
 import {
+  INSPECTION_DATE_LIMITS,
   INSPECTION_MAX_OFFSET,
+  INSPECTION_SEARCH_LIMITS,
+  type TorresInspectionListSort,
   type TorresInspectionPage,
   type TorresInspectionStatus,
   type TorresInspectionSummary,
@@ -14,17 +17,46 @@ import {
  * - Lista no React Query do modo Torres, esvaziado a cada fronteira de sessão e de
  *   empresa. O cliente HTTP descarta a resposta que chega depois da troca.
  * - A empresa e o responsável nunca são parâmetros: o backend usa os da sessão.
+ * - Filtros avançados (P1.6.6): pesquisa geral, período, tipo e ordenação. Ficam só na memória da área da
+ *   empresa (torres-inspections-view.ts), nunca no armazenamento do navegador nem na URL.
  */
 
 export const INSPECTIONS_PAGE_SIZE = 25;
 export const TORRES_INSPECTIONS_QUERY_KEY = ["torres", "vistoria", "inspections"] as const;
 export const NOT_INFORMED = "Não informado";
 
-/** Filtros aplicados. Ausente: sem filtro. */
+/** Filtros aplicados. Ausente: sem filtro (ou a ordenação padrão do backend). */
 export interface InspectionFilters {
   status?: TorresInspectionStatus;
+  /** Começo da placa. */
   plate?: string;
   clientName?: string;
+  /** Pesquisa geral: placa, chassi, cliente, marca, modelo ou número. */
+  q?: string;
+  /** Período inclusivo sobre a data da vistoria (AAAA-MM-DD); sempre os dois juntos. */
+  dateFrom?: string;
+  dateTo?: string;
+  inspectionTypeId?: string;
+  /** Ausente: mais recentes primeiro. */
+  sort?: TorresInspectionListSort;
+}
+
+export const DEFAULT_INSPECTION_SORT: TorresInspectionListSort = "createdAt";
+export const INSPECTION_SORT_OPTIONS: ReadonlyArray<{ value: TorresInspectionListSort; label: string }> = [
+  { value: "createdAt", label: "Mais recentes" },
+  { value: "number", label: "Número (maior primeiro)" },
+  { value: "inspectionDate", label: "Data da vistoria (mais recente primeiro)" },
+];
+
+/** Há algum filtro (a ordenação não filtra). */
+export const hasInspectionFilters = ({ sort: _sort, ...filters }: InspectionFilters) => Object.values(filters).some((value) => value !== undefined);
+/** Com período, vistorias sem data ficam de fora. */
+export const isPeriodActive = (filters: InspectionFilters) => filters.dateFrom !== undefined || filters.dateTo !== undefined;
+
+/** Ordenação escolhida → filtros, sempre de volta à primeira página (quem chama zera o deslocamento). */
+export function withInspectionSort(filters: InspectionFilters, sort: TorresInspectionListSort): InspectionFilters {
+  const { sort: _previous, ...rest } = filters;
+  return sort === DEFAULT_INSPECTION_SORT ? rest : { ...rest, sort };
 }
 
 /** Sem o filtro, o backend deixa as arquivadas de fora. */
@@ -53,6 +85,63 @@ export function parseInspectionTextFilters(text: { plate: string; clientName: st
   if (plate !== "" && !/^[A-Z0-9]{1,10}$/.test(plate)) return { ok: false, plateError: "Use só letras e números, até 10 caracteres." };
   const clientName = text.clientName.trim();
   return { ok: true, filters: { ...(plate ? { plate } : {}), ...(clientName ? { clientName } : {}) } };
+}
+
+/** O que está digitado ou escolhido no formulário e ainda pode não ter sido aplicado. */
+export interface InspectionFilterDraft {
+  q: string;
+  plate: string;
+  clientName: string;
+  dateFrom: string;
+  dateTo: string;
+  inspectionTypeId: string;
+}
+export const EMPTY_INSPECTION_FILTER_DRAFT: Readonly<InspectionFilterDraft> = Object.freeze({ q: "", plate: "", clientName: "", dateFrom: "", dateTo: "", inspectionTypeId: "" });
+export type InspectionFilterErrors = Partial<Record<"q" | "plate" | "period", string>>;
+type DraftFilters = Pick<InspectionFilters, "q" | "plate" | "clientName" | "dateFrom" | "dateTo" | "inspectionTypeId">;
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+const isDay = (value: string) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  return real && value >= INSPECTION_DATE_LIMITS.min && value <= INSPECTION_DATE_LIMITS.max;
+};
+
+/**
+ * Formulário → filtros, com as regras do backend checadas ANTES da requisição: período incompleto, inválido ou
+ * invertido e pesquisa curta demais são recusados aqui, cada um com a sua mensagem.
+ */
+export function parseInspectionFilterDraft(draft: InspectionFilterDraft): { ok: true; filters: DraftFilters } | { ok: false; errors: InspectionFilterErrors } {
+  const errors: InspectionFilterErrors = {};
+  const text = parseInspectionTextFilters(draft);
+  if (!text.ok) errors.plate = text.plateError;
+
+  const q = draft.q.trim();
+  const qLength = [...q].length;
+  if (q !== "" && (qLength < INSPECTION_SEARCH_LIMITS.min || qLength > INSPECTION_SEARCH_LIMITS.max)) {
+    errors.q = `Digite de ${INSPECTION_SEARCH_LIMITS.min} a ${INSPECTION_SEARCH_LIMITS.max} caracteres.`;
+  } else if (CONTROL_CHARS.test(q)) errors.q = "A pesquisa tem caracteres não permitidos.";
+
+  const [dateFrom, dateTo] = [draft.dateFrom.trim(), draft.dateTo.trim()];
+  if ((dateFrom === "") !== (dateTo === "")) errors.period = "Informe a data inicial e a data final do período.";
+  else if (dateFrom !== "" && (!isDay(dateFrom) || !isDay(dateTo))) errors.period = `Use datas válidas entre ${formatDay(INSPECTION_DATE_LIMITS.min)} e ${formatDay(INSPECTION_DATE_LIMITS.max)}.`;
+  else if (dateFrom > dateTo) errors.period = "A data inicial não pode ser posterior à data final.";
+
+  if (!text.ok || Object.keys(errors).length > 0) return { ok: false, errors };
+  const inspectionTypeId = draft.inspectionTypeId.trim();
+  return {
+    ok: true,
+    filters: {
+      ...(q ? { q } : {}),
+      ...text.filters,
+      ...(dateFrom ? { dateFrom, dateTo } : {}),
+      ...(inspectionTypeId ? { inspectionTypeId } : {}),
+    },
+  };
 }
 
 export interface InspectionsPagination extends CatalogPagination {

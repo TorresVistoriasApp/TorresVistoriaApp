@@ -5,10 +5,18 @@ import { describe, expect, it, vi } from "vitest";
 import {
   describeInspection,
   describeInspectionsError,
+  EMPTY_INSPECTION_FILTER_DRAFT,
+  hasInspectionFilters,
+  INSPECTION_SORT_OPTIONS,
   inspectionsPagination,
   inspectionsQueryOptions,
+  isPeriodActive,
+  parseInspectionFilterDraft,
   parseInspectionTextFilters,
+  withInspectionSort,
+  type InspectionFilterDraft,
 } from "@/app/torres/torres-inspections";
+import { INSPECTION_LIST_SORTS } from "@/infra/torres-api";
 import { InspectionsResults, type InspectionsResultsProps } from "@/app/torres/torres-inspections-page";
 import { TorresApiError, type TorresApiErrorKind, type TorresInspectionPage, type TorresInspectionSummary } from "@/infra/torres-api";
 
@@ -33,6 +41,8 @@ const page = (items: TorresInspectionSummary[], meta: Partial<TorresInspectionPa
   items,
   page: { limit: 25, offset: 0, total: items.length, ...meta },
 });
+const TYPE_ID = "5a0e9b1c-2d3e-4f40-8a1b-2c3d4e5f6a7b";
+const draft = (values: Partial<InspectionFilterDraft>): InspectionFilterDraft => ({ ...EMPTY_INSPECTION_FILTER_DRAFT, ...values });
 const apiError = (kind: TorresApiErrorKind) => new TorresApiError({ kind, status: null, code: `TESTE_${kind}`, path: "/vistoria/inspections" });
 const render = (props: Partial<InspectionsResultsProps>) =>
   renderToStaticMarkup(
@@ -54,6 +64,75 @@ describe("consulta", () => {
     expect(parseInspectionTextFilters({ plate: " abc-1d23 ", clientName: "  Ana  " })).toEqual({ ok: true, filters: { plate: "ABC1D23", clientName: "Ana" } });
     expect(parseInspectionTextFilters({ plate: " - ", clientName: "  " })).toEqual({ ok: true, filters: {} });
     for (const plate of ["ABC%", "ABÇ", "ABCDEFGHIJK"]) expect(parseInspectionTextFilters({ plate, clientName: "" }).ok, plate).toBe(false);
+  });
+
+  it("todos os filtros vão para a chave e para a chamada; a empresa nunca", async () => {
+    const api = { listInspections: vi.fn(async () => page([])) };
+    const filters = {
+      status: "COMPLETED",
+      plate: "ABC",
+      clientName: "Ana",
+      q: "fiat argo",
+      dateFrom: "2026-01-01",
+      dateTo: "2026-01-31",
+      inspectionTypeId: TYPE_ID,
+      sort: "inspectionDate",
+    } as const;
+    const options = inspectionsQueryOptions(api, filters, 0);
+    expect(options.queryKey).toEqual(["torres", "vistoria", "inspections", { limit: 25, offset: 0, ...filters }]);
+    await options.queryFn({ signal: new AbortController().signal });
+    expect(api.listInspections).toHaveBeenCalledWith(expect.objectContaining({ limit: 25, offset: 0, ...filters }));
+    expect(JSON.stringify(options.queryKey)).not.toMatch(/tenant|account|responsible/i);
+  });
+
+  it("formulário → filtros: só o preenchido, aparado, placa normalizada, período completo", () => {
+    expect(parseInspectionFilterDraft(EMPTY_INSPECTION_FILTER_DRAFT)).toEqual({ ok: true, filters: {} });
+    expect(parseInspectionFilterDraft(draft({ q: "   ", plate: " - ", clientName: "  ", inspectionTypeId: "" }))).toEqual({ ok: true, filters: {} });
+    expect(
+      parseInspectionFilterDraft(draft({ q: "  fiat  ", plate: "abc-1", clientName: " Ana ", dateFrom: "2026-01-01", dateTo: "2026-01-31", inspectionTypeId: TYPE_ID })),
+    ).toEqual({ ok: true, filters: { q: "fiat", plate: "ABC1", clientName: "Ana", dateFrom: "2026-01-01", dateTo: "2026-01-31", inspectionTypeId: TYPE_ID } });
+    // Um só dia vale; os limites do backend também.
+    expect(parseInspectionFilterDraft(draft({ dateFrom: "2026-02-28", dateTo: "2026-02-28" })).ok).toBe(true);
+    expect(parseInspectionFilterDraft(draft({ dateFrom: "1990-01-01", dateTo: "2100-12-31" })).ok).toBe(true);
+    expect(parseInspectionFilterDraft(draft({ q: "ab" })).ok).toBe(true);
+    expect(parseInspectionFilterDraft(draft({ q: "x".repeat(100) })).ok).toBe(true);
+  });
+
+  it.each([
+    ["só a data inicial", { dateFrom: "2026-01-01" }, "period", "Informe a data inicial e a data final do período."],
+    ["só a data final", { dateTo: "2026-01-31" }, "period", "Informe a data inicial e a data final do período."],
+    ["período invertido", { dateFrom: "2026-02-01", dateTo: "2026-01-31" }, "period", "A data inicial não pode ser posterior à data final."],
+    ["data impossível", { dateFrom: "2026-02-30", dateTo: "2026-03-01" }, "period", "Use datas válidas entre 01/01/1990 e 31/12/2100."],
+    ["antes de 1990", { dateFrom: "1989-12-31", dateTo: "2026-03-01" }, "period", "Use datas válidas entre 01/01/1990 e 31/12/2100."],
+    ["pesquisa curta", { q: " a " }, "q", "Digite de 2 a 100 caracteres."],
+    ["pesquisa longa", { q: "x".repeat(101) }, "q", "Digite de 2 a 100 caracteres."],
+    ["caractere de controle", { q: "ab\u0007c" }, "q", "A pesquisa tem caracteres não permitidos."],
+    ["placa impossível", { plate: "AB%" }, "plate", "Use só letras e números, até 10 caracteres."],
+  ] as const)("%s: recusado antes da requisição, com a mensagem no campo", (_label, values, field, message) => {
+    expect(parseInspectionFilterDraft(draft(values))).toEqual({ ok: false, errors: { [field]: message } });
+  });
+
+  it("vários erros de uma vez: cada um no seu campo", () => {
+    expect(parseInspectionFilterDraft(draft({ q: "a", plate: "%", dateFrom: "2026-01-01" }))).toEqual({
+      ok: false,
+      errors: { q: expect.any(String), plate: expect.any(String), period: expect.any(String) },
+    });
+  });
+
+  it("ordenação: as do backend; a padrão não vai para a chave; trocar mantém os filtros", () => {
+    expect(INSPECTION_SORT_OPTIONS.map(({ value }) => value)).toEqual([...INSPECTION_LIST_SORTS]);
+    expect(withInspectionSort({ q: "fiat", status: "DRAFT" }, "number")).toEqual({ q: "fiat", status: "DRAFT", sort: "number" });
+    expect(withInspectionSort({ q: "fiat", sort: "number" }, "createdAt")).toEqual({ q: "fiat" });
+  });
+
+  it("filtro ativo (a ordenação não conta) e aviso do período", () => {
+    expect(hasInspectionFilters({})).toBe(false);
+    expect(hasInspectionFilters({ sort: "number" })).toBe(false);
+    for (const filters of [{ q: "ab" }, { inspectionTypeId: TYPE_ID }, { dateFrom: "2026-01-01", dateTo: "2026-01-02" }, { status: "ARCHIVED" as const }]) {
+      expect(hasInspectionFilters(filters)).toBe(true);
+    }
+    expect(isPeriodActive({ q: "ab", sort: "inspectionDate" })).toBe(false);
+    expect(isPeriodActive({ dateFrom: "2026-01-01", dateTo: "2026-01-02" })).toBe(true);
   });
 
   it("paginação: não oferece página além do limite do backend", () => {

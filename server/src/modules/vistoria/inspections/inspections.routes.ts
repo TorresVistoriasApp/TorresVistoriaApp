@@ -169,7 +169,7 @@ function rejectCoercibleBodyTypes(properties: JsonPropertySchemas) {
 
 const listQuerySchema = {
   type: "object",
-  propertyNames: { enum: ["limit", "offset", "sort", "status", "plate", "plateMatch", "clientName", "inspectionTypeId"] },
+  propertyNames: { enum: ["limit", "offset", "sort", "status", "plate", "plateMatch", "clientName", "inspectionTypeId", "dateFrom", "dateTo", "q"] },
   properties: {
     limit: { type: "integer", minimum: 1, maximum: INSPECTION_PAGE_LIMITS.maxLimit },
     offset: { type: "integer", minimum: 0, maximum: INSPECTION_PAGE_LIMITS.maxOffset },
@@ -179,6 +179,10 @@ const listQuerySchema = {
     plateMatch: { type: "string", enum: ["prefix", "exact"] },
     clientName: { type: "string", maxLength: 200 },
     inspectionTypeId: uuid,
+    // P1.6.6.1: limites estruturais; formato, datas reais, intervalo e tamanho aparado ficam no Zod.
+    dateFrom: { type: "string", maxLength: 10 },
+    dateTo: { type: "string", maxLength: 10 },
+    q: { type: "string", maxLength: 200 },
   },
 } as const;
 

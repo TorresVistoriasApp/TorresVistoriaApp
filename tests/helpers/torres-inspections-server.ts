@@ -64,8 +64,16 @@ interface Row {
   created_at: string;
   [column: string]: unknown;
 }
-/** Parâmetros da listagem: empresa, responsável, status, placa exata, começo da placa, cliente, tipo, limite e deslocamento. */
-type ListValues = [string, string | null, string | null, null, string | null, string | null, null, number, number];
+/**
+ * Parâmetros da listagem: empresa, responsável, status, placa exata, começo da placa, cliente, tipo; período (início e
+ * fim, inclusivos) e pesquisa geral (texto e placa/chassi escapados, número exato) da P1.6.6.1; limite e deslocamento.
+ */
+type ListValues = [
+  string, string | null, string | null, string | null, string | null, string | null, string | null,
+  string | null, string | null, string | null, string | null, number | null, number, number,
+];
+/** Desfaz o escape de LIKE (\\, \%, \_) para comparar em memória. */
+const unescapeLike = (value: string) => value.replace(/\\(.)/g, "$1");
 
 export async function createInspectionsServer(origin: string) {
   const config = loadConfig({ NODE_ENV: "test", API_LOG_LEVEL: "info", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
@@ -190,15 +198,38 @@ export async function createInspectionsServer(origin: string) {
             );
           }
           const counting = text === COUNT_INSPECTIONS_SQL;
-          if (!counting && !/FROM vistoria\.inspections\s[\s\S]*ORDER BY created_at DESC, id DESC LIMIT/.test(text)) throw new Error("Consulta não prevista.");
-          const [tenantId, responsible, status, , platePrefix, clientName, , limit, offset] = values as ListValues;
+          const order = /FROM vistoria\.inspections\s[\s\S]*ORDER BY (created_at DESC, id DESC|number DESC|inspection_date DESC NULLS LAST, created_at DESC, id DESC) LIMIT/.exec(text)?.[1];
+          if (!counting && !order) throw new Error("Consulta não prevista.");
+          const [tenantId, responsible, status, plateExact, platePrefix, clientName, typeId, dateFrom, dateTo, search, searchCode, searchNumber, limit, offset] = values as ListValues;
+          const contains = (value: unknown, term: string) => typeof value === "string" && value.toLowerCase().includes(unescapeLike(term).toLowerCase());
           const found = rows
             .filter((row) => row.tenant_id === tenantId && row.tenant_id === context && row.deleted_at === null)
             .filter((row) => responsible === null || row.responsible_account_id === responsible)
             .filter((row) => (status === null ? row.status !== "ARCHIVED" : row.status === status))
+            .filter((row) => plateExact === null || row.plate === plateExact)
             .filter((row) => platePrefix === null || (row.plate?.startsWith(platePrefix) ?? false))
+            .filter((row) => typeId === null || row.inspection_type_id === typeId)
             .filter((row) => clientName === null || (row.client_name?.toLowerCase().includes(clientName.toLowerCase()) ?? false))
-            .sort((a, b) => b.created_at.localeCompare(a.created_at));
+            .filter((row) => dateFrom === null || (typeof row.inspection_date === "string" && row.inspection_date >= dateFrom))
+            .filter((row) => dateTo === null || (typeof row.inspection_date === "string" && row.inspection_date <= dateTo))
+            .filter(
+              (row) =>
+                search === null ||
+                contains(row.client_name, search) ||
+                contains(row.brand, search) ||
+                contains(row.model, search) ||
+                (searchCode !== null && (contains(row.plate, searchCode) || contains(row.chassis, searchCode))) ||
+                (searchNumber !== null && row.number === searchNumber),
+            )
+            .sort((a, b) => {
+              const byCreation = b.created_at.localeCompare(a.created_at);
+              if (order?.startsWith("number")) return b.number - a.number;
+              if (order?.startsWith("inspection_date")) {
+                const [x, y] = [a.inspection_date, b.inspection_date] as Array<string | null>;
+                if (x !== y) return x === null ? 1 : y === null ? -1 : y.localeCompare(x);
+              }
+              return byCreation;
+            });
           return result(counting ? [{ total: found.length }] : found.slice(offset, offset + limit));
         },
       } as DatabaseTransaction);

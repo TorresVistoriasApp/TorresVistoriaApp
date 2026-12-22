@@ -256,6 +256,10 @@ describe("entrada: validação e normalização (Zod)", () => {
       plateMatch: "prefix",
       clientName: null,
       inspectionTypeId: null,
+      // P1.6.6.1: período e pesquisa geral, ausentes por padrão.
+      dateFrom: null,
+      dateTo: null,
+      q: null,
     });
     expect(parseListInspections({ plate: "abc-1", plateMatch: "exact", clientName: "  ana ", status: "DRAFT" })).toMatchObject({
       plate: "ABC1",
@@ -448,9 +452,10 @@ describe("GET /api/v1/vistoria/inspections", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().page).toEqual({ limit: 10, offset: 20, total: 3 });
     const [, select, count] = transactions[0]!;
-    expect(select!.values).toEqual([TENANT_A, accountId, "DRAFT", null, "ABC", "50\\%\\_x", TYPE_ID, 10, 20]);
-    expect(select!.text).toMatch(/ORDER BY created_at DESC, id DESC LIMIT \$8 OFFSET \$9$/);
-    expect(count).toEqual({ text: COUNT_INSPECTIONS_SQL, values: [TENANT_A, accountId, "DRAFT", null, "ABC", "50\\%\\_x", TYPE_ID] });
+    // P1.6.6.1: sem período nem pesquisa, $8..$12 vão NULL; limite e deslocamento passam a $13 e $14.
+    expect(select!.values).toEqual([TENANT_A, accountId, "DRAFT", null, "ABC", "50\\%\\_x", TYPE_ID, null, null, null, null, null, 10, 20]);
+    expect(select!.text).toMatch(/ORDER BY created_at DESC, id DESC LIMIT \$13 OFFSET \$14$/);
+    expect(count).toEqual({ text: COUNT_INSPECTIONS_SQL, values: [TENANT_A, accountId, "DRAFT", null, "ABC", "50\\%\\_x", TYPE_ID, null, null, null, null, null] });
   });
 
   it("placa exata; ordenação por número e por data; SUPER_ADMIN sem filtro de responsável", async () => {

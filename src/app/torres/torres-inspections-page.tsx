@@ -1,26 +1,39 @@
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
-import { catalogRetryAction } from "@/app/torres/torres-catalog";
+import { activeInspectionTypesQueryOptions, catalogRetryAction } from "@/app/torres/torres-catalog";
 import {
+  DEFAULT_INSPECTION_SORT,
   describeInspection,
   describeInspectionsError,
+  EMPTY_INSPECTION_FILTER_DRAFT,
+  hasInspectionFilters,
+  INSPECTION_SORT_OPTIONS,
   INSPECTION_STATUS_OPTIONS,
   inspectionsPagination,
   inspectionsQueryOptions,
-  parseInspectionTextFilters,
+  isPeriodActive,
+  parseInspectionFilterDraft,
+  withInspectionSort,
+  type InspectionFilterDraft,
+  type InspectionFilterErrors,
   type InspectionFilters,
 } from "@/app/torres/torres-inspections";
+import { useInspectionsView } from "@/app/torres/torres-inspections-view";
 import { ROUTES } from "@/config/routes";
 import { usePermission } from "@/core/rbac/use-permission";
 import {
   createTorresVistoriaApi,
   INSPECTION_CLIENT_FILTER_MAX,
+  INSPECTION_DATE_LIMITS,
   INSPECTION_PLATE_FILTER_MAX,
+  INSPECTION_SEARCH_LIMITS,
+  type TorresInspectionListSort,
   type TorresInspectionPage,
   type TorresInspectionSummary,
+  type TorresVistoriaApi,
 } from "@/infra/torres-api";
 import { VistoriaStatusBadge } from "@/modules/torres-vistoria/components/vistoria/vistoria-status-badge";
 import { EmptyState } from "@/shared/components/empty-state";
@@ -29,23 +42,23 @@ import { PageHeader } from "@/shared/components/page-header";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
+import { selectInputClass } from "@/shared/lib/form-styles";
 
 /**
  * Vistorias da empresa da sessão (P1.6.2). Cada item abre o detalhe (P1.6.3); o botão leva à criação (P1.6.4.3).
- * A área da empresa remonta a cada sessão (`key`): filtros e página não passam de uma para outra.
+ * Filtros avançados (P1.6.6): pesquisa geral, período, tipo e ordenação, junto com status, placa e cliente. Ficam na
+ * memória da área da empresa (torres-inspections-view.ts): voltam ao retornar do detalhe e somem a cada sessão,
+ * conta ou empresa.
  */
 export function TorresInspectionsPage() {
   const { revalidate } = useTorresAuth();
   const { can } = usePermission();
   const [api] = useState(() => createTorresVistoriaApi());
-  const [filters, setFilters] = useState<InspectionFilters>({});
-  const [offset, setOffset] = useState(0);
+  const [{ filters, draft, offset }, updateView] = useInspectionsView();
   const query = useQuery(inspectionsQueryOptions(api, filters, offset));
 
-  const applyFilters = (next: InspectionFilters) => {
-    setOffset(0);
-    setFilters(next);
-  };
+  // Filtros novos ou alterados: sempre a primeira página.
+  const applyFilters = (next: InspectionFilters) => updateView((view) => ({ ...view, filters: next, offset: 0 }));
 
   return (
     <div className="min-w-0 space-y-6">
@@ -64,36 +77,66 @@ export function TorresInspectionsPage() {
           ) : null
         }
       />
-      <InspectionsFilters filters={filters} onChange={applyFilters} />
+      <InspectionsFilters
+        api={api}
+        filters={filters}
+        draft={draft}
+        onDraft={(next) => updateView((view) => ({ ...view, draft: next }))}
+        onChange={applyFilters}
+      />
+      {isPeriodActive(filters) ? (
+        <p className="text-sm text-muted-foreground" data-testid="aviso-periodo">
+          Com o período aplicado, vistorias sem data da vistoria não aparecem na lista.
+        </p>
+      ) : null}
       <InspectionsResults
         data={query.data}
         error={query.error}
-        filtered={Object.values(filters).some((value) => value !== undefined)}
-        onPage={setOffset}
+        filtered={hasInspectionFilters(filters)}
+        onPage={(next) => updateView((view) => ({ ...view, offset: next }))}
         onRetry={() => void (catalogRetryAction(query.error) === "revalidate" ? revalidate() : query.refetch())}
       />
     </div>
   );
 }
 
-function InspectionsFilters({ filters, onChange }: { filters: InspectionFilters; onChange: (filters: InspectionFilters) => void }) {
+interface InspectionsFiltersProps {
+  api: TorresVistoriaApi;
+  filters: InspectionFilters;
+  draft: InspectionFilterDraft;
+  onDraft: (draft: InspectionFilterDraft) => void;
+  onChange: (filters: InspectionFilters) => void;
+}
+
+function InspectionsFilters({ api, filters, draft, onDraft, onChange }: InspectionsFiltersProps) {
   const id = useId();
-  const [plate, setPlate] = useState("");
-  const [clientName, setClientName] = useState("");
-  const [plateError, setPlateError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<InspectionFilterErrors>({});
+  const types = useQuery(activeInspectionTypesQueryOptions(api));
+  const edit = (field: keyof InspectionFilterDraft) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => onDraft({ ...draft, [field]: event.target.value });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const parsed = parseInspectionTextFilters({ plate, clientName });
-    setPlateError(parsed.ok ? null : parsed.plateError);
-    if (parsed.ok) onChange({ ...(filters.status ? { status: filters.status } : {}), ...parsed.filters });
+    const parsed = parseInspectionFilterDraft(draft);
+    setErrors(parsed.ok ? {} : parsed.errors);
+    if (!parsed.ok) {
+      // Foco no primeiro campo com erro, na ordem da tela.
+      const first = (["q", "plate", "period"] as const).find((field) => parsed.errors[field]);
+      document.getElementById(`${id}-${first === "period" ? "inicio" : first}`)?.focus();
+      return;
+    }
+    onChange({ ...(filters.status ? { status: filters.status } : {}), ...(filters.sort ? { sort: filters.sort } : {}), ...parsed.filters });
   };
   const clear = () => {
-    setPlate("");
-    setClientName("");
-    setPlateError(null);
-    onChange({});
+    onDraft(EMPTY_INSPECTION_FILTER_DRAFT);
+    setErrors({});
+    // A ordenação não é filtro: continua a escolhida.
+    onChange(filters.sort ? { sort: filters.sort } : {});
   };
+
+  const activeTypes = types.data ?? [];
+  // O tipo escolhido continua na lista mesmo que o catálogo ainda não tenha chegado ou não o tenha mais.
+  const missingType = draft.inspectionTypeId !== "" && !activeTypes.some((type) => type.id === draft.inspectionTypeId);
+  const describedBy = (field: keyof InspectionFilterErrors, element: string) => (errors[field] ? `${id}-${element}-erro` : undefined);
 
   return (
     <form className="ui-panel space-y-4 p-4 sm:p-5" aria-label="Filtros" noValidate onSubmit={submit}>
@@ -114,51 +157,139 @@ function InspectionsFilters({ filters, onChange }: { filters: InspectionFilters;
           </Button>
         ))}
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="sm:col-span-2 lg:col-span-3">
+          <Label htmlFor={`${id}-q`} className="mb-2 block">
+            Pesquisa geral
+          </Label>
+          <Input
+            id={`${id}-q`}
+            name="pesquisa"
+            type="search"
+            autoComplete="off"
+            maxLength={INSPECTION_SEARCH_LIMITS.max}
+            placeholder="Placa, chassi, cliente, marca, modelo ou número"
+            value={draft.q}
+            aria-invalid={errors.q !== undefined}
+            aria-describedby={describedBy("q", "q")}
+            onChange={edit("q")}
+          />
+          <FieldError id={`${id}-q-erro`} message={errors.q} />
+        </div>
         <div>
-          <Label htmlFor={`${id}-placa`} className="mb-2 block">
+          <Label htmlFor={`${id}-plate`} className="mb-2 block">
             Começo da placa
           </Label>
           <Input
-            id={`${id}-placa`}
+            id={`${id}-plate`}
             name="placa"
             autoComplete="off"
             maxLength={INSPECTION_PLATE_FILTER_MAX}
-            value={plate}
-            aria-invalid={plateError !== null}
-            aria-describedby={plateError ? `${id}-placa-erro` : undefined}
-            onChange={(event) => setPlate(event.target.value)}
+            value={draft.plate}
+            aria-invalid={errors.plate !== undefined}
+            aria-describedby={describedBy("plate", "plate")}
+            onChange={edit("plate")}
           />
-          {plateError ? (
-            <p id={`${id}-placa-erro`} role="alert" className="mt-2 text-sm text-destructive">
-              {plateError}
-            </p>
-          ) : null}
+          <FieldError id={`${id}-plate-erro`} message={errors.plate} />
         </div>
         <div>
           <Label htmlFor={`${id}-cliente`} className="mb-2 block">
             Nome do cliente
           </Label>
-          <Input
-            id={`${id}-cliente`}
-            name="cliente"
-            autoComplete="off"
-            maxLength={INSPECTION_CLIENT_FILTER_MAX}
-            value={clientName}
-            onChange={(event) => setClientName(event.target.value)}
-          />
+          <Input id={`${id}-cliente`} name="cliente" autoComplete="off" maxLength={INSPECTION_CLIENT_FILTER_MAX} value={draft.clientName} onChange={edit("clientName")} />
         </div>
+        <div>
+          <Label htmlFor={`${id}-tipo`} className="mb-2 block">
+            Tipo de vistoria
+          </Label>
+          <select id={`${id}-tipo`} name="tipo" className={selectInputClass} value={draft.inspectionTypeId} onChange={edit("inspectionTypeId")}>
+            <option value="">{types.isPending ? "Carregando tipos…" : "Todos os tipos"}</option>
+            {missingType ? <option value={draft.inspectionTypeId}>Tipo escolhido</option> : null}
+            {activeTypes.map((type) => (
+              <option key={type.id} value={type.id}>
+                {type.name}
+              </option>
+            ))}
+          </select>
+          {types.isError ? <p className="mt-2 text-sm text-muted-foreground">Não foi possível carregar os tipos de vistoria.</p> : null}
+        </div>
+        <fieldset className="grid gap-4 sm:col-span-2 sm:grid-cols-2" aria-describedby={describedBy("period", "periodo")}>
+          <legend className="sr-only">Período da vistoria</legend>
+          <div>
+            <Label htmlFor={`${id}-inicio`} className="mb-2 block">
+              Data inicial
+            </Label>
+            <Input
+              id={`${id}-inicio`}
+              name="inicio"
+              type="date"
+              min={INSPECTION_DATE_LIMITS.min}
+              max={INSPECTION_DATE_LIMITS.max}
+              value={draft.dateFrom}
+              aria-invalid={errors.period !== undefined}
+              aria-describedby={describedBy("period", "periodo")}
+              onChange={edit("dateFrom")}
+            />
+          </div>
+          <div>
+            <Label htmlFor={`${id}-fim`} className="mb-2 block">
+              Data final
+            </Label>
+            <Input
+              id={`${id}-fim`}
+              name="fim"
+              type="date"
+              min={INSPECTION_DATE_LIMITS.min}
+              max={INSPECTION_DATE_LIMITS.max}
+              value={draft.dateTo}
+              aria-invalid={errors.period !== undefined}
+              aria-describedby={describedBy("period", "periodo")}
+              onChange={edit("dateTo")}
+            />
+          </div>
+          <div className="sm:col-span-2 -mt-2">
+            <FieldError id={`${id}-periodo-erro`} message={errors.period} />
+          </div>
+        </fieldset>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm">
-          Buscar
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={clear}>
-          Limpar filtros
-        </Button>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" size="sm">
+            Buscar
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={clear}>
+            Limpar filtros
+          </Button>
+        </div>
+        <div className="w-full sm:w-72">
+          <Label htmlFor={`${id}-ordem`} className="mb-2 block">
+            Ordenar por
+          </Label>
+          <select
+            id={`${id}-ordem`}
+            name="ordem"
+            className={selectInputClass}
+            value={filters.sort ?? DEFAULT_INSPECTION_SORT}
+            onChange={(event) => onChange(withInspectionSort(filters, event.target.value as TorresInspectionListSort))}
+          >
+            {INSPECTION_SORT_OPTIONS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
     </form>
   );
+}
+
+function FieldError({ id, message }: { id: string; message: string | undefined }) {
+  return message ? (
+    <p id={id} role="alert" className="mt-2 text-sm text-destructive">
+      {message}
+    </p>
+  ) : null;
 }
 
 export interface InspectionsResultsProps {

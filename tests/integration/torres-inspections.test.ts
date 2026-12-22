@@ -99,6 +99,8 @@ async function setup() {
     actions,
     identify,
     options,
+    /** Cliente da API direto, sem a tela (P1.6.6.2). */
+    vistoria,
     errorKind: torresErrorKind,
     login: async (email: string) => {
       await actions.login({ email, password: "x" });
@@ -154,6 +156,111 @@ describe("dados e escopo", () => {
       expect(url).not.toMatch(/tenant|account|responsible/i);
       expect(url).not.toContain(tab.server.tenants.X);
     }
+  });
+});
+
+describe("período, pesquisa geral e ordenação pelo cliente (P1.6.6.2)", () => {
+  /** Quatro vistorias da empresa X (datas fora de ordem, uma sem data) e uma da Y que nunca aparece. */
+  async function seeded() {
+    const tab = await setup();
+    const admin = tab.server.person("a@x.test", { X: "SUPER_ADMIN", Y: "SUPER_ADMIN" });
+    const type = tab.server.activeType("X");
+    const rows = [
+      tab.server.add("X", admin, { client_name: "Ana Souza", plate: "ABC1D23", chassis: "9BWZZZ377VT004251", brand: "Fiat", model: "Argo", inspection_date: "2026-02-15", inspection_type_id: type }),
+      tab.server.add("X", admin, { client_name: "Bruno", plate: "ABC1D24", brand: "Volkswagen", model: "Gol", inspection_date: "2026-01-10" }),
+      tab.server.add("X", admin, { client_name: "Carla & Cia 50%", plate: "XYZ9K87", brand: "Fiat", model: "Mobi", inspection_date: "2026-03-20", inspection_type_id: type }),
+      tab.server.add("X", admin, { client_name: "Diego" }),
+    ];
+    tab.server.add("Y", admin, { client_name: "Ana Souza", brand: "Fiat", inspection_date: "2026-02-15" });
+    await tab.login("a@x.test");
+    const numbers = async (options: Parameters<typeof tab.vistoria.listInspections>[0]) =>
+      (await tab.vistoria.listInspections(options)).items.map((item) => item.number);
+    return { tab, type, rows, numbers };
+  }
+
+  it("período inclusivo sobre a data da vistoria; sem data fica fora de qualquer período", async () => {
+    const { tab, numbers } = await seeded();
+    expect(await numbers({ dateFrom: "2026-02-01", dateTo: "2026-03-20" })).toEqual([3, 1]);
+    expect(await numbers({ dateFrom: "2026-02-15", dateTo: "2026-02-15" })).toEqual([1]);
+    expect(await numbers({ dateFrom: "2026-02-16" })).toEqual([3]);
+    expect(await numbers({ dateTo: "2026-01-10" })).toEqual([2]);
+    expect(tab.net.requests).toEqual([
+      `${PATH}?dateFrom=2026-02-01&dateTo=2026-03-20`,
+      `${PATH}?dateFrom=2026-02-15&dateTo=2026-02-15`,
+      `${PATH}?dateFrom=2026-02-16`,
+      `${PATH}?dateTo=2026-01-10`,
+    ]);
+  });
+
+  it("pesquisa geral: cliente, marca, modelo, placa e chassi com separadores, número e caracteres especiais; só da empresa ativa", async () => {
+    const { tab, numbers } = await seeded();
+    expect(await numbers({ q: "fiat" })).toEqual([3, 1]);
+    expect(await numbers({ q: "  ana  " })).toEqual([1]);
+    expect(await numbers({ q: "gol" })).toEqual([2]);
+    expect(await numbers({ q: "abc-1d2" })).toEqual([2, 1]);
+    expect(await numbers({ q: "9bw.zzz" })).toEqual([1]);
+    expect(await numbers({ q: "50%" })).toEqual([3]);
+    expect(await numbers({ q: "& Cia" })).toEqual([3]);
+    expect(await numbers({ q: "zz" })).toEqual([1]);
+    expect(await numbers({ q: "nada disso" })).toEqual([]);
+    expect(tab.net.requests).toEqual([
+      `${PATH}?q=fiat`,
+      `${PATH}?q=ana`,
+      `${PATH}?q=gol`,
+      `${PATH}?q=abc-1d2`,
+      `${PATH}?q=9bw.zzz`,
+      `${PATH}?q=50%25`,
+      `${PATH}?q=%26+Cia`,
+      `${PATH}?q=zz`,
+      `${PATH}?q=nada+disso`,
+    ]);
+  });
+
+  it("ordenações, placa exata ou pelo começo e tipo da vistoria", async () => {
+    const { tab, type, numbers } = await seeded();
+    expect(await numbers({})).toEqual([4, 3, 2, 1]);
+    expect(await numbers({ sort: "createdAt" })).toEqual([4, 3, 2, 1]);
+    expect(await numbers({ sort: "number" })).toEqual([4, 3, 2, 1]);
+    expect(await numbers({ sort: "inspectionDate" })).toEqual([3, 1, 2, 4]);
+    expect(await numbers({ plate: "ABC1D2" })).toEqual([2, 1]);
+    expect(await numbers({ plate: "ABC1D2", plateMatch: "prefix" })).toEqual([2, 1]);
+    expect(await numbers({ plate: "ABC1D2", plateMatch: "exact" })).toEqual([]);
+    expect(await numbers({ plate: "ABC1D23", plateMatch: "exact" })).toEqual([1]);
+    expect(await numbers({ inspectionTypeId: type })).toEqual([3, 1]);
+    expect(tab.net.requests.slice(-3)).toEqual([
+      `${PATH}?plate=ABC1D2&plateMatch=exact`,
+      `${PATH}?plate=ABC1D23&plateMatch=exact`,
+      `${PATH}?inspectionTypeId=${type}`,
+    ]);
+  });
+
+  it("vários filtros juntos com paginação: a página e o total seguem o contrato", async () => {
+    const { tab, type, rows } = await seeded();
+    const first = await tab.vistoria.listInspections({ q: "fiat", inspectionTypeId: type, dateFrom: "2026-01-01", dateTo: "2026-12-31", sort: "inspectionDate", limit: 1 });
+    expect(first.items.map((item) => item.id)).toEqual([rows[2]!.id]);
+    expect(first.page).toEqual({ limit: 1, offset: 0, total: 2 });
+    const second = await tab.vistoria.listInspections({ q: "fiat", inspectionTypeId: type, dateFrom: "2026-01-01", dateTo: "2026-12-31", sort: "inspectionDate", limit: 1, offset: 1 });
+    expect(second.items).toEqual([
+      expect.objectContaining({ id: rows[0]!.id, number: 1, plate: "ABC1D23", brand: "Fiat", model: "Argo", inspectionDate: "2026-02-15", inspectionTypeId: type }),
+    ]);
+    expect(second.page).toEqual({ limit: 1, offset: 1, total: 2 });
+    expect(Object.keys(second.items[0]!)).not.toContain("tenantId");
+    const past = await tab.vistoria.listInspections({ q: "fiat", limit: 1, offset: 5 });
+    expect(past).toEqual({ items: [], page: { limit: 1, offset: 5, total: 2 } });
+    expect(tab.net.requests[1]).toBe(`${PATH}?limit=1&offset=1&sort=inspectionDate&inspectionTypeId=${type}&dateFrom=2026-01-01&dateTo=2026-12-31&q=fiat`);
+    for (const url of tab.net.requests) {
+      expect(url).not.toMatch(/tenant|account|responsible/i);
+      expect(url).not.toContain(tab.server.tenants.X);
+    }
+  });
+
+  it("opcionais vazios não saem; fora do contrato não chega ao servidor", async () => {
+    const { tab, numbers } = await seeded();
+    expect(await numbers({ q: "   ", plate: "", dateFrom: "", inspectionTypeId: "" })).toEqual([4, 3, 2, 1]);
+    expect(tab.net.requests).toEqual([PATH]);
+    await expect(tab.vistoria.listInspections({ dateFrom: "2026-03-02", dateTo: "2026-03-01" })).rejects.toBeInstanceOf(RangeError);
+    await expect(tab.vistoria.listInspections({ q: "a" })).rejects.toBeInstanceOf(RangeError);
+    expect(tab.net.requests).toHaveLength(1);
   });
 });
 

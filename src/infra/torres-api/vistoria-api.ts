@@ -14,7 +14,7 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  *   503.
  *
  * Contrato (server/src/modules/vistoria/inspections/inspections.routes.ts):
- * - GET /api/v1/vistoria/inspections?limit&offset&status&plate&clientName → 200
+ * - GET /api/v1/vistoria/inspections?limit&offset&sort&status&plate&plateMatch&clientName&inspectionTypeId&dateFrom&dateTo&q → 200
  *   `{ items: [resumo], page: { limit, offset, total } }`, da mais recente para a mais
  *   antiga. INSPECTOR recebe só as vistorias em que é o responsável. Sem `status`, as
  *   arquivadas ficam de fora. `plate` busca pelo começo da placa.
@@ -169,14 +169,39 @@ export interface TorresInspectionUpdate extends TorresInspectionInput {
   rowVersion: number;
 }
 
+/** Ordenações da listagem (as do backend). */
+export const INSPECTION_LIST_SORTS = ["createdAt", "number", "inspectionDate"] as const;
+export type TorresInspectionListSort = (typeof INSPECTION_LIST_SORTS)[number];
+/** Como a placa é comparada: começo (padrão do backend) ou exata. */
+export const INSPECTION_PLATE_MATCHES = ["prefix", "exact"] as const;
+export type TorresInspectionPlateMatch = (typeof INSPECTION_PLATE_MATCHES)[number];
+/** Pesquisa geral (P1.6.6): tamanho depois de aparada. */
+export const INSPECTION_SEARCH_LIMITS = Object.freeze({ min: 2, max: 100 });
+/** Datas aceitas pelo backend (inclusive). */
+export const INSPECTION_DATE_LIMITS = Object.freeze({ min: "1990-01-01", max: "2100-12-31" });
+
+/**
+ * Filtros da listagem. Ausente, `null` ou texto vazio: o parâmetro não é enviado (o backend usa o padrão).
+ * A empresa e o responsável nunca são filtros: vêm da sessão.
+ */
 export interface ListInspectionsOptions {
   limit?: number;
   offset?: number;
+  /** Padrão do backend: `createdAt` (mais recentes primeiro). */
+  sort?: TorresInspectionListSort;
   status?: TorresInspectionStatus;
-  /** Começo da placa. */
+  /** Placa: começo (`plateMatch` ausente ou `prefix`) ou exata (`exact`). */
   plate?: string;
+  plateMatch?: TorresInspectionPlateMatch;
   /** Trecho do nome do cliente. */
   clientName?: string;
+  inspectionTypeId?: string;
+  /** Início do período (AAAA-MM-DD), inclusivo, sobre a data da vistoria. */
+  dateFrom?: string;
+  /** Fim do período (AAAA-MM-DD), inclusivo. */
+  dateTo?: string;
+  /** Pesquisa geral: placa, chassi, cliente, marca, modelo ou número da vistoria. */
+  q?: string;
   signal?: AbortSignal;
 }
 
@@ -256,10 +281,47 @@ function assertRange({ limit, offset }: { limit?: number; offset?: number }, max
   }
 }
 
-function assertInspectionFilters({ status, plate, clientName }: ListInspectionsOptions): void {
+/** Texto opcional: ausente, `null` ou só espaços → não enviado. */
+const presentText = (value: string | null | undefined): string | undefined => (value === undefined || value === null || value.trim() === "" ? undefined : value);
+const present = <T>(value: T | null | undefined): T | undefined => (value === null ? undefined : value);
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Data real AAAA-MM-DD dentro dos limites do backend. */
+function isListDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  return real && value >= INSPECTION_DATE_LIMITS.min && value <= INSPECTION_DATE_LIMITS.max;
+}
+
+/** Filtros normalizados para a query: só os presentes, com os nomes do backend. Fora do contrato → RangeError, sem requisição. */
+function inspectionListQuery(options: ListInspectionsOptions) {
+  const sort = present(options.sort);
+  const status = present(options.status);
+  const plateMatch = present(options.plateMatch);
+  const inspectionTypeId = presentText(options.inspectionTypeId);
+  const plate = presentText(options.plate);
+  const clientName = presentText(options.clientName);
+  const dateFrom = presentText(options.dateFrom);
+  const dateTo = presentText(options.dateTo);
+  const q = presentText(options.q)?.trim();
+
+  if (sort !== undefined && !(INSPECTION_LIST_SORTS as readonly string[]).includes(sort)) throw new RangeError("sort inválido.");
   if (status !== undefined && !(TORRES_INSPECTION_STATUSES as readonly string[]).includes(status)) throw new RangeError("status inválido.");
+  if (plateMatch !== undefined && !(INSPECTION_PLATE_MATCHES as readonly string[]).includes(plateMatch)) throw new RangeError("plateMatch inválido.");
   if (plate !== undefined && plate.length > INSPECTION_PLATE_FILTER_MAX) throw new RangeError("plate longo demais.");
   if (clientName !== undefined && clientName.length > INSPECTION_CLIENT_FILTER_MAX) throw new RangeError("clientName longo demais.");
+  if (inspectionTypeId !== undefined && !z.guid().safeParse(inspectionTypeId).success) throw new RangeError("inspectionTypeId inválido.");
+  if (dateFrom !== undefined && !isListDate(dateFrom)) throw new RangeError("dateFrom inválida.");
+  if (dateTo !== undefined && !isListDate(dateTo)) throw new RangeError("dateTo inválida.");
+  if (dateFrom !== undefined && dateTo !== undefined && dateFrom > dateTo) throw new RangeError("dateFrom posterior a dateTo.");
+  if (q !== undefined && ([...q].length < INSPECTION_SEARCH_LIMITS.min || [...q].length > INSPECTION_SEARCH_LIMITS.max || CONTROL_CHARS.test(q))) {
+    throw new RangeError(`q deve ter de ${INSPECTION_SEARCH_LIMITS.min} a ${INSPECTION_SEARCH_LIMITS.max} caracteres, sem caracteres de controle.`);
+  }
+  return { sort, status, plate, plateMatch, clientName, inspectionTypeId, dateFrom, dateTo, q };
 }
 
 /** Só os campos de conteúdo presentes. Outro nome é erro de programação: não sai nem é descartado em silêncio. */
@@ -305,12 +367,15 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
     },
 
     async listInspections(options = {}) {
-      assertRange(options, INSPECTION_MAX_LIMIT, INSPECTION_MAX_OFFSET);
-      assertInspectionFilters(options);
-      const { limit, offset, status, plate, clientName, signal } = options;
+      const limit = present(options.limit);
+      const offset = present(options.offset);
+      assertRange({ limit, offset }, INSPECTION_MAX_LIMIT, INSPECTION_MAX_OFFSET);
+      const filters = inspectionListQuery(options);
+      const { signal } = options;
       return client.request("GET", VISTORIA_INSPECTIONS_PATH, {
         parse: parseInspectionPage,
-        query: { limit, offset, status, plate, clientName },
+        // Ordem fixa e só nomes conhecidos: qualquer outra chave das opções (ex.: tenantId) nunca sai.
+        query: { limit, offset, ...filters },
         ...(signal ? { signal } : {}),
       });
     },

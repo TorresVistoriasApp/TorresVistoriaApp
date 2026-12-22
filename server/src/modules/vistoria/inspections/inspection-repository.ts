@@ -1,5 +1,6 @@
 import { assertTenantTransaction, type TenantTransaction } from "../../auth/tenant-transaction.ts";
 import {
+  compactSearchCode,
   escapeLikePattern,
   filledColumns,
   INSPECTION_LIST_SORTS,
@@ -59,10 +60,28 @@ export const GET_INSPECTION_SQL = `SELECT ${DETAIL_COLUMNS} FROM vistoria.inspec
   WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND ($3::uuid IS NULL OR responsible_account_id = $3)`;
 
 // Filtros escritos POR EXTENSO em cada instrução: o filtro de empresa nunca vem de um trecho interpolado
-// (só a lista de colunas é interpolada). $1 empresa · $2 responsável (NULL só para SUPER_ADMIN) ·
+// (só a lista de colunas e o bloco fixo de período e pesquisa, sem nenhum valor, são interpolados).
+// $1 empresa · $2 responsável (NULL só para SUPER_ADMIN) ·
 // $3 status (NULL = todas MENOS as arquivadas; ARCHIVED só com o filtro explícito) · $4 placa exata ·
-// $5 prefixo de placa (escapado) · $6 trecho do nome do cliente (escapado) · $7 tipo · $8 limite · $9 deslocamento.
+// $5 prefixo de placa (escapado) · $6 trecho do nome do cliente (escapado) · $7 tipo ·
+// $8..$12 período e pesquisa (PERIOD_AND_SEARCH_FILTERS) · $13 limite · $14 deslocamento.
 // A contagem (COUNT_INSPECTIONS_SQL) repete exatamente os mesmos filtros.
+
+/**
+ * P1.6.6.1 — período e pesquisa geral, o MESMO texto nas três listagens e na contagem. Só parâmetros:
+ * $8 início e $9 fim do período (inclusivos, sobre inspection_date: sem data, fica fora quando há período) ·
+ * $10 pesquisa (escapada) por trecho de cliente, marca e modelo · $11 pesquisa compacta (escapada) por trecho de
+ * placa e chassi · $12 número exato (só quando a pesquisa tem apenas dígitos). $10 NULL desliga a pesquisa toda.
+ */
+const PERIOD_AND_SEARCH_FILTERS = `AND ($8::date IS NULL OR inspection_date >= $8)
+    AND ($9::date IS NULL OR inspection_date <= $9)
+    AND ($10::text IS NULL OR (
+      client_name ILIKE '%' || $10 || '%' ESCAPE '\\'
+      OR brand ILIKE '%' || $10 || '%' ESCAPE '\\'
+      OR model ILIKE '%' || $10 || '%' ESCAPE '\\'
+      OR ($11::text IS NOT NULL AND (plate LIKE '%' || $11 || '%' ESCAPE '\\' OR chassis LIKE '%' || $11 || '%' ESCAPE '\\'))
+      OR ($12::integer IS NOT NULL AND number = $12)
+    ))`;
 const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
   createdAt: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
@@ -72,7 +91,8 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
     AND ($7::uuid IS NULL OR inspection_type_id = $7)
-  ORDER BY created_at DESC, id DESC LIMIT $8 OFFSET $9`,
+    ${PERIOD_AND_SEARCH_FILTERS}
+  ORDER BY created_at DESC, id DESC LIMIT $13 OFFSET $14`,
   number: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
@@ -81,7 +101,8 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
     AND ($7::uuid IS NULL OR inspection_type_id = $7)
-  ORDER BY number DESC LIMIT $8 OFFSET $9`,
+    ${PERIOD_AND_SEARCH_FILTERS}
+  ORDER BY number DESC LIMIT $13 OFFSET $14`,
   inspectionDate: `SELECT ${SUMMARY_COLUMNS} FROM vistoria.inspections
   WHERE tenant_id = $1 AND deleted_at IS NULL
     AND ($2::uuid IS NULL OR responsible_account_id = $2)
@@ -90,7 +111,8 @@ const LIST_SQL: Readonly<Record<InspectionListSort, string>> = Object.freeze({
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
     AND ($7::uuid IS NULL OR inspection_type_id = $7)
-  ORDER BY inspection_date DESC NULLS LAST, created_at DESC, id DESC LIMIT $8 OFFSET $9`,
+    ${PERIOD_AND_SEARCH_FILTERS}
+  ORDER BY inspection_date DESC NULLS LAST, created_at DESC, id DESC LIMIT $13 OFFSET $14`,
 });
 
 // ---------------------------------------------------------------------------
@@ -143,7 +165,8 @@ export const COUNT_INSPECTIONS_SQL = `SELECT count(*)::int AS total FROM vistori
     AND ($4::text IS NULL OR plate = $4)
     AND ($5::text IS NULL OR plate LIKE $5 || '%' ESCAPE '\\')
     AND ($6::text IS NULL OR client_name ILIKE '%' || $6 || '%' ESCAPE '\\')
-    AND ($7::uuid IS NULL OR inspection_type_id = $7)`;
+    AND ($7::uuid IS NULL OR inspection_type_id = $7)
+    ${PERIOD_AND_SEARCH_FILTERS}`;
 
 /** Todas as consultas deste repositório (para os testes de arquitetura e de guarda de SQL). */
 export const INSPECTION_REPOSITORY_SQL: readonly string[] = Object.freeze([
@@ -338,6 +361,17 @@ export async function findInspectionById(tx: TenantTransaction, id: string): Pro
 }
 
 /** Página filtrada (escopo do papel aplicado) e o total do mesmo filtro. */
+/** Maior valor de `number` (integer do PostgreSQL): acima disso, nenhum número pode casar. */
+const MAX_INSPECTION_NUMBER = 2_147_483_647;
+
+/** Pesquisa geral → [$10 texto escapado, $11 placa/chassi compactos e escapados, $12 número exato]. Tudo NULL sem pesquisa. */
+function searchParams(q: string | null): [string | null, string | null, number | null] {
+  if (q === null) return [null, null, null];
+  const code = compactSearchCode(q);
+  const number = /^\d{1,10}$/.test(q) && Number(q) >= 1 && Number(q) <= MAX_INSPECTION_NUMBER ? Number(q) : null;
+  return [escapeLikePattern(q), code === "" ? null : escapeLikePattern(code), number];
+}
+
 export async function listInspections(
   tx: TenantTransaction,
   filters: InspectionListFilters,
@@ -356,6 +390,9 @@ export async function listInspections(
     filters.plate !== null && filters.plateMatch === "prefix" ? escapeLikePattern(filters.plate) : null,
     filters.clientName !== null ? escapeLikePattern(filters.clientName) : null,
     filters.inspectionTypeId,
+    filters.dateFrom,
+    filters.dateTo,
+    ...searchParams(filters.q),
   ];
   const rows = await tx.query<InspectionRow>(LIST_SQL[filters.sort], [tx.scope.tenantId, ...filterParams, filters.limit, filters.offset]);
   const count = await tx.query<{ total: number }>(COUNT_INSPECTIONS_SQL, [tx.scope.tenantId, ...filterParams]);
