@@ -187,21 +187,49 @@ desenvolvimento precisam ser inseridos com o contexto da empresa
 (`set_config('app.tenant_id', ...)` na mesma transação), ou ficam para a
 etapa de cadastro.
 
-## Decisão: armazenamento de arquivos (não implementado)
+## Fotos da vistoria e armazenamento de arquivos (P1.6.7)
 
-Fotos, laudos, logos e avatares usarão **Cloudflare R2**:
+Fotos (e, depois, laudos, logos e avatares) usam **Cloudflare R2** em **bucket
+privado**, pela API compatível com S3.
 
-- **bucket privado**, sem leitura pública;
-- **chave de objeto com a empresa** (prefixo por `tenant_id`), derivada no
-  servidor a partir do `TenantScope`, nunca do cliente;
-- acesso só por **URLs assinadas de curta duração**, emitidas pela API depois
-  de validar o `TenantScope` e o vínculo do arquivo com um registro da empresa
-  (por exemplo, a foto pertence a uma vistoria da empresa da sessão);
-- o envio também por URL assinada (ou pela API), com tipo e tamanho validados;
-- os metadados (caminho, tipo, tamanho, hash) ficam em tabelas `vistoria.*`
-  com a mesma RLS.
-
-A implementação fica para a etapa de fotos e laudos.
+- **Metadados** em `vistoria.inspection_photos` (migration
+  `20261223090000000_create-vistoria-inspection-photos.sql`): empresa, vistoria
+  (FK composta da mesma empresa), categoria do catálogo oficial, chave do
+  objeto, tipo, tamanho, dimensões, SHA-256, autor e o ciclo de vida
+  `created_at` → `stored_at` → `deleted_at` → `purged_at`, só para frente e
+  com o relógio do banco. RLS ENABLE + FORCE; `torres_runtime` com
+  SELECT/INSERT/UPDATE; sem exclusão física nem TRUNCATE.
+- **Chave do objeto determinada pelos identificadores** (CHECK no banco):
+  `tenants/<empresa>/inspections/<vistoria>/photos/<foto>`, com o id da foto
+  aleatório (UUID v4 gerado pela API). Nunca vem do cliente e nunca é
+  devolvida a ele.
+- **O navegador não fala com o R2.** Envio e leitura passam pela API, depois de
+  validar o `TenantScope` e o vínculo da foto com uma vistoria do escopo. A API
+  assina cada requisição ao R2 (SigV4, `server/src/infra/storage`) com uma
+  credencial restrita ao bucket, guardada em `Secret`. Motivos: a CSP do
+  aplicativo (`img-src`) não libera o domínio do R2, e assim nenhuma URL,
+  mesmo temporária, nem credencial chega ao navegador. A foto é entregue com
+  `Cache-Control: private, no-store` e exibida como `blob:`.
+- **Envio em JSON** (`{ category, mimeType, data }` em base64): o CSRF continua
+  exigindo `application/json` em toda escrita, sem exceção. Limite: 2 MiB por
+  foto (o mesmo da compressão do frontend), 200 fotos por vistoria e o máximo
+  de cada categoria do catálogo. A API confere o **conteúdo** (assinatura e
+  estrutura de JPEG, PNG ou WebP, dimensões até 8192 px) e recusa tipo
+  declarado diferente do detectado.
+- **Consistência entre banco e arquivos**: o registro é gravado (pendente)
+  ANTES do arquivo e confirmado depois; falha em qualquer etapa descarta o
+  registro e remove o arquivo. A exclusão é lógica e depois remove o arquivo.
+  Se a remoção falhar, sobra um registro com `purged_at` nulo, nunca um
+  arquivo sem registro. O índice `inspection_photos_cleanup_idx` lista o que a
+  limpeza periódica deve tratar (ainda não implementada).
+- **Configuração** (`server/.env.example`): `R2_ENDPOINT`, `R2_BUCKET`,
+  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (tudo-ou-nada), `R2_REGION`
+  (`auto`) e `R2_TIMEOUT_MS`. Sem elas, as rotas de fotos respondem 503.
+- **Catálogo**: o oficial do frontend
+  (`src/modules/torres-vistoria/domain/photos/photo-catalog.ts`,
+  `PHOTO_CAPTURE_SECTIONS`) e a cópia mínima do backend
+  (`server/src/modules/vistoria/photos/photo-catalog.ts`: chave, tipo e máximo),
+  mantidas iguais por `tests/unit/app/torres/photo-catalog-parity.test.ts`.
 
 ## Limitações conhecidas
 

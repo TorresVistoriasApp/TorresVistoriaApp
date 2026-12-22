@@ -35,12 +35,16 @@ import { sessionIdentityRoutes } from "./modules/auth/session/session-identity.r
 import { createSessionManagementService, type SessionManagementService } from "./modules/auth/session/session-management-service.ts";
 import { sessionManagementRoutes } from "./modules/auth/session/session-management.routes.ts";
 import { createSessionService, type SessionService } from "./modules/auth/session/session-service.ts";
+import { createR2PhotoStorage } from "./infra/storage/r2-photo-storage.ts";
+import type { PhotoStorage } from "./infra/storage/photo-storage.ts";
 import { checklistRoutes } from "./modules/vistoria/checklist/checklist.routes.ts";
 import { createChecklistService } from "./modules/vistoria/checklist/checklist-service.ts";
 import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
 import { createInspectionService } from "./modules/vistoria/inspections/inspection-service.ts";
 import { inspectionRoutes } from "./modules/vistoria/inspections/inspections.routes.ts";
+import { createPhotoService } from "./modules/vistoria/photos/photo-service.ts";
+import { photoRoutes } from "./modules/vistoria/photos/photos.routes.ts";
 import { localDataKeyRoutes } from "./modules/local-data/local-data-key.routes.ts";
 import type { LocalDataKeyService } from "./modules/local-data/local-data-key-service.ts";
 
@@ -73,6 +77,11 @@ export interface BuildAppOptions {
    * existe KMS nem armazenamento das chaves protegidas, e a rota responde 503.
    */
   localDataKeys?: LocalDataKeyService | null;
+  /**
+   * Armazenamento das fotos injetado (testes: adaptador em memória). Ausente: R2 a partir de `config.photoStorage`
+   * (ou nenhum, sem configuração: rotas de fotos em 503).
+   */
+  photoStorage?: PhotoStorage | null;
 }
 
 /**
@@ -95,6 +104,7 @@ export async function buildApp({
   bootstrapRevocation,
   sessionIdentity,
   localDataKeys = null,
+  photoStorage,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -231,6 +241,15 @@ export async function buildApp({
 
   // Checklist da vistoria (P1.6.5): respostas por item, com versão própria, no mesmo escopo das vistorias.
   void app.register(checklistRoutes, { service: app.db ? createChecklistService({ db: app.db }) : null });
+
+  // Fotos da vistoria (P1.6.7): metadados no PostgreSQL, arquivos no R2 privado, sempre pela API.
+  const storage = photoStorage !== undefined ? photoStorage : config.photoStorage ? createR2PhotoStorage({ config: config.photoStorage }) : null;
+  void app.register(photoRoutes, {
+    service:
+      app.db && storage
+        ? createPhotoService({ db: app.db, storage, logger: { warn: (object, message) => app.log.warn(object, message) } })
+        : null,
+  });
 
   // Chaves dos dados locais do navegador: contrato pronto, entrega desligada até haver KMS.
   void app.register(localDataKeyRoutes, { service: localDataKeys });

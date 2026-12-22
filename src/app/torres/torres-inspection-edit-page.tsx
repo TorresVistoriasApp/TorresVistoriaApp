@@ -20,6 +20,7 @@ import { inspectionQueryOptions } from "@/app/torres/torres-inspection-detail";
 import { InspectionDetailView } from "@/app/torres/torres-inspection-detail-page";
 import { createInspectionEditor, type InspectionEditOutcome } from "@/app/torres/torres-inspection-edit";
 import { TorresInspectionFields, type InspectionTypesState } from "@/app/torres/torres-inspection-fields";
+import { InspectionPhotosSummary } from "@/app/torres/torres-inspection-photos-page";
 import { toInspectionForm, type InspectionFormErrors, type InspectionFormValues } from "@/app/torres/torres-inspection-form";
 import { TORRES_INSPECTIONS_QUERY_KEY } from "@/app/torres/torres-inspections";
 import { ROUTES } from "@/config/routes";
@@ -68,7 +69,14 @@ function InspectionEditLoader({ id }: { id: string }) {
       />
     );
   }
-  return opened.status === "DRAFT" ? <InspectionEditForm api={api} inspection={opened} /> : <InspectionNotEditable inspection={opened} />;
+  if (opened.status !== "DRAFT") return <InspectionNotEditable inspection={opened} />;
+  return (
+    <>
+      <InspectionEditForm api={api} inspection={opened} />
+      {/* Fotos (P1.6.7): enviadas uma a uma, à parte do formulário (não dependem de "Salvar"). */}
+      <InspectionPhotosSummary api={api} inspectionId={opened.id} />
+    </>
+  );
 }
 
 export function InspectionNotEditable({ inspection }: { inspection: Pick<TorresInspection, "number" | "status"> }) {

@@ -21,7 +21,37 @@ import {
 import { COUNT_ACTIVE_INSPECTION_TYPES_SQL, INSPECTION_TYPE_REPOSITORY_SQL } from "../../server/src/modules/vistoria/inspection-types/inspection-type-repository.ts";
 import { DatabaseQueryError } from "../../server/src/infra/database/postgres.ts";
 import { INSERT_CHECKLIST_ITEM_SQL, LIST_CHECKLIST_ITEMS_SQL, UPDATE_CHECKLIST_ITEM_SQL } from "../../server/src/modules/vistoria/checklist/checklist-repository.ts";
+import {
+  COUNT_PHOTOS_SQL,
+  GET_PHOTO_SQL,
+  INSERT_PHOTO_SQL,
+  LIST_PHOTOS_SQL,
+  MARK_PHOTO_DELETED_SQL,
+  MARK_PHOTO_PURGED_SQL,
+  MARK_PHOTO_STORED_SQL,
+} from "../../server/src/modules/vistoria/photos/photo-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
+import { createMemoryPhotoStorage } from "./memory-photo-storage.ts";
+
+/** Foto, como a tabela vistoria.inspection_photos (P1.6.7). */
+export interface PhotoRow {
+  id: string;
+  tenant_id: string;
+  inspection_id: string;
+  category: string;
+  object_key: string;
+  mime_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  sha256: string;
+  created_by_account_id: string;
+  created_at: string;
+  stored_at: string | null;
+  deleted_at: string | null;
+  deleted_by_account_id: string | null;
+  purged_at: string | null;
+}
 
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
@@ -115,6 +145,16 @@ export async function createInspectionsServer(origin: string) {
   /** Respostas do checklist, como a tabela vistoria.inspection_checklist_items. */
   const checklist: Array<{ tenant_id: string; inspection_id: string; category: string; item_name: string; status: string; notes: string | null; row_version: number; updated_at: string; updated_by: string }> = [];
   const state = { failing: false };
+  /** Fotos (todas as empresas) e o armazenamento em memória no lugar do R2. */
+  const photos: PhotoRow[] = [];
+  const photoStorage = createMemoryPhotoStorage();
+  /** Como o gatilho do banco: só rascunho não excluído recebe, confirma ou exclui foto armazenada. */
+  const draftOf = (tenantId: unknown, inspectionId: unknown) => {
+    const inspection = rows.find((row) => row.id === inspectionId && row.tenant_id === tenantId && row.tenant_id === context());
+    if (!inspection || inspection.status !== "DRAFT" || inspection.deleted_at !== null) throw new DatabaseQueryError("23514");
+  };
+  let currentContext: unknown = null;
+  const context = () => currentContext;
   const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
   const logs: string[] = [];
   const addRow = (tenantId: string, responsible: string, fields: Partial<Row>): Row => {
@@ -142,12 +182,60 @@ export async function createInspectionsServer(origin: string) {
     transaction: async <T>(work: (tx: DatabaseTransaction) => Promise<T>) => {
       if (state.failing) throw new Error("banco indisponível");
       let context: unknown = null;
+      currentContext = null;
       return work({
         query: async (text: string, values: unknown[] = []) => {
           const result = (found: unknown[]) => ({ rows: found, rowCount: found.length }) as never;
           if (text === SET_TENANT_CONTEXT_SQL) {
             context = values[0];
+            currentContext = values[0];
             return result([]);
+          }
+          const visiblePhotos = () => photos.filter((photo) => photo.tenant_id === values[0] && photo.tenant_id === context);
+          if (text === INSERT_PHOTO_SQL) {
+            const [tenantId, id, inspectionId, category, objectKey, mimeType, size, width, height, sha256, account] = values as [string, string, string, string, string, string, number, number, number, string, string];
+            if (tenantId !== context) throw new Error("Fora do contexto da empresa.");
+            draftOf(tenantId, inspectionId);
+            if (objectKey !== `tenants/${tenantId}/inspections/${inspectionId}/photos/${id}`) throw new DatabaseQueryError("23514");
+            const photo: PhotoRow = {
+              id, tenant_id: tenantId, inspection_id: inspectionId, category, object_key: objectKey, mime_type: mimeType, size_bytes: size, width, height, sha256,
+              created_by_account_id: account, created_at: new Date().toISOString(), stored_at: null, deleted_at: null, deleted_by_account_id: null, purged_at: null,
+            };
+            photos.push(photo);
+            return result([{ ...photo }]);
+          }
+          if (text === COUNT_PHOTOS_SQL) {
+            const counts = new Map<string, number>();
+            for (const photo of visiblePhotos().filter((photo) => photo.inspection_id === values[1] && photo.deleted_at === null)) {
+              counts.set(photo.category, (counts.get(photo.category) ?? 0) + 1);
+            }
+            return result([...counts].map(([category, total]) => ({ category, total })));
+          }
+          if (text === MARK_PHOTO_STORED_SQL) {
+            const photo = visiblePhotos().find((entry) => entry.id === values[1] && entry.inspection_id === values[2] && entry.stored_at === null && entry.deleted_at === null);
+            if (!photo) return result([]);
+            draftOf(photo.tenant_id, photo.inspection_id);
+            photo.stored_at = new Date().toISOString();
+            return result([{ ...photo }]);
+          }
+          if (text === LIST_PHOTOS_SQL || text === GET_PHOTO_SQL) {
+            const found = visiblePhotos().filter(
+              (photo) => photo.inspection_id === values[1] && photo.stored_at !== null && photo.deleted_at === null && (text === LIST_PHOTOS_SQL || photo.id === values[2]),
+            );
+            return result(found.map((photo) => ({ ...photo })));
+          }
+          if (text === MARK_PHOTO_DELETED_SQL) {
+            const photo = visiblePhotos().find((entry) => entry.inspection_id === values[1] && entry.id === values[2] && entry.deleted_at === null);
+            if (!photo) return result([]);
+            if (photo.stored_at !== null) draftOf(photo.tenant_id, photo.inspection_id);
+            Object.assign(photo, { deleted_at: new Date().toISOString(), deleted_by_account_id: values[3] });
+            return result([{ id: photo.id, object_key: photo.object_key }]);
+          }
+          if (text === MARK_PHOTO_PURGED_SQL) {
+            const photo = visiblePhotos().find((entry) => entry.id === values[1] && entry.deleted_at !== null && entry.purged_at === null);
+            if (!photo) return result([]);
+            photo.purged_at = new Date().toISOString();
+            return result([{ id: photo.id }]);
           }
           if (text === ACTIVE_TYPE_EXISTS_SQL) return result(values[0] === context && activeTypes.some((type) => type.tenant_id === values[0] && type.id === values[1]) ? [{}] : []);
           if (INSPECTION_TYPE_REPOSITORY_SQL.includes(text)) {
@@ -246,6 +334,7 @@ export async function createInspectionsServer(origin: string) {
     login,
     sessionIdentity: createSessionIdentityService({ db: identityDb, principals }),
     logDestination: { write: (chunk) => void logs.push(chunk) },
+    photoStorage,
   });
   const tenants = { X: fake.addTenant("active"), Y: fake.addTenant("active") };
   return {
@@ -263,6 +352,9 @@ export async function createInspectionsServer(origin: string) {
     state,
     /** Respostas gravadas do checklist (todas as empresas). */
     checklist,
+    /** Fotos registradas (todas as empresas) e o armazenamento em memória (P1.6.7). */
+    photos,
+    photoStorage,
     /** Conta com os papéis indicados; entra na primeira empresa da lista. */
     person(email: string, roles: Partial<Record<keyof typeof tenants, TenantRole>>): string {
       const { id } = fake.addAccount();

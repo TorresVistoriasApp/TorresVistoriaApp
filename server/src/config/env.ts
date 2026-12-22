@@ -83,6 +83,24 @@ export interface ApiConfig {
   session: SessionConfig;
   login: LoginConfig;
   mfa: MfaConfig;
+  /** Armazenamento privado das fotos (Cloudflare R2, API S3). `null` sem configuração: rotas de fotos em 503. */
+  photoStorage: PhotoStorageConfig | null;
+}
+
+/**
+ * Cloudflare R2 pela API compatível com S3 (P1.6.7). Bucket PRIVADO; a credencial (token de API do R2 com acesso
+ * de leitura e escrita SÓ a este bucket) fica no servidor, em `Secret`. O navegador nunca a recebe.
+ */
+export interface PhotoStorageConfig {
+  /** Origem da API S3: `https://<conta>.r2.cloudflarestorage.com` (http só em loopback, fora de production). */
+  endpoint: string;
+  bucket: string;
+  accessKeyId: Secret<string>;
+  secretAccessKey: Secret<string>;
+  /** R2: `auto`. */
+  region: string;
+  /** Prazo de cada operação no armazenamento. */
+  timeoutMs: number;
 }
 
 /**
@@ -330,7 +348,59 @@ const rawSchema = z.object({
   AUTH_LOGIN_EMAIL_MAX: positiveInt("AUTH_LOGIN_EMAIL_MAX", 1, 1_000, 10),
   AUTH_LOGIN_IP_MAX: positiveInt("AUTH_LOGIN_IP_MAX", 1, 100_000, 50),
   AUTH_LOGIN_WINDOW_MS: milliseconds("AUTH_LOGIN_WINDOW_MS", 60_000, 86_400_000, 900_000),
+  // Fotos (P1.6.7): Cloudflare R2. Tudo-ou-nada; validadas à parte (mensagens nunca repetem valores).
+  R2_ENDPOINT: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_REGION: z.string().optional(),
+  R2_TIMEOUT_MS: milliseconds("R2_TIMEOUT_MS", 1_000, 60_000, 15_000),
 });
+
+/**
+ * R2 (P1.6.7): as quatro variáveis principais juntas, ou nenhuma (sem fotos: 503). Configuração parcial é erro,
+ * nunca "armazenamento desligado". Endpoint só origem https (http apenas em loopback fora de production, para um
+ * emulador S3 local); bucket com nome S3 válido; credenciais sem espaços.
+ */
+function parsePhotoStorageConfig(
+  raw: { R2_ENDPOINT?: string; R2_BUCKET?: string; R2_ACCESS_KEY_ID?: string; R2_SECRET_ACCESS_KEY?: string; R2_REGION?: string; R2_TIMEOUT_MS: number },
+  isProduction: boolean,
+  issues: string[],
+): PhotoStorageConfig | null {
+  const values = [raw.R2_ENDPOINT, raw.R2_BUCKET, raw.R2_ACCESS_KEY_ID, raw.R2_SECRET_ACCESS_KEY];
+  if (values.every((value) => value === undefined)) {
+    if (raw.R2_REGION !== undefined) issues.push("R2_REGION exige R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY.");
+    return null;
+  }
+  if (values.some((value) => value === undefined)) {
+    issues.push("R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY são tudo-ou-nada: informe as quatro ou nenhuma.");
+    return null;
+  }
+  const before = issues.length;
+  const endpoint = parseOrigin(raw.R2_ENDPOINT!.trim());
+  if (!endpoint) {
+    issues.push("R2_ENDPOINT deve ser só a origem da API S3 (https://<conta>.r2.cloudflarestorage.com).");
+  } else if (endpoint.protocol !== "https:" && (isProduction || !LOOPBACK_HOSTS.has(endpoint.hostname))) {
+    issues.push("R2_ENDPOINT deve usar https (http só em loopback, fora de production).");
+  }
+  const bucket = raw.R2_BUCKET!.trim();
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) issues.push("R2_BUCKET deve ser um nome de bucket válido (3 a 63 letras minúsculas, dígitos ou hífen).");
+  const accessKeyId = raw.R2_ACCESS_KEY_ID!.trim();
+  if (!/^[A-Za-z0-9]{16,128}$/.test(accessKeyId)) issues.push("R2_ACCESS_KEY_ID deve ter de 16 a 128 letras ou dígitos.");
+  const secretAccessKey = raw.R2_SECRET_ACCESS_KEY!.trim();
+  if (secretAccessKey.length < 16 || secretAccessKey.length > 256 || /\s/.test(secretAccessKey)) issues.push("R2_SECRET_ACCESS_KEY deve ter de 16 a 256 caracteres, sem espaços.");
+  const region = (raw.R2_REGION ?? "auto").trim();
+  if (!/^[a-z0-9-]{1,32}$/.test(region)) issues.push("R2_REGION deve ter de 1 a 32 letras minúsculas, dígitos ou hífen.");
+  if (issues.length > before || !endpoint) return null;
+  return {
+    endpoint: endpoint.origin,
+    bucket,
+    accessKeyId: new Secret(accessKeyId),
+    secretAccessKey: new Secret(secretAccessKey),
+    region,
+    timeoutMs: raw.R2_TIMEOUT_MS,
+  };
+}
 
 /** Base64 ou base64url (com ou sem `=`), sem espaços. */
 const BASE64_KEY_PATTERN = /^(?:[A-Za-z0-9+/]+|[A-Za-z0-9_-]+)={0,2}$/;
@@ -762,6 +832,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   const session = parseSessionConfig(raw, isProduction, issues);
   const rateLimitHmacKey = parseRateLimitHmacKey(raw.AUTH_RATE_LIMIT_HMAC_KEY, isProduction, issues);
   const mfa = parseMfaConfig(raw, rateLimitHmacKey, issues);
+  const photoStorage = parsePhotoStorageConfig(raw, isProduction, issues);
 
   if (issues.length > 0) throw new ConfigError(issues);
 
@@ -812,6 +883,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
       windowMs: raw.AUTH_LOGIN_WINDOW_MS,
     },
     mfa,
+    photoStorage,
   };
 }
 

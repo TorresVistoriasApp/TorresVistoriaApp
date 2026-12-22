@@ -516,10 +516,19 @@ describe("GET /api/v1/vistoria/inspections", () => {
         `GET ${INSPECTIONS_URL}/:id/checklist`,
         `HEAD ${INSPECTIONS_URL}/:id/checklist`,
         `PUT ${INSPECTIONS_URL}/:id/checklist/items`,
+        // P1.6.7: fotos da vistoria, com a mesma política das vistorias.
+        `GET ${INSPECTIONS_URL}/:id/photos`,
+        `HEAD ${INSPECTIONS_URL}/:id/photos`,
+        `POST ${INSPECTIONS_URL}/:id/photos`,
+        `GET ${INSPECTIONS_URL}/:id/photos/:photoId/content`,
+        `HEAD ${INSPECTIONS_URL}/:id/photos/:photoId/content`,
+        `DELETE ${INSPECTIONS_URL}/:id/photos/:photoId`,
       ].sort(),
     );
     for (const route of routes) {
-      const roles = route.method === "DELETE" ? ["SUPER_ADMIN"] : ["SUPER_ADMIN", "INSPECTOR"];
+      // Excluir a VISTORIA é só do SUPER_ADMIN. Remover uma FOTO de um rascunho faz parte do preenchimento (refazer a
+      // foto), como trocar uma resposta do checklist: o INSPECTOR responsável também pode (P1.6.7).
+      const roles = route.method === "DELETE" && route.url === `${INSPECTIONS_URL}/:id` ? ["SUPER_ADMIN"] : ["SUPER_ADMIN", "INSPECTOR"];
       expect(route, `${route.method} ${route.url}`).toMatchObject({ access: "principal", allow: ["TENANT_MEMBER"], roles });
     }
   });

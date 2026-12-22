@@ -6,6 +6,7 @@ import { useTorresAuth } from "@/app/torres/torres-auth-context";
 import { catalogRetryAction } from "@/app/torres/torres-catalog";
 import { checklistQueryOptions } from "@/app/torres/torres-inspection-checklist";
 import { InspectionChecklistCard } from "@/app/torres/torres-inspection-checklist-page";
+import { InspectionPhotosSummary } from "@/app/torres/torres-inspection-photos-page";
 import {
   describeInspectionDetail,
   describeInspectionError,
@@ -64,6 +65,8 @@ export function TorresInspectionDetailPage() {
           onRetry={() => void (catalogRetryAction(checklist.error) === "revalidate" ? revalidate() : checklist.refetch())}
         />
       ) : null}
+      {/* Fotos (P1.6.7): só depois de a vistoria carregar no escopo. */}
+      {query.data && !query.error ? <InspectionPhotosSummary api={api} inspectionId={query.data.id} /> : null}
     </div>
   );
 }

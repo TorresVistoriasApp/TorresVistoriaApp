@@ -252,6 +252,53 @@ export interface TorresChecklistItemInput {
   rowVersion: number;
 }
 
+// ---------------------------------------------------------------------------
+// Fotos da vistoria (P1.6.7)
+// ---------------------------------------------------------------------------
+
+/** Tipos aceitos pela API (o frontend envia WebP, preparado por compress-image.ts). */
+export const TORRES_PHOTO_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export type TorresPhotoMimeType = (typeof TORRES_PHOTO_MIME_TYPES)[number];
+/** Limite por foto: o mesmo do backend e da compressão do frontend. */
+export const TORRES_PHOTO_MAX_BYTES = 2 * 1024 * 1024;
+
+const photoSchema = z.object({
+  id: z.guid(),
+  category: z.string().min(1).max(40),
+  mimeType: z.enum(TORRES_PHOTO_MIME_TYPES),
+  sizeBytes: z.number().int().min(1).max(TORRES_PHOTO_MAX_BYTES),
+  width: z.number().int().min(1),
+  height: z.number().int().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  createdByAccountId: z.guid(),
+  createdAt: z.iso.datetime(),
+});
+/** Fotos de uma vistoria (metadados; o arquivo vem à parte, pela API). Sem repetição. */
+export const torresPhotoListSchema = z
+  .object({ inspectionId: z.guid(), editable: z.boolean(), maxPhotos: z.number().int().min(1), photos: z.array(photoSchema) })
+  .refine(({ photos }) => new Set(photos.map((photo) => photo.id)).size === photos.length, { message: "Foto repetida." });
+
+export type TorresPhoto = z.infer<typeof photoSchema>;
+export type TorresPhotoList = z.infer<typeof torresPhotoListSchema>;
+export interface TorresPhotoUpload {
+  category: string;
+  /** A foto já preparada (WebP, JPEG ou PNG, até 2 MB). */
+  file: Blob;
+}
+export interface TorresPhotoUploadOptions {
+  signal?: AbortSignal;
+  /** Fração enviada (0 a 1). */
+  onProgress?: (fraction: number) => void;
+}
+
+/** Base64 do conteúdo, em blocos (sem estourar a pilha em fotos de 2 MB). */
+async function toBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  return btoa(binary);
+}
+
 export interface TorresVistoriaApi {
   /** Tipos de vistoria ativos da empresa da sessão (paginado). Sem cache nem persistência. */
   listInspectionTypes(options?: ListInspectionTypesOptions): Promise<TorresInspectionTypePage>;
@@ -270,6 +317,17 @@ export interface TorresVistoriaApi {
   getInspectionChecklist(id: string, options?: { signal?: AbortSignal }): Promise<TorresChecklist>;
   /** Grava a resposta de UM item na versão informada. Nunca repete sozinho. */
   saveChecklistItem(id: string, input: TorresChecklistItemInput): Promise<TorresSavedChecklistItem>;
+  /** Fotos armazenadas da vistoria (metadados), no mesmo escopo do detalhe. */
+  listInspectionPhotos(id: string, options?: { signal?: AbortSignal }): Promise<TorresPhotoList>;
+  /** Arquivo de uma foto, pela API (nunca URL do armazenamento). */
+  getInspectionPhotoContent(id: string, photoId: string, options?: { signal?: AbortSignal }): Promise<Blob>;
+  /**
+   * Envia UMA foto. Sem resposta válida (`network`, `server`, `unavailable`, `invalid_response`) ela pode ter
+   * sido gravada: recarregue a lista antes de tentar de novo. Nunca repete sozinho.
+   */
+  uploadInspectionPhoto(id: string, input: TorresPhotoUpload, options?: TorresPhotoUploadOptions): Promise<TorresPhoto>;
+  /** Exclui uma foto (só rascunho). */
+  deleteInspectionPhoto(id: string, photoId: string): Promise<void>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -337,6 +395,13 @@ function inspectionPath(id: string): string {
     throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTIONS_PATH });
   }
   return `${VISTORIA_INSPECTIONS_PATH}/${id}`;
+}
+
+function photoPath(id: string, photoId: string): string {
+  if (!z.guid().safeParse(photoId).success) {
+    throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTIONS_PATH });
+  }
+  return `${inspectionPath(id)}/photos/${photoId}`;
 }
 
 function assertPage(options: ListInspectionTypesOptions): void {
@@ -414,6 +479,45 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
           return saved;
         },
       });
+    },
+
+    async listInspectionPhotos(id, { signal } = {}) {
+      return client.request("GET", `${inspectionPath(id)}/photos`, {
+        parse: (body) => {
+          const list = torresPhotoListSchema.parse(body);
+          if (list.inspectionId.toLowerCase() !== id.toLowerCase()) throw new Error("Fotos de outra vistoria.");
+          return list;
+        },
+        ...(signal ? { signal } : {}),
+      });
+    },
+
+    async getInspectionPhotoContent(id, photoId, { signal } = {}) {
+      return client.requestImage(`${photoPath(id, photoId)}/content`, signal ? { signal } : {});
+    },
+
+    async uploadInspectionPhoto(id, { category, file }, { signal, onProgress } = {}) {
+      const path = `${inspectionPath(id)}/photos`;
+      if (!/^[A-Z0-9_]{1,40}$/.test(category)) throw new RangeError("Categoria inválida.");
+      const mimeType = file.type.toLowerCase();
+      if (!(TORRES_PHOTO_MIME_TYPES as readonly string[]).includes(mimeType)) throw new RangeError("Use uma imagem JPEG, PNG ou WebP.");
+      if (file.size === 0 || file.size > TORRES_PHOTO_MAX_BYTES) throw new RangeError("A foto precisa ter até 2 MB.");
+      const data = await toBase64(file);
+      return client.request("POST", path, {
+        // Só estes três nomes: empresa, conta, vistoria e nome do arquivo nunca vão no corpo.
+        body: { category, mimeType, data },
+        parse: (body) => {
+          const photo = photoSchema.parse(body);
+          if (photo.category !== category || photo.sizeBytes !== file.size) throw new Error("Foto diferente da enviada.");
+          return photo;
+        },
+        ...(signal ? { signal } : {}),
+        ...(onProgress ? { onUploadProgress: onProgress } : {}),
+      });
+    },
+
+    async deleteInspectionPhoto(id, photoId) {
+      await client.request("DELETE", photoPath(id, photoId));
     },
 
     async updateInspection(id, { rowVersion, ...input }) {

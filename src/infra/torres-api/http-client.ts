@@ -63,7 +63,15 @@ export interface TorresApiRequestOptions<T> {
    * um nome que identifique tenant é recusado (a empresa vem só da sessão).
    */
   query?: Readonly<Record<string, string | number | undefined>>;
+  /**
+   * Progresso do ENVIO do corpo (0 a 1), para escritas grandes (fotos, P1.6.7). Com o transporte de envio do
+   * navegador (XMLHttpRequest), o progresso é real; sem ele (testes em Node), chega 1 ao fim.
+   */
+  onUploadProgress?: (fraction: number) => void;
 }
+
+/** Tipos de imagem que `requestImage` aceita na resposta. */
+export const TORRES_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 
 export interface TorresApiClient {
   readonly baseUrl: string;
@@ -71,7 +79,18 @@ export interface TorresApiClient {
   url(path: string): string;
   /** Resposta 204 → `undefined`. */
   request<T = undefined>(method: TorresApiMethod, path: string, options?: TorresApiRequestOptions<T>): Promise<T>;
+  /**
+   * GET de uma imagem (P1.6.7): mesmas regras de sessão, erro e cache do `request`; a resposta 2xx precisa ser
+   * JPEG, PNG ou WebP, senão `invalid_response`.
+   */
+  requestImage(path: string, options?: Pick<TorresApiRequestOptions<never>, "signal">): Promise<Blob>;
 }
+
+/**
+ * Transporte de envio com progresso. Recebe o mesmo destino e a mesma requisição que iriam para o `fetch` e
+ * devolve uma `Response` equivalente. Padrão no navegador: XMLHttpRequest (`createXhrUpload`).
+ */
+export type UploadTransport = (target: string, init: RequestInit, onProgress: (fraction: number) => void) => Promise<Response>;
 
 export interface TorresApiClientOptions {
   /** Origem da API ou `""` (mesma origem). Padrão: `VITE_TORRES_API_BASE_URL`. */
@@ -80,6 +99,56 @@ export interface TorresApiClientOptions {
   fetch?: FetchLike;
   /** Sessão desta aba. Padrão: a aberta em `session-storage.ts`. */
   session?: () => TorresRequestSession | null;
+  /** Envio com progresso. Padrão: XMLHttpRequest, se existir; `null` desliga (envio pelo `fetch`). */
+  upload?: UploadTransport | null;
+}
+
+type XhrConstructor = new () => XMLHttpRequest;
+
+/**
+ * Envio por XMLHttpRequest, o único caminho do navegador com progresso de ENVIO. Equivalências com o `fetch` do
+ * cliente: cookie (`withCredentials`), mesmos cabeçalhos, cancelamento pelo `signal` (AbortError) e
+ * redirecionamento recusado (destino final diferente → erro de rede). Nada é registrado.
+ */
+export function createXhrUpload(Xhr: XhrConstructor): UploadTransport {
+  return (target, init, onProgress) =>
+    new Promise<Response>((resolve, reject) => {
+      const signal = init.signal ?? undefined;
+      if (signal?.aborted) return reject(new DOMException("Envio cancelado.", "AbortError"));
+      const xhr = new Xhr();
+      xhr.open(init.method ?? "POST", target, true);
+      xhr.withCredentials = init.credentials === "include";
+      xhr.responseType = "blob";
+      for (const [name, value] of Object.entries((init.headers ?? {}) as Record<string, string>)) xhr.setRequestHeader(name, value);
+      const abort = () => xhr.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      const done = () => signal?.removeEventListener("abort", abort);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) onProgress(Math.min(1, event.loaded / event.total));
+      };
+      xhr.onload = () => {
+        done();
+        const expected = new URL(target, globalThis.location?.href ?? "http://localhost/").href;
+        if (xhr.responseURL && xhr.responseURL !== expected) return reject(new TypeError("Redirecionamento recusado."));
+        onProgress(1);
+        const headers = new Headers();
+        for (const line of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
+          const at = line.indexOf(":");
+          if (at > 0) headers.append(line.slice(0, at).trim(), line.slice(at + 1).trim());
+        }
+        const empty = xhr.status === 204 || xhr.status === 205 || xhr.status === 304;
+        resolve(new Response(empty ? null : (xhr.response as Blob | null), { status: xhr.status, headers }));
+      };
+      xhr.onerror = () => {
+        done();
+        reject(new TypeError("Falha de rede."));
+      };
+      xhr.onabort = () => {
+        done();
+        reject(new DOMException("Envio cancelado.", "AbortError"));
+      };
+      xhr.send((init.body ?? null) as XMLHttpRequestBodyInit | null);
+    });
 }
 
 /** Caminho relativo a `/api/v1`: começa com `/`, sem esquema, query, fragmento, `..` ou `//`. */
@@ -165,18 +234,22 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
   const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
   const currentSession = options.session ?? currentTorresSession;
+  const upload: UploadTransport | null =
+    options.upload !== undefined ? options.upload : typeof XMLHttpRequest === "function" ? createXhrUpload(XMLHttpRequest) : null;
 
   const url = (path: string) => {
     assertApiPath(path);
     return `${baseUrl}${TORRES_API_PREFIX}${path}`;
   };
 
-  async function request<T>(method: TorresApiMethod, path: string, requestOptions: TorresApiRequestOptions<T> = {}): Promise<T> {
+  /** Envia, trata erro HTTP e devolve a resposta 2xx e a conferência de vínculo da sessão. */
+  async function send<T>(method: TorresApiMethod, path: string, requestOptions: TorresApiRequestOptions<T>, accept: string) {
     const target = `${url(path)}${queryString(requestOptions.query)}`;
     const isWrite = !SAFE_METHODS.has(method);
     if (!isWrite && requestOptions.body !== undefined) throw new TypeError("GET não tem corpo.");
+    if (!isWrite && requestOptions.onUploadProgress) throw new TypeError("GET não envia corpo.");
 
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: accept };
     let body: string | undefined;
     if (isWrite) {
       headers["Content-Type"] = "application/json";
@@ -196,19 +269,26 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
     };
 
     let response: Response;
+    const init: RequestInit = {
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      // Cookie de sessão em toda chamada (mesma origem ou origem configurada com CORS + credenciais).
+      credentials: "include",
+      // Respostas de autenticação nunca vêm de cache (o backend também envia no-store).
+      cache: "no-store",
+      // Redirecionamento não faz parte do contrato: recusado (vira erro de rede, nunca sucesso).
+      redirect: "error",
+      ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
+    };
+    const progress = requestOptions.onUploadProgress;
     try {
-      response = await doFetch(target, {
-        method,
-        headers,
-        ...(body !== undefined ? { body } : {}),
-        // Cookie de sessão em toda chamada (mesma origem ou origem configurada com CORS + credenciais).
-        credentials: "include",
-        // Respostas de autenticação nunca vêm de cache (o backend também envia no-store).
-        cache: "no-store",
-        // Redirecionamento não faz parte do contrato: recusado (vira erro de rede, nunca sucesso).
-        redirect: "error",
-        ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
-      });
+      if (progress && upload) {
+        response = await upload(target, init, progress);
+      } else {
+        response = await doFetch(target, init);
+        progress?.(1);
+      }
     } catch (error) {
       if (isAbort(error, requestOptions.signal)) {
         throw new TorresApiError({ kind: "aborted", status: null, code: "ABORTED", path });
@@ -241,7 +321,11 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
 
     const invalid = () =>
       new TorresApiError({ kind: "invalid_response", status: response.status, code: "INVALID_RESPONSE", requestId: headerRequestId, path });
+    return { response, invalid, assertStillBound };
+  }
 
+  async function request<T>(method: TorresApiMethod, path: string, requestOptions: TorresApiRequestOptions<T> = {}): Promise<T> {
+    const { response, invalid, assertStillBound } = await send(method, path, requestOptions, "application/json");
     if (response.status === 204) {
       assertStillBound(response.status);
       if (requestOptions.parse) throw invalid();
@@ -258,5 +342,26 @@ export function createTorresApiClient(options: TorresApiClientOptions = {}): Tor
     }
   }
 
-  return { baseUrl, url, request };
+  async function requestImage(path: string, requestOptions: Pick<TorresApiRequestOptions<never>, "signal"> = {}): Promise<Blob> {
+    const { response, invalid, assertStillBound } = await send("GET", path, requestOptions, TORRES_IMAGE_TYPES.join(", "));
+    const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (response.status !== 200 || !(TORRES_IMAGE_TYPES as readonly string[]).includes(type)) {
+      await response.body?.cancel().catch(() => undefined);
+      assertStillBound(response.status);
+      throw invalid();
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await response.arrayBuffer();
+    } catch (error) {
+      if (isAbort(error, requestOptions.signal)) throw new TorresApiError({ kind: "aborted", status: null, code: "ABORTED", path });
+      assertStillBound(null);
+      throw new TorresApiError({ kind: "network", status: null, code: "NETWORK_ERROR", path });
+    }
+    assertStillBound(response.status);
+    if (bytes.byteLength === 0) throw invalid();
+    return new Blob([bytes], { type });
+  }
+
+  return { baseUrl, url, request, requestImage };
 }
