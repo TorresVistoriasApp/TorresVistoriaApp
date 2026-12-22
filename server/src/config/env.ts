@@ -951,6 +951,129 @@ export function loadMigrationConfig(source: Record<string, string | undefined>):
   };
 }
 
+// ---------------------------------------------------------------------------
+// Rotina de MANUTENÇÃO das fotos (P1.6.8)
+// ---------------------------------------------------------------------------
+
+/**
+ * Processo da limpeza do armazenamento de fotos (server/src/photo-maintenance.ts): conexão PRÓPRIA, com um login
+ * membro de `torres_maintenance` (nunca a da API nem a de migrations), e o R2 obrigatório.
+ */
+export interface PhotoMaintenanceConfig {
+  env: RuntimeEnv;
+  database: DatabaseConfig;
+  storage: PhotoStorageConfig;
+  /** Fotos tratadas por execução, no total (todas as empresas). */
+  batchSize: number;
+  /** Tentativas de remover um arquivo; ao atingir, a foto fica para decisão manual (aumentar o limite reabre). */
+  maxAttempts: number;
+  /** Envio pendente mais antigo que isso é considerado abandonado (sempre além do prazo de envio da API). */
+  pendingMinAgeSeconds: number;
+  /** Intervalo progressivo entre tentativas: base × 2^(tentativas anteriores), até o máximo. */
+  retryBaseSeconds: number;
+  retryMaxSeconds: number;
+}
+
+/** Limites da rotina (e padrões). O prazo mínimo do pendente cobre a janela de 15 minutos da API com folga. */
+export const PHOTO_MAINTENANCE_LIMITS = Object.freeze({
+  batchSize: Object.freeze({ min: 1, max: 1_000, fallback: 100 }),
+  maxAttempts: Object.freeze({ min: 1, max: 50, fallback: 8 }),
+  pendingMinAgeMinutes: Object.freeze({ min: 30, max: 10_080, fallback: 60 }),
+  retryBaseSeconds: Object.freeze({ min: 30, max: 3_600, fallback: 300 }),
+  retryMaxSeconds: Object.freeze({ min: 60, max: 604_800, fallback: 86_400 }),
+});
+
+const limit = (name: string, range: { min: number; max: number; fallback: number }) => positiveInt(name, range.min, range.max, range.fallback);
+
+const maintenanceRawSchema = z.object({
+  NODE_ENV: rawSchema.shape.NODE_ENV,
+  MAINTENANCE_DATABASE_URL: z.string().optional(),
+  MAINTENANCE_DATABASE_TLS: z
+    .enum(["disable", "verify"], { error: "MAINTENANCE_DATABASE_TLS deve ser disable ou verify." })
+    .optional(),
+  MAINTENANCE_DATABASE_TLS_CA_FILE: z.string().optional(),
+  MAINTENANCE_DATABASE_CONNECT_TIMEOUT_MS: milliseconds("MAINTENANCE_DATABASE_CONNECT_TIMEOUT_MS", 500, 60_000, 5_000),
+  MAINTENANCE_DATABASE_STATEMENT_TIMEOUT_MS: milliseconds("MAINTENANCE_DATABASE_STATEMENT_TIMEOUT_MS", 100, 300_000, 15_000),
+  // Lidas só para recusar a mesma credencial da API ou das migrations.
+  DATABASE_URL: z.string().optional(),
+  MIGRATION_DATABASE_URL: z.string().optional(),
+  R2_ENDPOINT: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_REGION: z.string().optional(),
+  R2_TIMEOUT_MS: rawSchema.shape.R2_TIMEOUT_MS,
+  PHOTO_CLEANUP_BATCH_SIZE: limit("PHOTO_CLEANUP_BATCH_SIZE", PHOTO_MAINTENANCE_LIMITS.batchSize),
+  PHOTO_CLEANUP_MAX_ATTEMPTS: limit("PHOTO_CLEANUP_MAX_ATTEMPTS", PHOTO_MAINTENANCE_LIMITS.maxAttempts),
+  PHOTO_CLEANUP_PENDING_MIN_AGE_MINUTES: limit("PHOTO_CLEANUP_PENDING_MIN_AGE_MINUTES", PHOTO_MAINTENANCE_LIMITS.pendingMinAgeMinutes),
+  PHOTO_CLEANUP_RETRY_BASE_SECONDS: limit("PHOTO_CLEANUP_RETRY_BASE_SECONDS", PHOTO_MAINTENANCE_LIMITS.retryBaseSeconds),
+  PHOTO_CLEANUP_RETRY_MAX_SECONDS: limit("PHOTO_CLEANUP_RETRY_MAX_SECONDS", PHOTO_MAINTENANCE_LIMITS.retryMaxSeconds),
+});
+
+/** Valida a configuração da rotina de manutenção. Mensagens nunca repetem valores. */
+export function loadPhotoMaintenanceConfig(source: Record<string, string | undefined>): PhotoMaintenanceConfig {
+  const parsed = maintenanceRawSchema.safeParse(withoutEmptyValues(source));
+  if (!parsed.success) {
+    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+  }
+  const raw = parsed.data;
+  const issues: string[] = [];
+  const isProduction = raw.NODE_ENV === "production";
+
+  if (raw.MAINTENANCE_DATABASE_URL === undefined) {
+    issues.push("MAINTENANCE_DATABASE_URL é obrigatória para a manutenção de fotos (a DATABASE_URL da API nunca é usada como alternativa).");
+  } else if (!isPostgresUrl(raw.MAINTENANCE_DATABASE_URL)) {
+    issues.push("MAINTENANCE_DATABASE_URL deve ser uma URL postgres:// ou postgresql:// válida.");
+  } else {
+    const params = new URL(raw.MAINTENANCE_DATABASE_URL).searchParams;
+    if (URL_TLS_PARAMS.some((name) => params.has(name))) {
+      issues.push("MAINTENANCE_DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use MAINTENANCE_DATABASE_TLS.");
+    }
+    for (const [name, other] of [
+      ["DATABASE_URL", raw.DATABASE_URL],
+      ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL],
+    ] as const) {
+      if (other !== undefined && sameConnectionUrl(raw.MAINTENANCE_DATABASE_URL, other)) {
+        issues.push(`MAINTENANCE_DATABASE_URL e ${name} não podem ser iguais: a manutenção usa um papel técnico próprio (torres_maintenance).`);
+      }
+    }
+  }
+  if (raw.MAINTENANCE_DATABASE_TLS_CA_FILE !== undefined && raw.MAINTENANCE_DATABASE_TLS !== "verify") {
+    issues.push("MAINTENANCE_DATABASE_TLS_CA_FILE exige MAINTENANCE_DATABASE_TLS=verify.");
+  }
+  if (raw.PHOTO_CLEANUP_RETRY_MAX_SECONDS < raw.PHOTO_CLEANUP_RETRY_BASE_SECONDS) {
+    issues.push("PHOTO_CLEANUP_RETRY_MAX_SECONDS deve ser maior ou igual a PHOTO_CLEANUP_RETRY_BASE_SECONDS.");
+  }
+  const storageIssues: string[] = [];
+  const storage = parsePhotoStorageConfig(raw, isProduction, storageIssues);
+  issues.push(...storageIssues);
+  if (!storage && storageIssues.length === 0) {
+    issues.push("R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY são obrigatórias para a manutenção de fotos.");
+  }
+  if (issues.length > 0) throw new ConfigError(issues);
+
+  return {
+    env: raw.NODE_ENV,
+    database: {
+      url: new Secret(raw.MAINTENANCE_DATABASE_URL!),
+      tls: raw.MAINTENANCE_DATABASE_TLS ?? "unspecified",
+      tlsCaFile: raw.MAINTENANCE_DATABASE_TLS_CA_FILE ?? null,
+      // A trava da execução usa uma conexão à parte; o trabalho, uma transação por vez.
+      poolMax: 2,
+      connectTimeoutMs: raw.MAINTENANCE_DATABASE_CONNECT_TIMEOUT_MS,
+      idleTimeoutMs: 10_000,
+      statementTimeoutMs: raw.MAINTENANCE_DATABASE_STATEMENT_TIMEOUT_MS,
+      healthTimeoutMs: 2_000,
+    },
+    storage: storage!,
+    batchSize: raw.PHOTO_CLEANUP_BATCH_SIZE,
+    maxAttempts: raw.PHOTO_CLEANUP_MAX_ATTEMPTS,
+    pendingMinAgeSeconds: raw.PHOTO_CLEANUP_PENDING_MIN_AGE_MINUTES * 60,
+    retryBaseSeconds: raw.PHOTO_CLEANUP_RETRY_BASE_SECONDS,
+    retryMaxSeconds: raw.PHOTO_CLEANUP_RETRY_MAX_SECONDS,
+  };
+}
+
 /** Resumo seguro para logs de inicialização: nunca inclui a URL do banco nem a lista de proxies. */
 export function describeConfig(config: ApiConfig) {
   return {

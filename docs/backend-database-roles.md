@@ -13,6 +13,7 @@ restrito, separado do papel que cria e altera a estrutura.
 | Papel | Tipo | Finalidade | Atributos |
 |---|---|---|---|
 | `torres_runtime` | grupo (`NOLOGIN`) | Recebe **só** os privilégios de dados que a API usa (migration `grant-runtime-role-privileges`) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel |
+| `torres_maintenance` | grupo (`NOLOGIN`) | Recebe **só** o que a manutenção das fotos usa (migration `add-vistoria-photo-maintenance`, P1.6.8) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel; nunca membro de `torres_runtime` |
 | `torres_app` (nome sugerido) | login da API | Conexão da `DATABASE_URL` | `LOGIN`, membro de `torres_runtime`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION` |
 | papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: um papel dono dedicado (ver abaixo) |
 | papel de teste | login de testes | `TORRES_TEST_DATABASE_URL`: cria bancos temporários e é dono deles | `CREATEDB` (só no cluster local: é como cria os bancos temporários); sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`; membro de `torres_runtime` só com `SET` (`INHERIT FALSE`), para os testes de integração da P1.5.1 |
@@ -243,6 +244,45 @@ papéis **temporários**, separados como em produção, e nunca o `torres_test`:
   documenta a mesma limitação.
 - Ao final, os dois papéis são removidos (`DROP ROLE`), depois de conferir que nenhum banco ou objeto pertence a
   eles. Nenhuma senha fica registrada no repositório.
+
+## Manutenção das fotos: `torres_maintenance` (P1.6.8)
+
+A limpeza do armazenamento de fotos (`server/src/photo-maintenance.ts`) é um processo **separado da API**,
+com conexão própria (`MAINTENANCE_DATABASE_URL`). O grupo `torres_maintenance` recebe, na migration
+`add-vistoria-photo-maintenance`, só:
+
+- `USAGE` nos esquemas `tenancy` e `vistoria`;
+- `SELECT (id)` em `tenancy.tenants` (para visitar empresa por empresa);
+- `SELECT` das colunas de identificação e controle de `vistoria.inspection_photos` (sem `sha256`, categoria,
+  tipo, tamanho ou autor) e `UPDATE` só de `deleted_at`, `purged_at`, `purge_attempts`, `purge_next_at` e
+  `purge_failure`.
+
+Sem `INSERT`, `DELETE`, `TRUNCATE`, sem vistorias, contas ou sessões. A RLS (`ENABLE` + `FORCE`) continua
+valendo: a rotina só vê e altera fotos da empresa do contexto da transação. Os gatilhos também.
+
+Provisionamento (uma vez por servidor, **antes** das migrations; a migration falha sem o grupo, e toda suíte
+que aplica todas as migrations num banco temporário depende dele):
+
+```sql
+CREATE ROLE torres_maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- Testes de integração (tests/server/photo-maintenance.integration.test.ts): o papel de teste dos bancos
+-- temporários assume o grupo com options=-c role=torres_maintenance, sem herdar seus privilégios.
+GRANT torres_maintenance TO torres_homolog_mfa WITH INHERIT FALSE, SET TRUE;  -- runner de homologação
+-- GRANT torres_maintenance TO torres_test WITH INHERIT FALSE, SET TRUE;      -- se usar o papel torres_test
+
+-- Produção (quando houver): um login próprio, membro só deste grupo, com senha definida no próprio servidor.
+-- CREATE ROLE torres_photo_maintenance LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+-- \password torres_photo_maintenance
+-- GRANT torres_maintenance TO torres_photo_maintenance WITH INHERIT TRUE, SET FALSE;
+-- GRANT CONNECT ON DATABASE <banco> TO torres_photo_maintenance;
+```
+
+A rotina verifica o papel antes de trabalhar (`server/src/infra/database/maintenance-role-guard.ts`): as
+mesmas exigências do papel da API (sem troca de papel, sem atributo ou pertencimento administrativo, sem
+ser dono de nada, RLS forçada) e mais: membro de `torres_maintenance` e **não** membro de `torres_runtime`.
+Com `options=-c role=...` (como nos testes) a verificação recusa (`role_switched`): em produção, o login
+precisa ser membro do grupo.
 
 ## Produção (futuro; nada disso está provisionado)
 

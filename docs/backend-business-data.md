@@ -221,7 +221,7 @@ privado**, pela API compatível com S3.
   registro e remove o arquivo. A exclusão é lógica e depois remove o arquivo.
   Se a remoção falhar, sobra um registro com `purged_at` nulo, nunca um
   arquivo sem registro. O índice `inspection_photos_cleanup_idx` lista o que a
-  limpeza periódica deve tratar (ainda não implementada).
+  limpeza periódica trata (P1.6.8, abaixo).
 - **Configuração** (`server/.env.example`): `R2_ENDPOINT`, `R2_BUCKET`,
   `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (tudo-ou-nada), `R2_REGION`
   (`auto`) e `R2_TIMEOUT_MS`. Sem elas, as rotas de fotos respondem 503.
@@ -230,6 +230,62 @@ privado**, pela API compatível com S3.
   `PHOTO_CAPTURE_SECTIONS`) e a cópia mínima do backend
   (`server/src/modules/vistoria/photos/photo-catalog.ts`: chave, tipo e máximo),
   mantidas iguais por `tests/unit/app/torres/photo-catalog-parity.test.ts`.
+
+### Limpeza do armazenamento de fotos (P1.6.8)
+
+Rotina `server/src/modules/vistoria/photos/photo-maintenance.ts`, executada pelo
+processo `server/src/photo-maintenance.ts` (uma execução por chamada; nenhuma
+rota HTTP a dispara). Migration `20261224090000000_add-vistoria-photo-maintenance.sql`.
+
+- **Mesma fila da P1.6.7**, sem mecanismo paralelo: linha com `purged_at` nulo
+  e (`stored_at` nulo ou `deleted_at` preenchido). Trata:
+  - foto excluída cujo arquivo não foi removido;
+  - envio pendente **abandonado** (sem confirmação há mais que
+    `PHOTO_CLEANUP_PENDING_MIN_AGE_MINUTES`, mínimo 30, padrão 60): é descartado
+    (`deleted_at` sem autor; foto armazenada continua exigindo autor) e o
+    arquivo, se chegou ao R2, é removido. Descartar **antes** de remover impede
+    que uma confirmação atrasada da API produza foto armazenada sem arquivo.
+- **Ordem**: reserva curta no banco (`FOR UPDATE SKIP LOCKED`, até 25 linhas,
+  `purge_next_at` = agora + 15 min) → remoção no armazenamento, fora de
+  transação → `purged_at` **só depois** de confirmada a remoção (objeto
+  inexistente também conta).
+- **Chave conferida** antes de apagar: formato da API e igualdade exata com
+  `tenants/<empresa da linha>/inspections/<vistoria>/photos/<foto>`. Fora disso,
+  nada é apagado e a linha desiste na hora (`invalid_key`).
+- **Nova tentativa**: falha grava `purge_attempts` + 1, `purge_failure` (só o
+  código) e `purge_next_at` = agora + base × 2^(tentativas anteriores), até o
+  máximo (`PHOTO_CLEANUP_RETRY_BASE_SECONDS` 300 e `_MAX_SECONDS` 86400). Ao
+  atingir `PHOTO_CLEANUP_MAX_ATTEMPTS` (padrão 8), a linha sai da fila e entra
+  em `exhaustedTotal` do resumo (decisão manual; aumentar o limite a reabre).
+- **Falhas**: `unavailable`/`unexpected` são temporárias (três seguidas
+  interrompem a execução); `rejected` (credencial ou permissão do R2) interrompe
+  a execução logo na primeira, para não gastar tentativas de todas as fotos.
+- **Concorrência**: trava consultiva de sessão do PostgreSQL numa conexão
+  própria (`server/src/infra/database/session-advisory-lock.ts`); outra
+  execução em andamento → `skipped`. A reserva por linha protege mesmo se a
+  trava se perder, e `SKIP LOCKED` não espera transações da API.
+- **Isolamento**: papel técnico `torres_maintenance`
+  (docs/backend-database-roles.md), empresa por empresa, com a RLS forçada e o
+  contexto `app.tenant_id` da transação. O gatilho do ciclo de vida aceita as
+  colunas de controle só antes de `purged_at`, e as tentativas só crescem.
+- **Lote**: `PHOTO_CLEANUP_BATCH_SIZE` (padrão 100) por execução, somando todas
+  as empresas, visitadas em ordem aleatória.
+- **Saída**: uma linha JSON por evento; a última (`PHOTO_CLEANUP_FINISHED`) traz o
+  resumo (`claimed`, `abandonedDiscarded`, `purged`, `alreadyPurged`,
+  `retryScheduled`, `exhausted`, `invalidKeys`, `exhaustedTotal`,
+  `durationMs`). Logs só com códigos, contagens e o id da foto. Código de
+  saída: 0 concluída ou ignorada; 1 não executou (configuração, papel, banco);
+  2 interrompida (a próxima execução retoma).
+- **Execução**: desenvolvimento `npm run maintenance:photos` (em `server/`);
+  produção `node dist/photo-maintenance.js` por um agendador externo (cron,
+  systemd timer ou job do orquestrador), por exemplo a cada 15 minutos, com
+  `MAINTENANCE_DATABASE_URL`, `MAINTENANCE_DATABASE_TLS=verify`, as `R2_*` e,
+  opcionalmente, as `PHOTO_CLEANUP_*`. Alertar se o código de saída for 1 ou 2
+  repetidamente, ou se `exhaustedTotal` for maior que zero.
+- **Fora do escopo**: objeto no bucket sem nenhum registro (exigiria listar o
+  bucket; pelo desenho da P1.6.7 isso não acontece) e fotos de vistorias
+  excluídas logicamente (continuam guardadas: a exclusão de vistoria não decide
+  descarte de arquivos).
 
 ## Limitações conhecidas
 
