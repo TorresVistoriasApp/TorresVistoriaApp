@@ -26,6 +26,13 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  *   com a vistoria. Ausente mantém; `null` limpa. 404 como no detalhe.
  *   Erros das escritas: 400 com os campos recusados, 409 (`INSPECTION_VERSION_CONFLICT`,
  *   `INSPECTION_INVALID_STATE`) e 422 (`INSPECTION_TYPE_UNAVAILABLE`).
+ *
+ * Checklist da vistoria (server/src/modules/vistoria/checklist/checklist.routes.ts; P1.6.5):
+ * - GET /api/v1/vistoria/inspections/:id/checklist → 200 com o catálogo FIXO, a resposta de cada item (sem resposta
+ *   gravada = PENDENTE, versão 0) e o resumo. Mesmo escopo e mesmo 404 do detalhe.
+ * - PUT /api/v1/vistoria/inspections/:id/checklist/items com `{ category, itemName, status, notes, rowVersion }` → 200
+ *   com o item e o resumo. A versão é a do ITEM (0 = sem resposta). 409 `CHECKLIST_ITEM_VERSION_CONFLICT` (outra
+ *   operação gravou o item) ou `INSPECTION_INVALID_STATE` (não é rascunho). A versão da vistoria não muda.
  */
 
 export const VISTORIA_INSPECTION_TYPES_PATH = "/vistoria/inspection-types";
@@ -173,6 +180,53 @@ export interface ListInspectionsOptions {
   signal?: AbortSignal;
 }
 
+/** Status de um item do checklist (os mesmos do legado). */
+export const TORRES_CHECKLIST_STATUSES = ["PENDENTE", "CONFORME", "NAO_CONFORME", "NA"] as const;
+export type TorresChecklistStatus = (typeof TORRES_CHECKLIST_STATUSES)[number];
+export const CHECKLIST_NOTES_MAX = 1000;
+
+const checklistItemSchema = z.object({
+  name: z.string().min(1),
+  criteria: z.string(),
+  status: z.enum(TORRES_CHECKLIST_STATUSES),
+  notes: z.string().nullable(),
+  rowVersion: z.number().int().min(0),
+  updatedAt: z.iso.datetime().nullable(),
+});
+const checklistSummarySchema = z.object({
+  total: z.number().int().min(0),
+  pending: z.number().int().min(0),
+  conforme: z.number().int().min(0),
+  naoConforme: z.number().int().min(0),
+  naoAplicavel: z.number().int().min(0),
+  missingNotes: z.number().int().min(0),
+  complete: z.boolean(),
+});
+/** Checklist de uma vistoria: catálogo do backend + respostas. Categorias e itens sem repetição. */
+export const torresChecklistSchema = z
+  .object({
+    inspectionId: z.guid(),
+    editable: z.boolean(),
+    categories: z.array(z.object({ key: z.string().min(1), label: z.string(), description: z.string(), items: z.array(checklistItemSchema) })),
+    summary: checklistSummarySchema,
+  })
+  .refine(({ categories }) => new Set(categories.map((category) => category.key)).size === categories.length, { message: "Categoria repetida." })
+  .refine(({ categories }) => categories.every(({ items }) => new Set(items.map((item) => item.name)).size === items.length), { message: "Item repetido." });
+const savedChecklistItemSchema = z.object({ category: z.string().min(1), item: checklistItemSchema, summary: checklistSummarySchema });
+
+export type TorresChecklist = z.infer<typeof torresChecklistSchema>;
+export type TorresChecklistItem = z.infer<typeof checklistItemSchema>;
+export type TorresChecklistSummary = z.infer<typeof checklistSummarySchema>;
+export type TorresSavedChecklistItem = z.infer<typeof savedChecklistItemSchema>;
+export interface TorresChecklistItemInput {
+  category: string;
+  itemName: string;
+  status: TorresChecklistStatus;
+  notes: string | null;
+  /** Versão do item que a tela mostrava; 0 se ainda sem resposta. */
+  rowVersion: number;
+}
+
 export interface TorresVistoriaApi {
   /** Tipos de vistoria ativos da empresa da sessão (paginado). Sem cache nem persistência. */
   listInspectionTypes(options?: ListInspectionTypesOptions): Promise<TorresInspectionTypePage>;
@@ -187,6 +241,10 @@ export interface TorresVistoriaApi {
   createInspection(input: TorresInspectionInput): Promise<TorresInspection>;
   /** Edita um rascunho na versão informada. Só os campos presentes são enviados. */
   updateInspection(id: string, input: TorresInspectionUpdate): Promise<TorresInspection>;
+  /** Checklist da vistoria (catálogo + respostas + resumo), no mesmo escopo do detalhe. */
+  getInspectionChecklist(id: string, options?: { signal?: AbortSignal }): Promise<TorresChecklist>;
+  /** Grava a resposta de UM item na versão informada. Nunca repete sozinho. */
+  saveChecklistItem(id: string, input: TorresChecklistItemInput): Promise<TorresSavedChecklistItem>;
 }
 
 function assertRange({ limit, offset }: { limit?: number; offset?: number }, maxLimit: number, maxOffset: number): void {
@@ -265,6 +323,31 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
       return client.request("POST", VISTORIA_INSPECTIONS_PATH, {
         body: inspectionContent(input),
         parse: (body) => torresInspectionSchema.parse(body),
+      });
+    },
+
+    async getInspectionChecklist(id, { signal } = {}) {
+      return client.request("GET", `${inspectionPath(id)}/checklist`, {
+        parse: (body) => {
+          const checklist = torresChecklistSchema.parse(body);
+          if (checklist.inspectionId.toLowerCase() !== id.toLowerCase()) throw new Error("Checklist de outra vistoria.");
+          return checklist;
+        },
+        ...(signal ? { signal } : {}),
+      });
+    },
+
+    async saveChecklistItem(id, { category, itemName, status, notes, rowVersion }) {
+      if (!Number.isInteger(rowVersion) || rowVersion < 0 || rowVersion > INSPECTION_MAX_ROW_VERSION) throw new RangeError("rowVersion inválida.");
+      if (!(TORRES_CHECKLIST_STATUSES as readonly string[]).includes(status)) throw new RangeError("status inválido.");
+      return client.request("PUT", `${inspectionPath(id)}/checklist/items`, {
+        // Só estes cinco nomes: empresa, conta e vistoria nunca vão no corpo.
+        body: { category, itemName, status, notes, rowVersion },
+        parse: (body) => {
+          const saved = savedChecklistItemSchema.parse(body);
+          if (saved.category !== category || saved.item.name !== itemName) throw new Error("Item diferente do enviado.");
+          return saved;
+        },
       });
     },
 

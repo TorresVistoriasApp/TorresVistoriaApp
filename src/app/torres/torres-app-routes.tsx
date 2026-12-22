@@ -3,6 +3,7 @@ import { Navigate, Outlet, type RouteObject } from "react-router-dom";
 import { ROUTE_PATTERNS, ROUTES } from "@/config/routes";
 import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
 import { TorresInspectionCreatePage } from "@/app/torres/torres-inspection-create-page";
+import { TorresInspectionChecklistPage } from "@/app/torres/torres-inspection-checklist-page";
 import { TorresInspectionDetailPage } from "@/app/torres/torres-inspection-detail-page";
 import { TorresInspectionEditPage } from "@/app/torres/torres-inspection-edit-page";
 import { TorresInspectionsPage } from "@/app/torres/torres-inspections-page";
@@ -67,7 +68,7 @@ const torresAuthRoutes: ModuleRoutes = {
   ],
 };
 
-/** Integrado: listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4). As demais telas continuam indisponíveis. */
+/** Integrado: listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3), edição (P1.6.4.4) e checklist (P1.6.5). As demais telas continuam indisponíveis. */
 const torresVistoriaRoutes: ModuleRoutes = {
   public: [unavailable(ROUTE_PATTERNS.validateReport, "Validação de laudo", HOME)],
   client: [
@@ -77,7 +78,7 @@ const torresVistoriaRoutes: ModuleRoutes = {
     { path: ROUTE_PATTERNS.inspection, element: <TorresInspectionDetailPage /> },
     { path: ROUTE_PATTERNS.inspectionEdit, element: <TorresInspectionEditPage /> },
     pending(ROUTE_PATTERNS.inspectionPhotos, "Fotos da vistoria"),
-    pending(ROUTE_PATTERNS.inspectionChecklist, "Checklist da vistoria"),
+    { path: ROUTE_PATTERNS.inspectionChecklist, element: <TorresInspectionChecklistPage /> },
     pending(ROUTE_PATTERNS.inspectionReport, "Laudo da vistoria"),
     pending(ROUTES.financial, "Financeiro", { anyOf: ["financial.manage", "financial.read.own"] }),
     pending(ROUTES.financialRevenue, "Receitas", { permission: "financial.manage" }),

@@ -50,7 +50,8 @@ describe.skipIf(process.env.TORRES_BROWSER_TESTS !== "1")("conflito de versão n
       if (url.origin !== app.origin) return route.abort();
       if (url.pathname.startsWith(`${V1}/inspections/`)) {
         if (method === "PATCH") patches.push(route.request().postDataJSON() as Record<string, unknown>);
-        if (method === "GET") {
+        // Só a busca da vistoria: o resumo do checklist no detalhe (P1.6.5) não é busca de conflito.
+        if (method === "GET" && !url.pathname.endsWith("/checklist")) {
           gets += 1;
           if (onDetail === "fail") return route.abort();
           if (onDetail !== "continue") {

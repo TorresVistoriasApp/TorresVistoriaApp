@@ -19,13 +19,16 @@ import {
   UPDATE_INSPECTION_CONTENT_SQL,
 } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
 import { COUNT_ACTIVE_INSPECTION_TYPES_SQL, INSPECTION_TYPE_REPOSITORY_SQL } from "../../server/src/modules/vistoria/inspection-types/inspection-type-repository.ts";
+import { DatabaseQueryError } from "../../server/src/infra/database/postgres.ts";
+import { INSERT_CHECKLIST_ITEM_SQL, LIST_CHECKLIST_ITEMS_SQL, UPDATE_CHECKLIST_ITEM_SQL } from "../../server/src/modules/vistoria/checklist/checklist-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
  * resposta) sobre dados em memória. O "banco" só interpreta a listagem, o detalhe, a criação e a edição
- * de vistorias e o catálogo de tipos ativos, pelos mesmos parâmetros das consultas. Não há rollback nem
- * trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts.
+ * de vistorias, o catálogo de tipos ativos e as respostas do checklist (P1.6.5), pelos mesmos parâmetros das consultas.
+ * Não há rollback nem trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts e
+ * tests/server/checklist.integration.test.ts.
  */
 
 const UNSET = {
@@ -101,6 +104,8 @@ export async function createInspectionsServer(origin: string) {
   } as Parameters<typeof createSessionIdentityService>[0]["db"];
 
   const rows: Row[] = [];
+  /** Respostas do checklist, como a tabela vistoria.inspection_checklist_items. */
+  const checklist: Array<{ tenant_id: string; inspection_id: string; category: string; item_name: string; status: string; notes: string | null; row_version: number; updated_at: string; updated_by: string }> = [];
   const state = { failing: false };
   const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
   const logs: string[] = [];
@@ -155,6 +160,26 @@ export async function createInspectionsServer(origin: string) {
             Object.assign(row, contentOf(content), { row_version: Number(version) + 1 });
             return result([{ ...row }]);
           }
+          if (text === LIST_CHECKLIST_ITEMS_SQL) {
+            return result(checklist.filter((item) => item.tenant_id === values[0] && item.tenant_id === context && item.inspection_id === values[1]));
+          }
+          if (text === INSERT_CHECKLIST_ITEM_SQL || text === UPDATE_CHECKLIST_ITEM_SQL) {
+            const [tenantId, inspectionId, category, name, status, notes, account, version] = values as [string, string, string, string, string, string | null, string, number];
+            const inspection = rows.find((row) => row.id === inspectionId && row.tenant_id === tenantId && row.tenant_id === context);
+            // Como o gatilho do banco: só rascunho não excluído recebe respostas.
+            if (!inspection || inspection.status !== "DRAFT" || inspection.deleted_at !== null) throw new DatabaseQueryError("23514");
+            const found = checklist.find((item) => item.tenant_id === tenantId && item.inspection_id === inspectionId && item.category === category && item.item_name === name);
+            const updated_at = new Date().toISOString();
+            if (text === INSERT_CHECKLIST_ITEM_SQL) {
+              if (found) throw new DatabaseQueryError("23505");
+              const item = { tenant_id: tenantId, inspection_id: inspectionId, category, item_name: name, status, notes, row_version: 1, updated_at, updated_by: account };
+              checklist.push(item);
+              return result([{ ...item }]);
+            }
+            if (!found || found.row_version !== version) return result([]);
+            Object.assign(found, { status, notes, row_version: found.row_version + 1, updated_at, updated_by: account });
+            return result([{ ...found }]);
+          }
           if (text === GET_INSPECTION_SQL || text === LOCK_INSPECTION_SQL) {
             const [tenantId, id, responsible] = values;
             return result(
@@ -205,6 +230,8 @@ export async function createInspectionsServer(origin: string) {
     },
     /** `failing`: o banco recusa toda transação (500). */
     state,
+    /** Respostas gravadas do checklist (todas as empresas). */
+    checklist,
     /** Conta com os papéis indicados; entra na primeira empresa da lista. */
     person(email: string, roles: Partial<Record<keyof typeof tenants, TenantRole>>): string {
       const { id } = fake.addAccount();

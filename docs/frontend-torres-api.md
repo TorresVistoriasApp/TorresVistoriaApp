@@ -944,3 +944,26 @@ Uma proteção só, `useDiscardGuard` (`torres-discard-guard.tsx`), usada pela c
   verificar pode descartar o que está na tela.
 - **Testes:** `tests/unit/app/torres/torres-unsaved-changes.test.ts` e, no Chrome,
   `tests/integration/torres-unsaved-changes.browser.test.ts`, além das suítes da criação, da edição e do conflito.
+
+## Checklist da vistoria (P1.6.5)
+
+Tela `/vistorias/:id/checklist`, aberta pelo cartão "Checklist" do detalhe ("Preencher checklist" no rascunho, "Ver
+checklist" nos demais). Backend: `docs/backend-business-data.md`.
+
+- **Cliente:** `getInspectionChecklist(id)` e `saveChecklistItem(id, { category, itemName, status, notes, rowVersion })`,
+  respostas validadas por Zod. O corpo leva só esses cinco nomes.
+- **Carregamento:** sempre do servidor; o editor recebe UMA versão, e nenhuma atualização em segundo plano troca as respostas.
+- **Salvamento por item** (`createChecklistEditor`, em `torres-inspection-checklist.ts`): cada escolha salva só aquele item;
+  a observação, ao sair do campo. Um envio por item de cada vez, com a versão confirmada do item; o valor mais novo sai em
+  seguida.
+- **Conflito (409 do item):** a versão atual é buscada. Igual à resposta da pessoa → resolvido; diferente → o item mostra
+  o valor atual, e a pessoa escolhe "Manter minha resposta" ou "Usar a do servidor". Nada sai sozinho.
+- **Falhas:** a resposta fica na tela com "Tentar de novo". Vistoria fora do rascunho ou do escopo e sessão encerrada param
+  tudo, sem perder o que está na tela.
+- **Concluir checklist:** só com tudo salvo, nenhum pendente e observação em todo apontamento; senão a tela diz o que falta e
+  mostra só as pendências. Concluído, volta ao detalhe com "Checklist completo". Nada novo é gravado: a conclusão é calculada.
+- **Reaproveitado do legado** (componentes puros, sem Supabase): `ChecklistStatusToggle`, `ChecklistIssuePicker`, rótulos de
+  status e apontamentos rápidos (gravados como texto em `notes`, como no legado).
+- **Descarte:** o mesmo `useDiscardGuard`, ativo enquanto houver resposta não confirmada.
+- **Testes:** `tests/unit/app/torres/torres-inspection-checklist.test.ts`, `tests/integration/torres-inspection-checklist.test.ts`
+  e, no Chrome, `tests/integration/torres-inspection-checklist.browser.test.ts`.

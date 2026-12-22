@@ -4,6 +4,8 @@ import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
 import { catalogRetryAction } from "@/app/torres/torres-catalog";
+import { checklistQueryOptions } from "@/app/torres/torres-inspection-checklist";
+import { InspectionChecklistCard } from "@/app/torres/torres-inspection-checklist-page";
 import {
   describeInspectionDetail,
   describeInspectionError,
@@ -27,6 +29,8 @@ export function TorresInspectionDetailPage() {
   const { userId } = useUser();
   const [api] = useState(() => createTorresVistoriaApi());
   const query = useQuery(inspectionQueryOptions(api, id));
+  // Resumo do checklist (P1.6.5): só depois de a vistoria carregar no escopo.
+  const checklist = useQuery({ ...checklistQueryOptions(api, id), enabled: Boolean(query.data) && !query.error });
 
   return (
     <div className="min-w-0 space-y-6">
@@ -52,6 +56,14 @@ export function TorresInspectionDetailPage() {
         currentAccountId={userId}
         onRetry={() => void (catalogRetryAction(query.error) === "revalidate" ? revalidate() : query.refetch())}
       />
+      {query.data && !query.error ? (
+        <InspectionChecklistCard
+          inspectionId={query.data.id}
+          checklist={checklist.data}
+          error={checklist.error}
+          onRetry={() => void (catalogRetryAction(checklist.error) === "revalidate" ? revalidate() : checklist.refetch())}
+        />
+      ) : null}
     </div>
   );
 }
