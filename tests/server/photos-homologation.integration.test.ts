@@ -15,6 +15,7 @@ import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/i
 import { prepareApi } from "../../server/src/startup.ts";
 import { createMemoryPhotoStorage } from "../helpers/memory-photo-storage.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testClientConfig, testDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
+import { assertSerialHomologation, HOMOLOG_API_POOL_MAX } from "./support/homologation-api.ts";
 
 /**
  * P1.6.7 — fotos da vistoria com o PAPEL REAL DA API, num banco TEMPORÁRIO `torres_insptest_<aleatório>` (nunca
@@ -93,6 +94,8 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
   }
 
   beforeAll(async () => {
+    // Papel da API com CONNECTION LIMIT 5: só em execução serial (P1.7.4d). Antes de criar qualquer banco.
+    assertSerialHomologation();
     const admin = requireTestTarget(resolution);
     if (apiResolution.status !== "ok") throw new Error("TORRES_TEST_API_DATABASE_URL recusada pelo helper.");
     const api = apiResolution.target;
@@ -142,7 +145,7 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
       NODE_ENV: "test",
       DATABASE_URL: testDatabaseUrl(api, temp.name),
       DATABASE_TLS: "disable",
-      DATABASE_POOL_MAX: "4",
+      DATABASE_POOL_MAX: HOMOLOG_API_POOL_MAX,
       AUTH_VISTORIA_ORIGINS: ORIGIN,
       AUTH_CONSULTA_ORIGINS: "http://127.0.0.1:1",
     });

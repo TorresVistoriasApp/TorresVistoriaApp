@@ -29,6 +29,7 @@ import { findLeakedValues, parseLogEntries } from "./support/log-leaks.ts";
 import { fakeMfaKeyEntry, fakeMfaKeyRing } from "./support/mfa-keys.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
+import { assertSerialHomologation, HOMOLOG_API_POOL_MAX } from "./support/homologation-api.ts";
 
 /**
  * P1.5.3.7 — homologação do MFA Torres com a API e o PostgreSQL REAIS, num banco TEMPORÁRIO
@@ -407,6 +408,8 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
   // ---------------------------------------------------------------- montagem
 
   beforeAll(async () => {
+    // Papel da API com CONNECTION LIMIT 5: só em execução serial (P1.7.4d). Antes de criar qualquer banco.
+    assertSerialHomologation();
     temp = await createTemporaryDatabase(requireTestTarget(resolution), "mfhm");
     owner = new pg.Client(temp.clientConfig);
     await owner.connect();
@@ -435,6 +438,7 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
       NODE_ENV: "test",
       API_LOG_LEVEL: "info",
       DATABASE_URL: testDatabaseUrl(apiTarget(), temp.name),
+      DATABASE_POOL_MAX: HOMOLOG_API_POOL_MAX,
       DATABASE_TLS: "disable",
       AUTH_VISTORIA_ORIGINS: viteOrigin,
       AUTH_CONSULTA_ORIGINS: "http://127.0.0.1:1",

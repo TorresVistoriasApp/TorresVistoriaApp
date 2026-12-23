@@ -23,7 +23,9 @@ import {
   type TorresDashboardApi,
   type TorresVistoriaApi,
 } from "@/infra/torres-api";
+import { watchPage } from "../helpers/browser-diagnostics";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testClientConfig, testDatabaseUrl, type TemporaryDatabase } from "../server/support/test-database.ts";
+import { assertSerialHomologation, HOMOLOG_API_POOL_MAX } from "../server/support/homologation-api.ts";
 
 /**
  * P1.7.2 — homologação do Dashboard do modo Torres com o frontend, a API e o PostgreSQL REAIS, num banco TEMPORÁRIO
@@ -124,6 +126,8 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
   let adminY: Session;
 
   beforeAll(async () => {
+    // Papel da API com CONNECTION LIMIT 5: só em execução serial (P1.7.4d). Antes de criar qualquer banco.
+    assertSerialHomologation();
     const admin = requireTestTarget(resolution);
     if (apiResolution.status !== "ok") throw new Error("TORRES_TEST_API_DATABASE_URL recusada pelo helper.");
     const api = apiResolution.target;
@@ -174,6 +178,7 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     const config = loadConfig({
       NODE_ENV: "test",
       DATABASE_URL: testDatabaseUrl(api, temp.name),
+      DATABASE_POOL_MAX: HOMOLOG_API_POOL_MAX,
       DATABASE_TLS: "disable",
       AUTH_VISTORIA_ORIGINS: viteOrigin,
       AUTH_CONSULTA_ORIGINS: "http://127.0.0.1:1",
@@ -308,24 +313,34 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
       return route.continue();
     });
     page.on("pageerror", (error) => errors.push(error.message));
-    const shows = (text: string | RegExp, timeout = 15_000) =>
-      page.getByText(text).filter({ visible: true }).first().waitFor({ timeout }).then(
-        () => true,
+    // Diagnóstico (P1.7.4a/b): numa espera que falha, o erro traz etapa, cards, alertas, carregamento, texto da tela e a
+    // trilha de pedidos/console. As expectativas e os prazos não mudam.
+    const diagnostics = watchPage(page, { apiPrefix: V1 });
+    const shows = async (text: string | RegExp, timeout = 15_000): Promise<true | string> => {
+      const found = await page.getByText(text).filter({ visible: true }).first().waitFor({ timeout }).then(
+        () => true as const,
         () => false,
       );
+      return found ? true : diagnostics.report(`texto ${String(text)} não apareceu em ${timeout} ms`);
+    };
     const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true });
     const link = (name: string | RegExp) => page.getByRole("link", { name }).filter({ visible: true }).first();
-    const card = (title: string) =>
-      page
-        .waitForFunction(
+    const CARD_TIMEOUT = 30_000;
+    const card = async (title: string): Promise<string> => {
+      try {
+        const handle = await page.waitForFunction(
           (heading) => {
             const label = [...document.querySelectorAll("main p.ui-microlabel")].find((node) => node.textContent === heading);
             return label?.nextElementSibling?.classList.contains("ui-metric") ? label.nextElementSibling.textContent : null;
           },
           title,
-          { timeout: 30_000 },
-        )
-        .then((handle) => handle.jsonValue() as Promise<string>);
+          { timeout: CARD_TIMEOUT },
+        );
+        return (await handle.jsonValue()) as string;
+      } catch (error) {
+        throw new Error(await diagnostics.report(`card("${title}") sem valor em ${CARD_TIMEOUT} ms (${error instanceof Error ? error.name : "erro"})`));
+      }
+    };
     const main = () => page.locator("main").innerText();
     const login = async (email: string) => {
       const field = page.locator("#email").filter({ visible: true });
@@ -343,10 +358,13 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
       await page.getByTestId("dashboard-heading").waitFor({ timeout: 30_000 });
     };
 
+    diagnostics.step("login (duas empresas)");
     await page.goto(`${viteOrigin}/login`, { timeout: 120_000 });
     await login(emails.both);
+    diagnostics.step("seleção da empresa X");
     await page.getByRole("button", { name: /^Empresa Painel X/ }).click({ timeout: 30_000 });
     await link(/Trocar de empresa \(atual: Empresa Painel X\)/).waitFor({ timeout: 30_000 });
+    diagnostics.step("Dashboard da empresa X");
     await openDashboard();
     expect(await card("Total vistorias")).toBe(String(await ownerCount("X")));
     expect(await card("Em andamento")).toBe(String(await ownerCount("X", "status = 'DRAFT'")));
@@ -355,15 +373,18 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     expect(await main()).not.toMatch(/Renault|Fábio Painel/);
 
     // Troca para a Y: só a vistoria dela.
+    diagnostics.step("troca para a empresa Y");
     await link(/Trocar de empresa/).click();
     await page.getByRole("button", { name: /^Empresa Painel Y/ }).click({ timeout: 30_000 });
     await link(/Trocar de empresa \(atual: Empresa Painel Y\)/).waitFor({ timeout: 30_000 });
+    diagnostics.step("Dashboard da empresa Y");
     await openDashboard();
     expect(await card("Total vistorias")).toBe("1");
     expect(await shows("Renault")).toBe(true);
     expect(await main()).not.toMatch(/Fiat|Volkswagen|Ana Painel|Davi Painel/);
 
     // Indisponibilidade no navegador e nova tentativa: mensagem sem detalhe técnico, depois os dados reais.
+    diagnostics.step("indisponibilidade simulada e nova tentativa (empresa Y)");
     failDashboard = true;
     await page.reload();
     await page.getByTestId("dashboard-heading").waitFor({ timeout: 30_000 });
@@ -374,10 +395,13 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     expect(await card("Total vistorias")).toBe("1");
 
     // Logout e o vistoriador da X: só as dele, nada da Y nem do administrador.
+    diagnostics.step("logout");
     await button("Abrir menu da conta").first().click();
     await page.getByRole("menuitem", { name: /Sair/ }).click();
+    diagnostics.step("login do vistoriador da X");
     await login(emails.inspectorX);
     await page.locator('a[href="/dashboard"]').filter({ visible: true }).first().waitFor({ timeout: 30_000 });
+    diagnostics.step("Dashboard do vistoriador da X");
     await openDashboard();
     expect(await card("Suas vistorias")).toBe("3");
     expect(await shows("Seu painel pessoal")).toBe(true);

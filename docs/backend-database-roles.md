@@ -237,7 +237,7 @@ papéis **temporários**, separados como em produção, e nunca o `torres_test`:
 | Papel | Variável | Uso | Atributos |
 |---|---|---|---|
 | `torres_homolog_mfa` | `TORRES_TEST_DATABASE_URL` | Cria e remove o banco temporário, aplica as migrations (dono) e só lê estado nas conferências | `LOGIN`, `CREATEDB`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `REPLICATION`; `VALID UNTIL` |
-| `torres_homolog_api` | `TORRES_TEST_API_DATABASE_URL` | Única identidade da API, sem troca de papel | `LOGIN`, membro de `torres_runtime` com `INHERIT TRUE, SET FALSE`; sem `CREATEDB` nem atributos administrativos; não é dono de nada; `VALID UNTIL` |
+| `torres_homolog_api` | `TORRES_TEST_API_DATABASE_URL` | Única identidade da API, sem troca de papel | `LOGIN`, membro de `torres_runtime` com `INHERIT TRUE, SET FALSE`; sem `CREATEDB` nem atributos administrativos; não é dono de nada; `VALID UNTIL`; **`CONNECTION LIMIT 5`** (seção seguinte) |
 
 - O banco temporário é fechado para PUBLIC (`REVOKE CONNECT, TEMPORARY`) e aberto só ao papel da API (`CONNECT`).
 - A suíte aborta se `has_database_privilege('torres_homolog_api', 'torres_dev', 'CONNECT')` não for falso.
@@ -248,6 +248,38 @@ papéis **temporários**, separados como em produção, e nunca o `torres_test`:
   documenta a mesma limitação.
 - Ao final, os dois papéis são removidos (`DROP ROLE`), depois de conferir que nenhum banco ou objeto pertence a
   eles. Nenhuma senha fica registrada no repositório.
+
+### Limite de conexões do papel da API nas homologações (P1.7.4d)
+
+`torres_homolog_api` tem `CONNECTION LIMIT 5` (conferido em 2026-12-23, somente leitura: `rolconnlimit = 5`;
+`torres_homolog_mfa` sem limite, `-1`; servidor com `max_connections = 100`). O limite é do **papel**, no servidor
+inteiro: vale para a soma de todas as conexões abertas com ele ao mesmo tempo. Acima dele o PostgreSQL recusa a
+conexão (`FATAL: too many connections for role "torres_homolog_api"`, SQLSTATE 53300), a API responde 503
+`SERVICE_UNAVAILABLE` e o teste falha sem defeito do produto. Foi a causa das falhas intermitentes do Dashboard na
+homologação da P1.7.4: as duas suítes do Chrome usavam o pool padrão (10), e o Dashboard chega a 8 requisições
+simultâneas (StrictMode).
+
+O limite **não** é aumentado. A estratégia garante no máximo 5 conexões do papel ao mesmo tempo:
+
+1. **Execução serial.** O runner aprovado chama o vitest com `--no-file-parallelism` (`maxWorkers = 1`): uma suíte
+   por vez. Toda suíte que usa `TORRES_TEST_API_DATABASE_URL` chama `assertSerialHomologation()`
+   (`tests/server/support/homologation-api.ts`) como primeira instrução do `beforeAll`, antes de criar banco ou
+   conexão: se o vitest puder rodar outra suíte junto (`maxWorkers` diferente de 1, ou desconhecido), a suíte falha
+   na hora, sem criar nada.
+2. **Orçamento por suíte.** Pool da API com `DATABASE_POOL_MAX = HOMOLOG_API_POOL_MAX` (4) e, no máximo, um cliente
+   direto com o papel da API: 4 + 1 ≤ 5. Requisições além do pool esperam uma conexão livre (prazo de aquisição de
+   sempre), em vez de serem recusadas pelo banco.
+3. **Cobrança.** `tests/server/homologation-api-architecture.test.ts` (sem banco) descobre toda suíte que usa o papel
+   da API e exige: guarda serial como primeira instrução do `beforeAll`; exatamente um `DATABASE_POOL_MAX`, igual
+   a `HOMOLOG_API_POOL_MAX`, na configuração da API; pool + clientes diretos ≤ 5; nenhum teste concorrente; e que a
+   configuração do vitest do repositório não force paralelismo.
+
+Rodar uma suíte de homologação fora do runner exige o mesmo modo serial:
+`npx vitest run <suíte> --no-file-parallelism` (com as duas variáveis da homologação).
+
+Limitação: entre uma suíte e a seguinte, o backend de uma conexão encerrada sai do PostgreSQL de forma assíncrona. A
+preparação da suíte seguinte (banco temporário e migrations) leva segundos antes de a API conectar, o que basta na
+prática; não há folga extra no orçamento de uma suíte que use as 5 conexões.
 
 ## Manutenção das fotos: `torres_maintenance` (P1.6.8)
 

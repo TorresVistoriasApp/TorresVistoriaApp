@@ -20,6 +20,7 @@ import { createInspectionEditor } from "@/app/torres/torres-inspection-edit";
 import { toInspectionForm } from "@/app/torres/torres-inspection-form";
 import { createTorresApiClient, createTorresVistoriaApi, type TorresVistoriaApi } from "@/infra/torres-api";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, testClientConfig, testDatabaseUrl, type TemporaryDatabase } from "../server/support/test-database.ts";
+import { assertSerialHomologation, HOMOLOG_API_POOL_MAX } from "../server/support/homologation-api.ts";
 
 /**
  * P1.6.4.7 — homologação do ciclo de criação e edição de rascunhos com a API e o PostgreSQL REAIS, num banco TEMPORÁRIO
@@ -139,6 +140,8 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
   let adminY: Session;
 
   beforeAll(async () => {
+    // Papel da API com CONNECTION LIMIT 5: só em execução serial (P1.7.4d). Antes de criar qualquer banco.
+    assertSerialHomologation();
     const admin = requireTestTarget(resolution);
     if (apiResolution.status !== "ok") throw new Error("TORRES_TEST_API_DATABASE_URL recusada pelo helper.");
     const api = apiResolution.target;
@@ -189,6 +192,7 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     const config = loadConfig({
       NODE_ENV: "test",
       DATABASE_URL: testDatabaseUrl(api, temp.name),
+      DATABASE_POOL_MAX: HOMOLOG_API_POOL_MAX,
       DATABASE_TLS: "disable",
       AUTH_VISTORIA_ORIGINS: viteOrigin,
       AUTH_CONSULTA_ORIGINS: "http://127.0.0.1:1",
