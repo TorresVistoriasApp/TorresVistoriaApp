@@ -39,6 +39,8 @@ import { createR2PhotoStorage } from "./infra/storage/r2-photo-storage.ts";
 import type { PhotoStorage } from "./infra/storage/photo-storage.ts";
 import { checklistRoutes } from "./modules/vistoria/checklist/checklist.routes.ts";
 import { createChecklistService } from "./modules/vistoria/checklist/checklist-service.ts";
+import { dashboardRoutes } from "./modules/vistoria/dashboard/dashboard.routes.ts";
+import { createDashboardService } from "./modules/vistoria/dashboard/dashboard-service.ts";
 import { createInspectionTypeService } from "./modules/vistoria/inspection-types/inspection-type-service.ts";
 import { inspectionTypeRoutes } from "./modules/vistoria/inspection-types/inspection-types.routes.ts";
 import { createInspectionService } from "./modules/vistoria/inspections/inspection-service.ts";
@@ -251,6 +253,9 @@ export async function buildApp({
 
   // Checklist da vistoria (P1.6.5): respostas por item, com versão própria, no mesmo escopo das vistorias.
   void app.register(checklistRoutes, { service: app.db ? createChecklistService({ db: app.db }) : null });
+
+  // Dashboard (P1.7.1): indicadores operacionais agregados no PostgreSQL, no mesmo escopo das vistorias (sem receita).
+  void app.register(dashboardRoutes, { service: app.db ? createDashboardService({ db: app.db }) : null });
 
   // Fotos da vistoria (P1.6.7): metadados no PostgreSQL, arquivos no R2 privado, sempre pela API.
   const storage = photoStorage !== undefined ? photoStorage : config.photoStorage ? createR2PhotoStorage({ config: config.photoStorage }) : null;

@@ -772,3 +772,53 @@ Migration `20261222120000000_create-vistoria-inspection-checklist`.
 - `tests/server/checklist.test.ts`: rotas, política, validação e concorrência, sem banco.
 - `tests/server/checklist.integration.test.ts`: RLS, gatilhos, FKs, concorrência real e isolamento no PostgreSQL
   (banco temporário; só pelo procedimento de homologação).
+
+## Dashboard: indicadores operacionais (P1.7.1)
+
+Só leitura e só agregações de `vistoria.inspections`, calculadas no PostgreSQL. Não inclui receita, despesas nem
+lucro (dependem do Financeiro). Sem migration: usa as tabelas, os índices e a RLS existentes. Código em
+`server/src/modules/vistoria/dashboard/`.
+
+### Rotas
+
+| Rota | Resposta |
+| --- | --- |
+| `GET /api/v1/vistoria/dashboard/summary` | `{ scope, inspections: { total, draft, completed, archived } }` |
+| `GET /api/v1/vistoria/dashboard/monthly?year=AAAA` | `{ scope, year, months: [{ month: "AAAA-MM", inspections }] }` (sempre 12 itens) |
+| `GET /api/v1/vistoria/dashboard/brands` | `{ scope, items: [{ brand, count }], others, unknown, total }` |
+
+- Política das vistorias: TENANT_MEMBER (SUPER_ADMIN e INSPECTOR). PLATFORM_ADMIN → 403.
+- `scope`: `TENANT` (SUPER_ADMIN, empresa inteira) ou `OWN` (demais papéis: só as vistorias em que a conta é a
+  **responsável**, `responsible_account_id`). Decidido por `responsibleScopeOf(tx)`, a mesma regra da listagem.
+- Querystring: `summary` e `brands` não aceitam parâmetros; `monthly` aceita só `year` (4 dígitos, 2000–2100,
+  obrigatório). Qualquer outro nome (`tenantId`, `accountId`, `responsibleId`…) → 400, sem abrir transação.
+- `Cache-Control: no-store`. GET não exige `X-Torres-Session`.
+
+### Regras
+
+- Excluídas (`deleted_at`) nunca contam. Os três status contam, inclusive ARCHIVED (de DRAFT ou de COMPLETED).
+- Totais: `total = draft + completed + archived`; vistoria sem `inspection_date` entra no total.
+- Evolução mensal: pelo mês de `inspection_date` (intervalo `[1º/jan do ano, 1º/jan do ano seguinte)`); sem data
+  fica fora. Meses sem vistorias = 0.
+- Marcas, de todas as datas: espaços nas pontas removidos e espaços repetidos reduzidos a um; o agrupamento ignora
+  maiúsculas/minúsculas. Nula ou vazia = `unknown`. Nome exibido: a grafia normalizada mais frequente do grupo
+  (empate pela ordem binária). Top 10 por quantidade (empate pela marca normalizada); as demais somam em `others`.
+  `total = soma dos itens + others + unknown`.
+- Toda consulta tem `tenant_id = $1` e o filtro do responsável (`$2`) no WHERE da única leitura da tabela, antes
+  de qualquer COUNT ou GROUP BY. Nenhuma resposta traz conta, nome ou id de responsável.
+
+### Testes
+
+- `tests/server/dashboard.test.ts`: entrada, série de 12 meses, normalização e top 10, rotas (401, 403, 400, 503,
+  escopo, contrato, `no-store`) e arquitetura do módulo, sem banco.
+- `tests/server/dashboard-homologation.integration.test.ts`: papel real da API em banco temporário; duas empresas,
+  dois vistoriadores, todos os status, excluídas, arquivadas de DRAFT e de COMPLETED, sem data, variações de marca,
+  31/dez–1º/jan, RLS sem contexto e consistência com a listagem. COMPLETED é gerada pelo dono do banco temporário
+  com o gatilho desligado só na transação (a conclusão real exige laudo). Só pelo procedimento de homologação.
+
+### Limitações
+
+- A chave de marca usa `lower()` do PostgreSQL: a comparação sem caixa de letras acentuadas depende do locale do
+  banco. Acentos não são ignorados (`Citroen` ≠ `Citroën`).
+- Sem índice `(tenant_id, responsible_account_id, inspection_date)`: a evolução mensal do INSPECTOR usa os índices
+  existentes. Avaliar só se o volume exigir.
