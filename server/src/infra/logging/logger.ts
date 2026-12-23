@@ -17,6 +17,20 @@ export function pathWithoutQuery(url: string): string {
 }
 
 /**
+ * Caminhos cujo restante é um código que não vai para o log: o código de verificação da validação pública do laudo
+ * (P1.7.4) dá acesso aos dados do laudo a quem o tiver. Comparação sem caixa (o roteamento diferencia, o log não).
+ */
+const SECRET_PATH_PREFIXES: readonly string[] = Object.freeze(["/api/v1/vistoria/public/laudos/"]);
+
+/** Caminho para o log: sem query string e com os códigos secretos mascarados. */
+export function logPath(url: string): string {
+  const path = pathWithoutQuery(url);
+  const lower = path.toLowerCase();
+  const prefix = SECRET_PATH_PREFIXES.find((candidate) => lower.startsWith(candidate));
+  return prefix ? `${path.slice(0, prefix.length)}[REDACTED]` : path;
+}
+
+/**
  * Identificador de correlação da requisição.
  *
  * Por padrão a API gera o próprio UUID e ignora `x-request-id` do cliente.
@@ -65,7 +79,7 @@ export function buildLoggerOptions(
     serializers: {
       req: (request: { method: string; url: string }) => ({
         method: request.method,
-        path: scrubString(pathWithoutQuery(request.url), 200),
+        path: scrubString(logPath(request.url), 200),
       }),
       res: (reply: { statusCode: number }) => ({ statusCode: reply.statusCode }),
       // O tipo do Fastify exige `stack: string`; sem frames, fica vazio.

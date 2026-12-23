@@ -100,8 +100,11 @@ describe("comentário de iam.sessions.family_id (C8)", () => {
     expect(original).toContain(`COMMENT ON COLUMN iam.sessions.family_id IS ${ORIGINAL_FAMILY_COMMENT}`);
     const tenancy = flat(await migration("create-tenancy-memberships-platform-admins"));
     expect(tenancy).toContain(`COMMENT ON SCHEMA tenancy IS ${ORIGINAL_SCHEMA_COMMENT}`);
-    // Nenhuma migration anterior menciona a nova coluna.
-    for (const name of files.filter((file) => !file.endsWith(`_${NAME}`))) {
+    // Nenhuma migration anterior menciona a nova coluna (as posteriores podem usá-la, ex.: a validação pública do
+    // laudo, P1.7.4, lê o nome da empresa).
+    const own = files.findIndex((file) => file.endsWith(`_${NAME}`));
+    expect(own).toBeGreaterThan(0);
+    for (const name of files.slice(0, own)) {
       expect(await readFile(path.join(MIGRATIONS_DIR, `${name}.sql`), "utf8"), name).not.toContain("display_name");
     }
   });

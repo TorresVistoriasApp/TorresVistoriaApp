@@ -82,6 +82,13 @@ export function completionRequirements(input: CompletionInput): CompletionRequir
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+/**
+ * Formato do código de verificação: o MESMO do CHECK `inspection_laudos_verification_code_check` (conferido por
+ * tests/server/laudo-verification.test.ts) e do alfabeto acima. A validação pública só consulta o banco com um
+ * código neste formato.
+ */
+export const VERIFICATION_CODE_PATTERN = /^TV-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+
 /** Código de verificação opaco (ex.: TV-K7M2-9XQH-4NWP), independente do número da vistoria (sem enumeração). */
 export function buildVerificationCode(random: (size: number) => Buffer = randomBytes): string {
   // 256 é múltiplo de 32: o módulo não introduz viés.

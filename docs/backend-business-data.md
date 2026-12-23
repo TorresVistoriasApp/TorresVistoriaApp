@@ -404,14 +404,119 @@ categoria está desligada no legado).
 - **Tela**: avaliação técnica, pendências com o caminho para corrigir (editar
   dados, checklist, fotos), conclusão com confirmação, laudo emitido com número,
   código e download. O detalhe mostra a situação do laudo.
-- **Fora desta etapa**: validação pública por código, reemissão ou cancelamento
-  de laudo (a concluída é imutável) e responsável/assinatura no PDF (a conta só
-  tem e-mail).
+- **Fora desta etapa**: reemissão ou cancelamento de laudo (a concluída é
+  imutável) e responsável/assinatura no PDF (a conta só tem e-mail). A validação
+  pública por código veio na P1.7.4 (seção seguinte).
 - **Testes**: `tests/server/laudo-rules.test.ts`, `tests/server/laudos.test.ts`,
   `tests/server/laudos.integration.test.ts` (PostgreSQL com o papel da API),
   `tests/unit/infra/torres-api-laudo.test.ts`,
   `tests/unit/app/torres/torres-inspection-laudo.test.ts` e
   `tests/integration/torres-inspection-laudo.browser.test.ts` (Chrome).
+
+## Validação pública do laudo (P1.7.4)
+
+Quem recebe o PDF confere o laudo pelo código de verificação impresso nele, sem
+conta nem sessão. Migration `20261226090000000_create-vistoria-laudo-verification.sql`;
+código em `server/src/modules/laudo-verification/` (fora de `modules/vistoria`,
+porque não há empresa); tela `/validar/:codigo` (`docs/frontend-torres-api.md`).
+
+### Rota
+
+`GET /api/v1/vistoria/public/laudos/:code`, a única rota pública de negócio do
+Vistoria (`public: { reason }`).
+
+| Situação | Resposta |
+| --- | --- |
+| Código fora do formato **ou** inexistente | `200 { "valid": false }`, idêntica nos dois casos |
+| Laudo encontrado | `200 { valid: true, laudoNumber, issuedAt, companyName, inspectionDate, integrity }` |
+| Querystring (qualquer nome) | `400`, sem consultar o banco |
+| Limite por IP (30 / 60 s, além do geral) | `429` com `Retry-After` |
+| Sem banco / banco fora do ar | `503` genérico |
+
+- **Formato**: o mesmo do CHECK `inspection_laudos_verification_code_check`
+  (`VERIFICATION_CODE_PATTERN` em `laudo-requirements.ts`; um teste compara os
+  dois). Fora dele, nem o banco é consultado. O parâmetro não tem padrão no schema
+  da rota: um 400 diferenciaria formato de existência.
+- **Campos**: só identificação. `companyName` é o nome de exibição da empresa
+  (`null` se não houver); `inspectionDate` é `AAAA-MM-DD` (`null` se não houver).
+  Nunca cliente, placa, chassi, responsável, ids, chave do objeto, SHA-256 ou digest.
+- **Cabeçalhos**: `Cache-Control: private, no-store` em toda resposta da rota,
+  inclusive erros e o 429 do limite geral (`onSend` da rota). Sem cookie emitido.
+  Sem `HEAD` automático.
+- **Laudo de vistoria arquivada** continua válido. Vistoria excluída não é
+  encontrada (a concluída nem pode ser excluída; o filtro é defensivo).
+- **Logs**: o código nunca é registrado. O caminho da rota sai como
+  `/api/v1/vistoria/public/laudos/[REDACTED]` (`logPath`, em
+  `infra/logging/logger.ts`); os logs do serviço só têm códigos fixos
+  (`LAUDO_CHECK_*`) e, na divergência, o número do laudo.
+
+### Integridade do PDF
+
+O PDF GRAVADO é lido do armazenamento privado pela API (nunca pelo navegador) e
+conferido contra o registro da emissão:
+
+| `integrity` | Quando |
+| --- | --- |
+| `OK` | arquivo lido, com o tamanho e o SHA-256 registrados |
+| `FALHA` | arquivo lido, mas tamanho ou SHA-256 diferente (substituído ou adulterado) |
+| `INDISPONIVEL` | sem armazenamento configurado, objeto ausente, erro ou prazo do armazenamento, chave fora do formato, leituras demais em andamento |
+
+- **Proteção do processo**: até 2 leituras simultâneas e 6 esperando; além
+  disso, `INDISPONIVEL` na hora. Prazo total de 10 s (espera + leitura); vencido,
+  `INDISPONIVEL`. A leitura já iniciada ocupa a vaga até terminar (a memória
+  continua limitada); quem ainda esperava desiste sem ler.
+- A validação nunca altera o banco nem o arquivo.
+
+### Banco: função `vistoria.verify_laudo_code(text)`
+
+A RLS (`ENABLE` + `FORCE`, por `app.tenant_id`) não deixa a API ver laudo sem o
+contexto da empresa, e a rota pública não tem empresa. Em vez de afrouxar a RLS
+ou os privilégios de `torres_runtime`, a busca é **uma** função `SECURITY DEFINER`
+(decisão aprovada na P1.7.4; única exceção do projeto, cobrada por
+`tests/server/runtime-grants-architecture.test.ts`):
+
+- **Dona**: `torres_laudo_verifier`, grupo `NOLOGIN` provisionado fora das
+  migrations (`docs/backend-database-roles.md`). Não é dono de mais nada e não
+  tem `CREATE` no esquema (recebe só durante a transferência, na mesma transação).
+- **Leitura do grupo**: `SELECT` por coluna (laudo: identificação, chave, tamanho,
+  SHA-256, data; vistoria: empresa, id, data, exclusão; empresa: id e nome de
+  exibição) e duas políticas de leitura exclusivas dele (`TO torres_laudo_verifier`;
+  na vistoria, só as que têm laudo). As políticas por empresa seguem iguais;
+  `torres_runtime` não ganhou política nem coluna.
+- **Corpo**: igualdade exata com o código (índice único), junção com vistoria e
+  empresa, `deleted_at IS NULL`. Sem SQL dinâmico, padrão ou escrita.
+  `STABLE`, `STRICT`, `search_path = pg_catalog, pg_temp`.
+- **Execução**: `EXECUTE` revogado de `PUBLIC` e concedido só a `torres_runtime`.
+  O dono do banco não executa a função.
+- **Down**: o próprio dono remove a função (`SET LOCAL ROLE`, dentro da transação
+  da migration); saem as políticas e exatamente os privilégios concedidos. O grupo
+  não é removido (é do servidor; ver o procedimento manual).
+
+### Testes
+
+- `tests/server/laudo-verification.test.ts`: padrão × CHECK, serviço (formato,
+  inexistente, os três estados, prazo, concorrência), rota (política pública,
+  resposta uniforme, querystring, cache, limites, 503, logs) e arquitetura do
+  módulo, sem banco.
+- `tests/server/runtime-grants-architecture.test.ts`: regras da exceção (guarda do
+  papel antes de tudo, uma função, `OWNER TO` só entre o `GRANT` e o `REVOKE` de
+  `CREATE`, `EXECUTE` só para `torres_runtime`, políticas só do grupo, Down simétrico).
+- `tests/server/laudo-verification-homologation.integration.test.ts`: papel real
+  da API em banco temporário; função e dono no catálogo, privilégios por coluna, RLS
+  preservada fora da função, busca entre empresas, arquivada, excluída, os três
+  estados pela API real e Down/Up. Só pelo procedimento de homologação.
+
+### Limitações
+
+- **Limite por IP em memória**, por processo (`docs/backend-rate-limit.md`). O
+  código tem cerca de 60 bits aleatórios; sem Turnstile nesta etapa.
+- **Parâmetro acima de 100 caracteres**: o Fastify (`maxParamLength`) responde
+  414 antes da rota. Não revela existência (nenhum código válido é tão
+  longo), mas a resposta difere do `{ valid: false }`.
+- **Conferência lê o PDF inteiro** a cada consulta de laudo existente (até
+  50 MiB por arquivo, 2 por vez). Sem cache nesta etapa.
+- O PDF do laudo imprime o código, mas não o endereço da validação; a pessoa abre
+  `/validar/<código>`. Laudos emitidos são imutáveis.
 
 ## Limitações conhecidas
 

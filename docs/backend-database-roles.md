@@ -14,6 +14,7 @@ restrito, separado do papel que cria e altera a estrutura.
 |---|---|---|---|
 | `torres_runtime` | grupo (`NOLOGIN`) | Recebe **só** os privilégios de dados que a API usa (migration `grant-runtime-role-privileges`) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel |
 | `torres_maintenance` | grupo (`NOLOGIN`) | Recebe **só** o que a manutenção das fotos usa (migration `add-vistoria-photo-maintenance`, P1.6.8) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel; nunca membro de `torres_runtime` |
+| `torres_laudo_verifier` | grupo (`NOLOGIN`) | **Dono** da função `vistoria.verify_laudo_code` da validação pública do laudo (migration `create-vistoria-laudo-verification`, P1.7.4); lê só as colunas que ela usa | nenhum atributo administrativo; dono só dessa função; não é membro de nenhum papel; nenhum papel de login (API, manutenção) é membro dele; só o papel de migrations pode assumi-lo (`SET`) |
 | `torres_app` (nome sugerido) | login da API | Conexão da `DATABASE_URL` | `LOGIN`, membro de `torres_runtime`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION` |
 | papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: um papel dono dedicado (ver abaixo) |
 | papel de teste | login de testes | `TORRES_TEST_DATABASE_URL`: cria bancos temporários e é dono deles | `CREATEDB` (só no cluster local: é como cria os bancos temporários); sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`; membro de `torres_runtime` só com `SET` (`INHERIT FALSE`), para os testes de integração da P1.5.1 |
@@ -56,7 +57,9 @@ Fica de fora, de propósito:
 
 O `UPDATE` de `vistoria.inspections` é por tabela porque o gatilho `inspections_before_update` já
 recusa mudar identidade, empresa, número, criador e responsável, e controla status, versão e exclusão.
-As funções da aplicação mantêm o `EXECUTE` padrão (`PUBLIC`). Nenhuma é `SECURITY DEFINER`.
+As funções da aplicação mantêm o `EXECUTE` padrão (`PUBLIC`), com uma exceção: `vistoria.verify_laudo_code(text)`
+(P1.7.4), a **única** `SECURITY DEFINER` do projeto, com `EXECUTE` só para `torres_runtime` (seção
+"Validação pública do laudo: `torres_laudo_verifier`").
 
 Os gatilhos do MFA rodam com o papel de quem executa. O que eles leem, travam (`FOR SHARE` exige
 `UPDATE` em alguma coluna da tabela travada) e gravam (o encerramento de desafio expirado, `closed_at`)
@@ -66,7 +69,8 @@ está coberto pelos privilégios acima. `torres_app` recebe tudo isso só por he
 decisão explícita na própria migration. Ou ela recebe `GRANT ... TO torres_runtime` só com o que a API
 usar, ou entra na lista de exceções justificadas de `tests/server/runtime-grants-architecture.test.ts`.
 O teste falha enquanto não houver decisão. Também recusa `GRANT ALL`, `DELETE`, `TRUNCATE`,
-`REFERENCES`, `TRIGGER`, `GRANT OPTION`, `ALTER DEFAULT PRIVILEGES`, `OWNER TO`, `SECURITY DEFINER`,
+`REFERENCES`, `TRIGGER`, `GRANT OPTION`, `ALTER DEFAULT PRIVILEGES`, `OWNER TO`, `SECURITY DEFINER` (salvo a exceção única
+da P1.7.4, com regras próprias no mesmo teste),
 `GRANT` para `PUBLIC` e criação ou alteração de papéis em migrations.
 
 ## Verificação na inicialização da API
@@ -283,6 +287,59 @@ mesmas exigências do papel da API (sem troca de papel, sem atributo ou pertenci
 ser dono de nada, RLS forçada) e mais: membro de `torres_maintenance` e **não** membro de `torres_runtime`.
 Com `options=-c role=...` (como nos testes) a verificação recusa (`role_switched`): em produção, o login
 precisa ser membro do grupo.
+
+## Validação pública do laudo: `torres_laudo_verifier` (P1.7.4)
+
+A rota pública `GET /api/v1/vistoria/public/laudos/:code` não tem empresa, e a RLS não deixa a API ver laudo sem o
+contexto dela. A busca pelo código é a função `vistoria.verify_laudo_code(text)`, `SECURITY DEFINER`, cujo dono é o
+grupo `torres_laudo_verifier` (decisão aprovada: em vez de afrouxar a RLS ou os privilégios de `torres_runtime`). Na
+migration `create-vistoria-laudo-verification`, o grupo recebe só:
+
+- `USAGE` nos esquemas `tenancy` e `vistoria`;
+- `SELECT` por coluna: em `vistoria.inspection_laudos` (`tenant_id`, `inspection_id`, `laudo_number`,
+  `verification_code`, `object_key`, `size_bytes`, `sha256`, `issued_at`), em `vistoria.inspections` (`tenant_id`,
+  `id`, `inspection_date`, `deleted_at`) e em `tenancy.tenants` (`id`, `display_name`);
+- duas políticas de leitura exclusivas dele (`TO torres_laudo_verifier`); na vistoria, só as que têm laudo;
+- `CREATE` em `vistoria` **só** durante a transferência da função (`ALTER FUNCTION ... OWNER TO`), revogado em
+  seguida na mesma transação (exigência do PostgreSQL para quem não é superusuário).
+
+`EXECUTE` da função: revogado de `PUBLIC`, concedido só a `torres_runtime`. Nada de cliente, placa, chassi,
+responsável, contas, sessões, fotos, checklist ou eventos. Ninguém entra com esse papel (`NOLOGIN`).
+
+**Por que o papel de migrations precisa de `SET`:** quem não é superusuário só transfere um objeto a outro dono se
+puder assumir esse papel, e só remove um objeto que pertence a ele assumindo-o (o Down faz `SET LOCAL ROLE` para o
+`DROP FUNCTION`, dentro da transação da migration). `INHERIT FALSE`: o papel de migrations não herda nada do grupo.
+
+Provisionamento (uma vez por servidor, **antes** das migrations; a migration falha sem o grupo ou sem o `SET`, e toda
+suíte que aplica todas as migrations num banco temporário depende dele). Conectado como administrador do cluster:
+
+```sql
+CREATE ROLE torres_laudo_verifier NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- Papel que executa as migrations: pode ASSUMIR o grupo, sem herdar.
+GRANT torres_laudo_verifier TO torres_homolog_mfa WITH INHERIT FALSE, SET TRUE;  -- runner de homologação
+-- GRANT torres_laudo_verifier TO torres_test WITH INHERIT FALSE, SET TRUE;      -- se usar o papel torres_test
+-- Local (torres_dev): o usuário do container é superusuário; não precisa do GRANT.
+-- Produção (quando houver): GRANT torres_laudo_verifier TO torres_owner WITH INHERIT FALSE, SET TRUE;
+
+-- Conferência (somente leitura):
+SELECT rolname, rolcanlogin, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication
+  FROM pg_roles WHERE rolname = torres_laudo_verifier;
+SELECT m.rolname AS membro, a.inherit_option, a.set_option
+  FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member JOIN pg_roles g ON g.oid = a.roleid
+ WHERE g.rolname = torres_laudo_verifier;                 -- só o papel de migrations: f, t
+```
+
+Remoção (só depois de reverter a migration em **todos** os bancos do servidor; com a função ainda existente em algum
+banco, `DROP ROLE` falha):
+
+```sql
+REVOKE torres_laudo_verifier FROM torres_homolog_mfa;
+DROP ROLE torres_laudo_verifier;
+```
+
+A verificação de inicialização da API continua valendo: `torres_app` não pode ser dono nem membro do dono de nenhuma
+função (`object_owner`), então o papel da API nunca é `torres_laudo_verifier`.
 
 ## Produção (futuro; nada disso está provisionado)
 

@@ -7,7 +7,7 @@ import { registerOpenApi } from "./http/openapi.ts";
 import { registerRateLimit, registerSecurityHeaders } from "./http/security.ts";
 import {
   buildLoggerOptions,
-  pathWithoutQuery,
+  logPath,
   resolveRequestId,
   type LogDestination,
 } from "./infra/logging/logger.ts";
@@ -51,6 +51,8 @@ import { createInspectionReportService, type InspectionReportServiceOptions } fr
 import { REPORT_TIMEOUT_MS, reportRoutes } from "./modules/vistoria/reports/report.routes.ts";
 import { createLaudoService, type LaudoServiceOptions } from "./modules/vistoria/laudos/laudo-service.ts";
 import { laudoRoutes } from "./modules/vistoria/laudos/laudo.routes.ts";
+import { createLaudoVerificationService, type LaudoVerificationServiceOptions } from "./modules/laudo-verification/laudo-verification-service.ts";
+import { laudoVerificationRoutes } from "./modules/laudo-verification/laudo-verification.routes.ts";
 import { localDataKeyRoutes } from "./modules/local-data/local-data-key.routes.ts";
 import type { LocalDataKeyService } from "./modules/local-data/local-data-key-service.ts";
 
@@ -92,6 +94,8 @@ export interface BuildAppOptions {
   reportOptions?: Pick<InspectionReportServiceOptions, "render" | "prepareImage" | "limits">;
   /** Laudo (P1.6.10): impressão, código e limites substituíveis nos testes. Ausente: os de produção. */
   laudoOptions?: Pick<LaudoServiceOptions, "render" | "prepareImage" | "verificationCode" | "limits">;
+  /** Validação pública do laudo (P1.7.4): limites substituíveis nos testes. Ausente: os de produção. */
+  laudoVerificationOptions?: Pick<LaudoVerificationServiceOptions, "limits">;
 }
 
 /**
@@ -117,6 +121,7 @@ export async function buildApp({
   photoStorage,
   reportOptions,
   laudoOptions,
+  laudoVerificationOptions,
 }: BuildAppOptions): Promise<FastifyInstance> {
   const startedAt = Date.now();
   const isTrustedPeer = createTrustedPeerMatcher(config.trustProxy);
@@ -169,7 +174,7 @@ export async function buildApp({
     request.log.info(
       {
         method: request.method,
-        path: pathWithoutQuery(request.url),
+        path: logPath(request.url),
         statusCode: reply.statusCode,
         responseTimeMs: Math.round(reply.elapsedTime),
       },
@@ -292,6 +297,19 @@ export async function buildApp({
         })
       : null,
     timeoutMs: Math.max(config.timeouts.handlerMs, Math.min(REPORT_TIMEOUT_MS, config.timeouts.connectionMs - 10_000)),
+  });
+
+  // Validação pública do laudo (P1.7.4): única rota pública do Vistoria; busca pelo código na função do banco e
+  // conferência do PDF gravado no mesmo armazenamento privado (sem ele, integridade INDISPONIVEL).
+  void app.register(laudoVerificationRoutes, {
+    service: app.db
+      ? createLaudoVerificationService({
+          ...laudoVerificationOptions,
+          db: app.db,
+          storage,
+          logger: { warn: (object, message) => app.log.warn(object, message), error: (object, message) => app.log.error(object, message) },
+        })
+      : null,
   });
 
   // Chaves dos dados locais do navegador: contrato pronto, entrega desligada até haver KMS.

@@ -144,9 +144,13 @@ describe("aplicação real: rotas de negócio do Vistoria exigem identidade", ()
     });
     apps.push(app);
     await app.ready();
-    const business = app.routeAuthInventory.filter(
+    const outsideSession = app.routeAuthInventory.filter(
       (route) => route.url.startsWith("/api/v1/vistoria/") && !/^\/api\/v1\/vistoria\/(auth|session)(\/|$)/.test(route.url),
     );
+    // ÚNICA rota pública de negócio do Vistoria (P1.7.4): validação do laudo pelo código, fora de modules/vistoria (sem empresa).
+    const publicRoutes = outsideSession.filter((route) => route.access === "public");
+    expect(publicRoutes.map((route) => `${route.method} ${route.url}`)).toEqual(["GET /api/v1/vistoria/public/laudos/:code"]);
+    const business = outsideSession.filter((route) => !publicRoutes.includes(route));
     expect(business.map((route) => `${route.method} ${route.url}`)).toContain("GET /api/v1/vistoria/inspection-types");
     for (const route of business) {
       expect(route.access, `${route.method} ${route.url}`).toBe("principal");
