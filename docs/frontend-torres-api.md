@@ -695,8 +695,9 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias e
-  páginas institucionais.
+  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias,
+  validação pública do laudo (P1.7.4, `/validar/:codigo`) e páginas institucionais. Checklist, fotos, relatório,
+  laudo e Dashboard: seções próprias abaixo.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
@@ -967,3 +968,38 @@ checklist" nos demais). Backend: `docs/backend-business-data.md`.
 - **Descarte:** o mesmo `useDiscardGuard`, ativo enquanto houver resposta não confirmada.
 - **Testes:** `tests/unit/app/torres/torres-inspection-checklist.test.ts`, `tests/integration/torres-inspection-checklist.test.ts`
   e, no Chrome, `tests/integration/torres-inspection-checklist.browser.test.ts`.
+
+## Validação pública do laudo (P1.7.4)
+
+Página `/validar/:codigo`, pública (área `public`, com o `PublicLayout`): funciona com ou sem conta conectada.
+Backend: `docs/backend-business-data.md`, "Validação pública do laudo".
+
+- **Cliente:** `createTorresLaudoVerificationApi().validateLaudo(code)` (`src/infra/torres-api/laudo-verification-api.ts`).
+  `GET /vistoria/public/laudos/:code` com `session: "none"`: não exige nem declara a sessão da aba (sem
+  `X-Torres-Session`), sem query, sem corpo. Resposta validada por Zod (`strictObject`: campo a mais é
+  `invalid_response`, nunca um laudo).
+- **Formato:** `TORRES_VERIFICATION_CODE_PATTERN`, o mesmo do servidor e do CHECK do banco (comparado por teste).
+  Código fora dele nem sai do navegador: `{ valid: false }`, a mesma resposta do servidor. O código não é
+  normalizado (minúsculas ou espaços = não encontrado).
+- **Seis telas** (`torres-laudo-validation.ts` decide; `torres-laudo-validation-page.tsx` mostra; `data-state` no
+  contêiner):
+
+  | Estado | Quando | Tela |
+  |---|---|---|
+  | `loading` | consulta em andamento | "Verificando laudo..." |
+  | `valid` | `integrity: OK` | "LAUDO VÁLIDO", campos e explicação |
+  | `tampered` | `integrity: FALHA` | "FALHA DE INTEGRIDADE", orientação para procurar a empresa |
+  | `unverifiable` | `integrity: INDISPONIVEL` | "LAUDO REGISTRADO", "Conferir novamente" |
+  | `not_found` | `{ valid: false }` (inválido ou inexistente) | "LAUDO NÃO ENCONTRADO" com o código informado |
+  | `error` | rede, 429, 503, 5xx, resposta fora do contrato | mensagem e "Tentar novamente"; nunca "não encontrado" |
+
+- **Campos mostrados:** empresa ("Não informada" sem nome), número do laudo, emissão no horário de Brasília, data da
+  vistoria, integridade e situação. Nada mais vem do servidor.
+- **429:** a mensagem usa o `Retry-After` do servidor ("Aguarde N s e tente novamente").
+- **Consulta:** React Query, sem nova tentativa automática, sem atualizar ao focar; nada no aparelho (só o cache em
+  memória, esvaziado nas fronteiras de sessão). Em desenvolvimento, o StrictMode faz a primeira busca ser cancelada e
+  repetida (uma só em produção).
+- **Visual:** o da página do legado (faixa de status, campos, aviso sobre o SHA-256, acesso ao sistema), sem importar a
+  implementação dele. Sem Turnstile nesta etapa.
+- **Testes:** `tests/unit/infra/torres-api-laudo-verification.test.ts`, `tests/unit/app/torres/torres-laudo-validation.test.ts`,
+  `tests/unit/app/torres/torres-app-routes.test.ts` e, no Chrome, `tests/integration/torres-laudo-validation.browser.test.ts`.

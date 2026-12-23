@@ -65,6 +65,16 @@ export {
   type TorresDashboardSummary,
 } from "@/infra/torres-api/dashboard-api";
 export {
+  createTorresLaudoVerificationApi,
+  TORRES_LAUDO_INTEGRITY_STATES,
+  TORRES_VERIFICATION_CODE_PATTERN,
+  torresLaudoVerificationSchema,
+  VISTORIA_PUBLIC_LAUDOS_PATH,
+  type TorresLaudoIntegrity,
+  type TorresLaudoVerification,
+  type TorresLaudoVerificationApi,
+} from "@/infra/torres-api/laudo-verification-api";
+export {
   CHECKLIST_NOTES_MAX,
   createTorresVistoriaApi,
   INSPECTION_CLIENT_FILTER_MAX,

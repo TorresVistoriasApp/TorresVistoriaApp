@@ -10,6 +10,7 @@ import { TorresInspectionEditPage } from "@/app/torres/torres-inspection-edit-pa
 import { TorresInspectionsPage } from "@/app/torres/torres-inspections-page";
 import { TorresInspectionLaudoPage } from "@/app/torres/torres-inspection-laudo-page";
 import { TorresInspectionPhotosPage } from "@/app/torres/torres-inspection-photos-page";
+import { TorresLaudoValidationPage } from "@/app/torres/torres-laudo-validation-page";
 import { TorresRoot } from "@/app/torres/torres-root";
 import { TorresSettingsPage } from "@/app/torres/torres-settings-page";
 import { TorresTenantGuard, TorresTenantSelectionPage, TorresTenantSwitchLink } from "@/app/torres/torres-tenant-selection";
@@ -71,9 +72,9 @@ const torresAuthRoutes: ModuleRoutes = {
   ],
 };
 
-/** Integrado: Dashboard (P1.7.2), listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3), edição (P1.6.4.4), checklist (P1.6.5), fotos (P1.6.7) e laudo (P1.6.10). As demais telas continuam indisponíveis. */
+/** Integrado: Dashboard (P1.7.2), listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3), edição (P1.6.4.4), checklist (P1.6.5), fotos (P1.6.7), laudo (P1.6.10) e validação pública do laudo (P1.7.4). As demais telas continuam indisponíveis. */
 const torresVistoriaRoutes: ModuleRoutes = {
-  public: [unavailable(ROUTE_PATTERNS.validateReport, "Validação de laudo", HOME)],
+  public: [{ path: ROUTE_PATTERNS.validateReport, element: <TorresLaudoValidationPage /> }],
   client: [
     { path: ROUTES.dashboard, element: <TorresDashboardPage /> },
     { path: ROUTES.inspections, element: <TorresInspectionsPage /> },

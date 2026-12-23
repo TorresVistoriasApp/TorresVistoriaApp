@@ -203,6 +203,19 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     }
   });
 
+  it.each([
+    ["sem sessão", null],
+    ["com sessão", UserRole.INSPECTOR],
+  ] as const)("validação pública do laudo (%s): página integrada (P1.7.4), pública e carregando", async (_label, role) => {
+    const markup = await renderAt(ROUTES.validateReport("TV-K7M2-9XQH-4NWP"), role);
+    expect(markup).toContain('data-testid="laudo-validation"');
+    expect(markup).toContain('data-state="loading"');
+    expect(markup).toContain("Verificando laudo...");
+    expect(markup).not.toContain("Ainda não disponível no modo Torres");
+    // Página pública: nada da área da empresa.
+    expect(markup).not.toMatch(/Configurações|Sair|conta@exemplo\.test/);
+  });
+
   it("membro de empresa não entra na área da plataforma", async () => {
     expect(await renderAt(ROUTES.adminCompanies, UserRole.SUPER_ADMIN)).not.toContain("Painel da plataforma");
   });

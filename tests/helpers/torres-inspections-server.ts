@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { buildApp, type BuildAppOptions } from "../../server/src/app.ts";
 import { loadConfig } from "../../server/src/config/env.ts";
 import type { Database, DatabaseTransaction } from "../../server/src/infra/database/postgres.ts";
@@ -42,6 +42,8 @@ import {
   TRANSACTION_NOW_SQL,
   UPDATE_ASSESSMENT_SQL,
 } from "../../server/src/modules/vistoria/laudos/laudo-repository.ts";
+import { buildVerificationCode, formatLaudoNumber, laudoObjectKey } from "../../server/src/modules/vistoria/laudos/laudo-requirements.ts";
+import { VERIFY_LAUDO_CODE_SQL } from "../../server/src/modules/laudo-verification/laudo-verification-repository.ts";
 import { createFakeSessionDb } from "../server/support/fake-session-db.ts";
 import { createMemoryPhotoStorage } from "./memory-photo-storage.ts";
 
@@ -197,8 +199,28 @@ export async function createInspectionsServer(
     return row;
   };
   const database = {
-    query: async () => {
-      throw new Error("Consulta fora de transação.");
+    // Fora de transação, só a validação pública do laudo (P1.7.4): igualdade exata do código, sem contexto de
+    // empresa, como a função vistoria.verify_laudo_code (provada no PostgreSQL em laudo-verification-homologation).
+    query: async (text: string, values: unknown[] = []) => {
+      if (text !== VERIFY_LAUDO_CODE_SQL) throw new Error("Consulta fora de transação.");
+      if (state.failing) throw new Error("banco indisponível");
+      const found = laudos
+        .filter((entry) => entry.verification_code === values[0])
+        .flatMap((entry) => {
+          const inspection = rows.find((row) => row.tenant_id === entry.tenant_id && row.id === entry.inspection_id && row.deleted_at === null);
+          return inspection
+            ? [{
+                laudo_number: entry.laudo_number,
+                issued_at: entry.issued_at,
+                company_name: tenantNames.get(entry.tenant_id) ?? null,
+                inspection_date: inspection.inspection_date ?? null,
+                object_key: entry.object_key,
+                size_bytes: entry.size_bytes,
+                sha256: entry.sha256,
+              }]
+            : [];
+        });
+      return { rows: found, rowCount: found.length } as never;
     },
     transaction: async <T>(work: (tx: DatabaseTransaction) => Promise<T>) => {
       if (state.failing) throw new Error("banco indisponível");
@@ -506,6 +528,22 @@ export async function createInspectionsServer(
     /** Vistoria gravada: a mais nova é a última adicionada. */
     add(tenant: keyof typeof tenants, responsible: string, fields: Partial<Row> = {}): Row {
       return addRow(tenants[tenant], responsible, fields);
+    },
+    /**
+     * Laudo emitido gravado direto (P1.7.4, validação pública): registro como a tabela e PDF no armazenamento em
+     * memória, com tamanho e SHA-256 do arquivo. A emissão real pela tela é provada em torres-inspection-laudo.browser.
+     */
+    async issueLaudo(row: Row, pdf: Buffer, code = buildVerificationCode()): Promise<{ code: string; laudoNumber: string; key: string }> {
+      const id = randomUUID();
+      const key = laudoObjectKey(row.tenant_id, row.id, id);
+      const sha256 = createHash("sha256").update(pdf).digest("hex");
+      await photoStorage.put(key, pdf, "application/pdf", sha256);
+      const laudoNumber = formatLaudoNumber(row.number, new Date());
+      laudos.push({
+        tenant_id: row.tenant_id, id, inspection_id: row.id, laudo_number: laudoNumber, verification_code: code, content_digest: "a".repeat(64),
+        object_key: key, size_bytes: pdf.length, sha256, issued_by_account_id: row.responsible_account_id, issued_at: new Date().toISOString(),
+      });
+      return { code, laudoNumber, key };
     },
   };
 }
