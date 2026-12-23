@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { Navigate, Outlet, type RouteObject } from "react-router-dom";
 import { ROUTE_PATTERNS, ROUTES } from "@/config/routes";
 import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
+import { TorresDashboardPage } from "@/app/torres/torres-dashboard-page";
 import { TorresInspectionCreatePage } from "@/app/torres/torres-inspection-create-page";
 import { TorresInspectionChecklistPage } from "@/app/torres/torres-inspection-checklist-page";
 import { TorresInspectionDetailPage } from "@/app/torres/torres-inspection-detail-page";
@@ -70,11 +71,11 @@ const torresAuthRoutes: ModuleRoutes = {
   ],
 };
 
-/** Integrado: listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3), edição (P1.6.4.4), checklist (P1.6.5), fotos (P1.6.7) e laudo (P1.6.10). As demais telas continuam indisponíveis. */
+/** Integrado: Dashboard (P1.7.2), listagem (P1.6.2), detalhe só leitura (P1.6.3), criação (P1.6.4.3), edição (P1.6.4.4), checklist (P1.6.5), fotos (P1.6.7) e laudo (P1.6.10). As demais telas continuam indisponíveis. */
 const torresVistoriaRoutes: ModuleRoutes = {
   public: [unavailable(ROUTE_PATTERNS.validateReport, "Validação de laudo", HOME)],
   client: [
-    pending(ROUTES.dashboard, "Dashboard"),
+    { path: ROUTES.dashboard, element: <TorresDashboardPage /> },
     { path: ROUTES.inspections, element: <TorresInspectionsPage /> },
     { path: ROUTES.inspectionNew, element: <TorresInspectionCreatePage /> },
     { path: ROUTE_PATTERNS.inspection, element: <TorresInspectionDetailPage /> },

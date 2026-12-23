@@ -33,6 +33,7 @@ import {
   MARK_PHOTO_STORED_SQL,
 } from "../../server/src/modules/vistoria/photos/photo-repository.ts";
 import { GET_REPORT_INSPECTION_TYPE_SQL, GET_REPORT_TENANT_NAME_SQL, LIST_REPORT_PHOTOS_SQL } from "../../server/src/modules/vistoria/reports/report-repository.ts";
+import { BRANDS_SQL, MONTHLY_COUNTS_SQL, STATUS_TOTALS_SQL } from "../../server/src/modules/vistoria/dashboard/dashboard-repository.ts";
 import {
   GET_ASSESSMENT_SQL,
   GET_LAUDO_SQL,
@@ -67,7 +68,8 @@ export interface PhotoRow {
 /**
  * Servidor Torres REAL (`buildApp`: sessão, política, validação, serviço, repositório e formato da
  * resposta) sobre dados em memória. O "banco" só interpreta a listagem, o detalhe, a criação e a edição
- * de vistorias, o catálogo de tipos ativos e as respostas do checklist (P1.6.5), pelos mesmos parâmetros das consultas.
+ * de vistorias, o catálogo de tipos ativos, as respostas do checklist (P1.6.5) e os indicadores do Dashboard (P1.7.2),
+ * pelos mesmos parâmetros das consultas.
  * Não há rollback nem trava reais. O SQL no PostgreSQL é provado em tests/server/inspections.integration.test.ts e
  * tests/server/checklist.integration.test.ts.
  */
@@ -370,6 +372,49 @@ export async function createInspectionsServer(
                   row.id === id && row.tenant_id === tenantId && row.tenant_id === context && row.deleted_at === null && (responsible === null || row.responsible_account_id === responsible),
               ),
             );
+          }
+          if (text === STATUS_TOTALS_SQL || text === MONTHLY_COUNTS_SQL || text === BRANDS_SQL) {
+            // Dashboard (P1.7.1), com a mesma semântica do SQL (provada no PostgreSQL em dashboard-homologation):
+            // empresa do contexto, sem excluídas e só do responsável ($2) quando houver, ANTES de agrupar.
+            const [tenantId, responsible] = values as [string, string | null];
+            const scoped = rows.filter(
+              (row) => row.tenant_id === tenantId && row.tenant_id === context && row.deleted_at === null && (responsible === null || row.responsible_account_id === responsible),
+            );
+            if (text === STATUS_TOTALS_SQL) {
+              const of = (status: string) => scoped.filter((row) => row.status === status).length;
+              return result([{ total: scoped.length, draft: of("DRAFT"), completed: of("COMPLETED"), archived: of("ARCHIVED") }]);
+            }
+            if (text === MONTHLY_COUNTS_SQL) {
+              const year = String(values[2]);
+              const counts = new Map<number, number>();
+              for (const row of scoped) {
+                const date = row.inspection_date;
+                if (typeof date === "string" && date.startsWith(`${year}-`)) counts.set(Number(date.slice(5, 7)), (counts.get(Number(date.slice(5, 7))) ?? 0) + 1);
+              }
+              return result([...counts].sort(([a], [b]) => a - b).map(([month, count]) => ({ month, count })));
+            }
+            const top = Number(values[2]);
+            const labelOf = (brand: unknown) => (typeof brand === "string" ? brand.replace(/\s+/g, " ").trim() : "") || null;
+            const groups = new Map<string, string[]>();
+            for (const row of scoped) {
+              const label = labelOf(row.brand);
+              if (label !== null) groups.set(label.toLowerCase(), [...(groups.get(label.toLowerCase()) ?? []), label]);
+            }
+            const mode = (labels: string[]) => {
+              const counts = new Map<string, number>();
+              for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+              return [...counts].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))[0]![0];
+            };
+            const ranked = [...groups]
+              .map(([key, labels]) => ({ key, label: mode(labels), count: labels.length }))
+              .sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1));
+            const unknown = scoped.filter((row) => labelOf(row.brand) === null).length;
+            return result([
+              ...ranked.slice(0, top).map((group, index) => ({ kind: "brand", label: group.label, count: group.count, position: index + 1 })),
+              { kind: "others", label: null, count: ranked.slice(top).reduce((sum, group) => sum + group.count, 0), position: null },
+              { kind: "unknown", label: null, count: unknown, position: null },
+              { kind: "total", label: null, count: scoped.length, position: null },
+            ]);
           }
           const counting = text === COUNT_INSPECTIONS_SQL;
           const order = /FROM vistoria\.inspections\s[\s\S]*ORDER BY (created_at DESC, id DESC|number DESC|inspection_date DESC NULLS LAST, created_at DESC, id DESC) LIMIT/.exec(text)?.[1];

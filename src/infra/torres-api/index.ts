@@ -47,6 +47,24 @@ export {
   type TorresTenantRole,
 } from "@/infra/torres-api/auth-api";
 export {
+  assertDashboardYear,
+  createTorresDashboardApi,
+  DASHBOARD_BRAND_TOP_LIMIT,
+  DASHBOARD_YEAR_LIMITS,
+  TORRES_DASHBOARD_SCOPES,
+  torresDashboardBrandsSchema,
+  torresDashboardMonthlySchema,
+  torresDashboardSummarySchema,
+  VISTORIA_DASHBOARD_BRANDS_PATH,
+  VISTORIA_DASHBOARD_MONTHLY_PATH,
+  VISTORIA_DASHBOARD_SUMMARY_PATH,
+  type TorresDashboardApi,
+  type TorresDashboardBrands,
+  type TorresDashboardMonthly,
+  type TorresDashboardScope,
+  type TorresDashboardSummary,
+} from "@/infra/torres-api/dashboard-api";
+export {
   CHECKLIST_NOTES_MAX,
   createTorresVistoriaApi,
   INSPECTION_CLIENT_FILTER_MAX,

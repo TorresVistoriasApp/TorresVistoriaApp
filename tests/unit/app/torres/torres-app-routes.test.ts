@@ -120,7 +120,6 @@ async function renderAt(path: string, role: UserRole | null) {
 
 describe("aplicativo completo no modo Torres (react-dom/server)", () => {
   it.each([
-    [ROUTES.dashboard, "Dashboard"],
     [ROUTES.financial, "Financeiro"],
     [ROUTES.reports, "Relatórios"],
     [ROUTES.users, "Usuários"],
@@ -133,6 +132,18 @@ describe("aplicativo completo no modo Torres (react-dom/server)", () => {
     for (const label of ["Dashboard", "Vistorias", "Relatórios", "Financeiro", "Usuários", "Configurações"]) expect(markup).toContain(label);
     expect(markup).toContain("Empresa Alfa");
     expect(markup).toContain("conta@exemplo.test");
+  });
+
+  it.each([
+    [UserRole.SUPER_ADMIN, "Empresa", "Total vistorias"],
+    [UserRole.INSPECTOR, "Pessoal", "Suas vistorias"],
+  ])("Dashboard (%s): integrado (P1.7.2), com os blocos carregando e receita indisponível", async (role, badge, total) => {
+    const markup = await renderAt(ROUTES.dashboard, role);
+    expect(markup).toMatch(/<h1[^>]*>Dashboard<\/h1>/);
+    for (const text of [badge, total, "Visão mensal", "Vistorias por marca", "Carregando gráfico...", "Receitas ainda não estão disponíveis no modo Torres."]) {
+      expect(markup).toContain(text);
+    }
+    expect(markup).not.toContain("Ainda não disponível no modo Torres");
   });
 
   it.each([
