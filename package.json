@@ -42,7 +42,9 @@
     "api:migrate": "npm run migrate --workspace=server -- up",
     "api:migrate:down": "npm run migrate --workspace=server -- down",
     "api:migrate:status": "npm run migrate --workspace=server -- status",
-    "api:migrate:create": "npm run migrate --workspace=server -- create"
+    "api:migrate:create": "npm run migrate --workspace=server -- create",
+    "api:migrate:manifest": "npm run migrate --workspace=server -- manifest",
+    "api:migrate:remote": "npm run migrate:remote --workspace=server --"
   },
   "workspaces": [
     "server"

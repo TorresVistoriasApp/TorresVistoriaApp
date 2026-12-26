@@ -16,7 +16,7 @@ restrito, separado do papel que cria e altera a estrutura.
 | `torres_maintenance` | grupo (`NOLOGIN`) | Recebe **só** o que a manutenção das fotos usa (migration `add-vistoria-photo-maintenance`, P1.6.8) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel; nunca membro de `torres_runtime` |
 | `torres_laudo_verifier` | grupo (`NOLOGIN`) | **Dono** da função `vistoria.verify_laudo_code` da validação pública do laudo (migration `create-vistoria-laudo-verification`, P1.7.4); lê só as colunas que ela usa | nenhum atributo administrativo; dono só dessa função; não é membro de nenhum papel; nenhum papel de login (API, manutenção) é membro dele; só o papel de migrations pode assumi-lo (`SET`) |
 | `torres_app` (nome sugerido) | login da API | Conexão da `DATABASE_URL` | `LOGIN`, membro de `torres_runtime`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION` |
-| papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: um papel dono dedicado (ver abaixo) |
+| papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: `torres_owner`, sem atributos administrativos (ver "Produção") |
 | papel de teste | login de testes | `TORRES_TEST_DATABASE_URL`: cria bancos temporários e é dono deles | `CREATEDB` (só no cluster local: é como cria os bancos temporários); sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`; membro de `torres_runtime` só com `SET` (`INHERIT FALSE`), para os testes de integração da P1.5.1 |
 
 Os papéis valem para o **servidor inteiro** (não para um banco), por isso são provisionados fora das
@@ -104,6 +104,8 @@ Não existe variável nem opção para desligar a verificação.
 |---|---|---|
 | `DATABASE_URL` (+ `DATABASE_TLS`, `DATABASE_TLS_CA_FILE`, `DATABASE_POOL_MAX`...) | **somente a API** | execução (`torres_app`) |
 | `MIGRATION_DATABASE_URL` (+ `MIGRATION_DATABASE_TLS`, `MIGRATION_DATABASE_TLS_CA_FILE`, `MIGRATION_DATABASE_CONNECT_TIMEOUT_MS`) | **somente** `npm run api:migrate*` e o seed de desenvolvimento | migrations (dono) |
+| `MIGRATION_EXPECTED_HOST`, `MIGRATION_EXPECTED_PORT`, `MIGRATION_EXPECTED_DATABASE`, `MIGRATION_LOCK_TIMEOUT_MS` | **somente** `npm run api:migrate:remote` | — |
+| `MAINTENANCE_DATABASE_URL` (+ `MAINTENANCE_DATABASE_TLS`, `MAINTENANCE_DATABASE_TLS_CA_FILE`...) | **somente** a manutenção das fotos | manutenção (`torres_photo_maintenance`) |
 
 Regras validadas em `server/src/config/env.ts`:
 - **sem fallback:** migrations e seed sem `MIGRATION_DATABASE_URL` falham, mesmo com `DATABASE_URL`
@@ -356,10 +358,10 @@ GRANT torres_laudo_verifier TO torres_homolog_mfa WITH INHERIT FALSE, SET TRUE; 
 
 -- Conferência (somente leitura):
 SELECT rolname, rolcanlogin, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication
-  FROM pg_roles WHERE rolname = torres_laudo_verifier;
+  FROM pg_roles WHERE rolname = 'torres_laudo_verifier';
 SELECT m.rolname AS membro, a.inherit_option, a.set_option
   FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member JOIN pg_roles g ON g.oid = a.roleid
- WHERE g.rolname = torres_laudo_verifier;                 -- só o papel de migrations: f, t
+ WHERE g.rolname = 'torres_laudo_verifier';               -- só o papel de migrations: f, t
 ```
 
 Remoção (só depois de reverter a migration em **todos** os bancos do servidor; com a função ainda existente em algum
@@ -373,21 +375,73 @@ DROP ROLE torres_laudo_verifier;
 A verificação de inicialização da API continua valendo: `torres_app` não pode ser dono nem membro do dono de nenhuma
 função (`object_owner`), então o papel da API nunca é `torres_laudo_verifier`.
 
-## Produção (futuro; nada disso está provisionado)
+## Produção (planejado; nada disso está provisionado)
 
-- **Três papéis:**
-  - `torres_owner`: dono do banco e dos esquemas; usado só pelas migrations;
-  - `torres_runtime` (grupo);
-  - `torres_app` (login da API).
+PostgreSQL **autogerenciado em Docker**, num servidor próprio (não é o PostgreSQL gerenciado do provedor). O
+superusuário da imagem existe e é responsabilidade nossa: não há um administrador do provedor no lugar dele.
 
-  Num PostgreSQL gerenciado (DigitalOcean), o usuário administrativo do provedor cria os papéis e o
-  banco (`CREATE DATABASE ... OWNER torres_owner`) e **não** é usado nem pela API nem pelas migrations.
-- `REVOKE CONNECT ON DATABASE <banco> FROM PUBLIC;` depois `GRANT CONNECT` só para `torres_owner` e
-  `torres_app`.
-- `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`. Já é o padrão a partir do PostgreSQL 15; a verificação
-  da API acusa `admin_privileges` se não estiver assim.
-- TLS `verify` nas duas conexões (`DATABASE_TLS`, `MIGRATION_DATABASE_TLS`).
-- Segredos separados por processo: a API recebe só `DATABASE_URL`. O job de migrations recebe só
-  `MIGRATION_DATABASE_URL`.
-- O runner de migrations ainda aceita **apenas destinos locais** (`assertLocalDatabaseTarget`).
-  Liberar migrations em staging ou produção é uma decisão própria, com mecanismo revisado.
+### Papéis e responsabilidades
+
+| Papel | Tipo | Responsabilidade | Não faz |
+|---|---|---|---|
+| `postgres` | superusuário do container | Criar papéis e o banco; backup e restauração; emergência. Só pelo próprio servidor, sem acesso pela rede | Nunca é usado pela API, pela manutenção ou pelas migrations |
+| `torres_owner` | login | **Só** `migrate:remote`. Dono do banco, dos esquemas, das tabelas e das funções (menos a do laudo) | Não atende a API, não roda o seed, não faz backup |
+| `torres_runtime` | grupo (`NOLOGIN`) | Privilégios de dados da API | Não é dono de nada |
+| `torres_app` | login | API (`DATABASE_URL`); membro só de `torres_runtime` | Não altera estrutura |
+| `torres_maintenance` | grupo (`NOLOGIN`) | Privilégios da limpeza das fotos | Nunca é membro de `torres_runtime` |
+| `torres_photo_maintenance` | login | Rotina de limpeza das fotos (`MAINTENANCE_DATABASE_URL`); membro só de `torres_maintenance` | Não lê vistorias, contas ou sessões |
+| `torres_laudo_verifier` | grupo (`NOLOGIN`) | Dono de `vistoria.verify_laudo_code` | Nenhum login é membro, exceto `torres_owner`, só com `SET` |
+
+Só `postgres` pode ter `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE` ou `REPLICATION`. Os demais são recusados
+pelas verificações da API, da manutenção e de `migrate:remote` se os tiverem.
+
+### Uso de `torres_owner`
+
+A senha existe só no ambiente do processo que executa `migrate:remote`, e só durante a execução. O comando confere o
+papel antes de escrever e recusa se ele não for o dono do banco, tiver atributo administrativo ou não puder assumir
+`torres_laudo_verifier`.
+
+**Não serve para `pg_dump`.** As tabelas de `vistoria` têm `FORCE ROW LEVEL SECURITY`, que vale também para o dono. O
+`pg_dump` desliga a RLS da sessão (`row_security = off`) e, por isso, falha com erro nessas tabelas. Usar
+`--enable-row-security` é pior: o comando termina com sucesso e o backup sai **sem** as linhas que a política esconde.
+O backup precisa de um papel que ignore a RLS (o superusuário, pelo próprio servidor). O procedimento é definido em
+etapa própria.
+
+### Provisionamento
+
+Uma vez, como `postgres`, no próprio servidor. As senhas são digitadas no prompt oculto (`\password`).
+
+```sql
+CREATE ROLE torres_runtime        NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE torres_maintenance    NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE torres_laudo_verifier NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+CREATE ROLE torres_owner             LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE torres_app               LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+CREATE ROLE torres_photo_maintenance LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+\password torres_owner
+\password torres_app
+\password torres_photo_maintenance
+
+GRANT torres_runtime        TO torres_app               WITH INHERIT TRUE,  SET FALSE;
+GRANT torres_maintenance    TO torres_photo_maintenance WITH INHERIT TRUE,  SET FALSE;
+GRANT torres_laudo_verifier TO torres_owner             WITH INHERIT FALSE, SET TRUE;
+
+CREATE DATABASE <banco> OWNER torres_owner;
+REVOKE CONNECT, TEMPORARY ON DATABASE <banco> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <banco> TO torres_app, torres_photo_maintenance;
+```
+
+`CREATE` em `public` já é negado a `PUBLIC` desde o PostgreSQL 15; a verificação da API acusa `admin_privileges` se não
+estiver assim. `torres_owner` cria a tabela de histórico em `public` por ser o dono do banco.
+
+### Conexões
+
+- **TLS obrigatório.** Com `NODE_ENV=production`, a API recusa iniciar sem `DATABASE_TLS=verify`, a manutenção sem
+  `MAINTENANCE_DATABASE_TLS=verify`, e `migrate:remote` sem `MIGRATION_DATABASE_TLS=verify` e a CA. Cada processo
+  valida a própria variável. `verify` confere a cadeia do certificado e o nome do host, então o certificado do servidor
+  precisa conter o nome DNS usado na URL.
+- **Uma credencial por processo:** a API recebe só `DATABASE_URL`; a manutenção, só `MAINTENANCE_DATABASE_URL`; as
+  migrations, só `MIGRATION_DATABASE_URL`.
+- **Migrations:** só por `migrate:remote`, com confirmação do plano e sem `down` (`docs/backend-migrations.md`,
+  "Migrations remotas"). Os comandos locais continuam aceitando apenas destinos locais.

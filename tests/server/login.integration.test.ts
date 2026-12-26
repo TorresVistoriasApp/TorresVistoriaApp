@@ -21,6 +21,7 @@ import {
   resolveTestDatabaseUrl,
   type TemporaryDatabase,
 } from "./support/test-database.ts";
+import { withoutDatabaseTls } from "./support/without-database-tls.ts";
 
 /**
  * P1.4.1 — login, logout e sessão atual contra PostgreSQL REAL e LOCAL.
@@ -89,12 +90,13 @@ describe.skipIf(resolution.status === "absent")("login, logout e sessão atual n
     app = await buildApp({ config, logDestination: sink });
     ipLimited = await buildApp({ config: loadConfig(env({ AUTH_LOGIN_IP_MAX: "3", AUTH_LOGIN_EMAIL_MAX: "1000" })), logDestination: sink });
     prod = await buildApp({
-      config: loadConfig({
+      config: withoutDatabaseTls(loadConfig({
         ...env(),
         NODE_ENV: "production",
+        DATABASE_TLS: "verify",
         AUTH_VISTORIA_ORIGINS: PROD_ORIGIN,
         AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
-      }),
+      })),
       logDestination: sink,
     });
   });

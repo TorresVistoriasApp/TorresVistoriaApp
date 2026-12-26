@@ -15,6 +15,7 @@ import {
   resolveTestDatabaseUrl,
   type TemporaryDatabase,
 } from "./support/test-database.ts";
+import { withoutDatabaseTls } from "./support/without-database-tls.ts";
 
 /**
  * P1.4.3.1 — `displayName` na listagem de empresas da sessão contra
@@ -56,7 +57,7 @@ describe.skipIf(resolution.status === "absent")("displayName na listagem de empr
     await admin.connect();
     test = await buildApp({ config, logDestination: sink });
     prod = await buildApp({
-      config: loadConfig(env({ NODE_ENV: "production", AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test", AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" })),
+      config: withoutDatabaseTls(loadConfig(env({ NODE_ENV: "production", DATABASE_TLS: "verify", AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test", AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" }))),
       logDestination: sink,
     });
   });

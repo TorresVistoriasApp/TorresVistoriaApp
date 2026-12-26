@@ -33,10 +33,6 @@ export function registerDatabase(app: FastifyInstance, options: DatabasePluginOp
   app.decorate("db", database);
   if (!database) return;
 
-  if (options.config.env === "production" && options.config.database?.tls === "unspecified") {
-    app.log.warn({}, "DATABASE_TLS não definido em production; defina verify (recomendado) ou disable");
-  }
-
   app.addHook("onReady", async () => {
     try {
       await database.ping();

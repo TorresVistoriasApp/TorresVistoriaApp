@@ -1,0 +1,16 @@
+{
+  // Homologações que abrem o navegador ou importam o frontend (alias "@/"): precisam de DOM e da resolução do Vite,
+  // que o restante do backend não deve ter. Verificadas em separado por `npm run typecheck`.
+  "extends": "../tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": null,
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"]
+  },
+  "include": [],
+  "files": [
+    "../tests/server/torres-inspections-homologation.integration.test.ts",
+    "../tests/server/torres-mfa-homologation.integration.test.ts"
+  ]
+}

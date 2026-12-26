@@ -13,7 +13,7 @@ const PROD_AUTH_ORIGINS = {
   // Obrigatória em production desde a P1.4.1 (chave fictícia de teste).
   AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
 };
-const PROD = { NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL, ...PROD_AUTH_ORIGINS };
+const PROD = { NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL, DATABASE_TLS: "verify", ...PROD_AUTH_ORIGINS };
 
 function expectConfigError(source: Record<string, string>, fragment: string): ConfigError {
   try {
@@ -415,7 +415,7 @@ describe("E7.1B — Zod 4: mensagens próprias em português", () => {
       API_DOCS_ENABLED: "0",
       API_RATE_LIMIT_ENABLED: "1",
       API_REQUEST_TIMEOUT_MS: "15000",
-      DATABASE_TLS: "disable",
+      DATABASE_TLS: "verify",
       ...PROD_AUTH_ORIGINS,
     });
     expect(config).toMatchObject({
@@ -426,7 +426,30 @@ describe("E7.1B — Zod 4: mensagens próprias em português", () => {
       rateLimit: { enabled: true },
       timeouts: { requestMs: 15_000 },
     });
-    expect(config.database?.tls).toBe("disable");
+    expect(config.database?.tls).toBe("verify");
+  });
+});
+
+describe("TLS obrigatório em production", () => {
+  const REQUIRED = "DATABASE_TLS=verify é obrigatória em production";
+  const withTls = (value?: string) => ({ NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL, ...PROD_AUTH_ORIGINS, ...(value === undefined ? {} : { DATABASE_TLS: value }) });
+
+  it.each([["ausente", undefined], ["vazia", ""], ["disable", "disable"]])("%s → ConfigError", (_label, value) => {
+    expectConfigError(withTls(value), REQUIRED);
+  });
+
+  it.each(["require", "VERIFY", "true", "verify-ca"])("valor inválido %s → ConfigError", (value) => {
+    expectConfigError(withTls(value), "DATABASE_TLS deve ser disable ou verify");
+  });
+
+  it("verify, com ou sem CA própria, é aceito", () => {
+    expect(loadConfig(withTls("verify")).database?.tls).toBe("verify");
+    expect(loadConfig({ ...withTls("verify"), DATABASE_TLS_CA_FILE: "/etc/torres/ca.pem" }).database?.tlsCaFile).toBe("/etc/torres/ca.pem");
+  });
+
+  it.each(["development", "test"])("%s continua aceitando ausência e disable", (env) => {
+    expect(loadConfig({ NODE_ENV: env, DATABASE_URL: FAKE_DB_URL }).database?.tls).toBe("unspecified");
+    expect(loadConfig({ NODE_ENV: env, DATABASE_URL: FAKE_DB_URL, DATABASE_TLS: "disable" }).database?.tls).toBe("disable");
   });
 });
 
@@ -443,6 +466,7 @@ describe("P1.3.2B — hash de senhas (Argon2id)", () => {
     const config = loadConfig({
       NODE_ENV: "production",
       DATABASE_URL: FAKE_DB_URL,
+      DATABASE_TLS: "verify",
       PASSWORD_ARGON2_MEMORY_KIB: "65536",
       PASSWORD_ARGON2_PASSES: "3",
       PASSWORD_ARGON2_PARALLELISM: "2",

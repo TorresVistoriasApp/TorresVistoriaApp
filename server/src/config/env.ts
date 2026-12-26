@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import path from "node:path";
 import { z } from "zod";
 import { ARGON2ID_DEFAULT_PARAMS, ARGON2ID_LIMITS } from "../modules/auth/password/argon2id.ts";
 import { AUTH_PRODUCTS, type AuthProduct } from "../modules/auth/products.ts";
@@ -28,8 +29,8 @@ export type LogLevel = "fatal" | "error" | "warn" | "info" | "debug" | "trace" |
 export type TrustProxySetting = false | string[];
 
 /**
- * Intenção de TLS para o futuro pool PostgreSQL. A conexão ainda não existe;
- * `unspecified` deixa a decisão para o provedor escolhido (ver .env.example).
+ * TLS da conexão PostgreSQL. Em production só `verify` é aceito (cadeia e nome do host conferidos);
+ * `disable` e `unspecified` (variável ausente) existem só para development e test.
  */
 export type DatabaseTlsMode = "unspecified" | "disable" | "verify";
 
@@ -763,6 +764,9 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   if (raw.DATABASE_TLS !== undefined && raw.DATABASE_URL === undefined) {
     issues.push("DATABASE_TLS exige DATABASE_URL.");
   }
+  if (isProduction && raw.DATABASE_TLS !== "verify") {
+    issues.push("DATABASE_TLS=verify é obrigatória em production (conexão com o banco sempre cifrada e com certificado conferido).");
+  }
   if (raw.DATABASE_TLS_CA_FILE !== undefined && raw.DATABASE_TLS !== "verify") {
     issues.push("DATABASE_TLS_CA_FILE exige DATABASE_TLS=verify.");
   }
@@ -952,6 +956,140 @@ export function loadMigrationConfig(source: Record<string, string | undefined>):
 }
 
 // ---------------------------------------------------------------------------
+// Migrations REMOTAS (production): comando separado, server/src/migrate-remote.ts
+// ---------------------------------------------------------------------------
+
+/** Papel dono do banco em production: o único aceito pelo comando remoto (docs/backend-database-roles.md). */
+export const MIGRATION_OWNER_ROLE = "torres_owner";
+
+/**
+ * Conexão do comando remoto, já decomposta: host, porta, banco e credenciais vão ao driver como campos próprios,
+ * nunca como URL. Assim nenhum parâmetro de URL nem variável `PG*` completa ou troca o destino.
+ */
+export interface RemoteMigrationConfig {
+  host: string;
+  port: number;
+  database: string;
+  user: Secret<string>;
+  password: Secret<string>;
+  /** Caminho ABSOLUTO do PEM da CA que assina o certificado do servidor. */
+  tlsCaFile: string;
+  connectTimeoutMs: number;
+  /** Espera máxima por uma trava de tabela (`lock_timeout`): a migration falha em vez de enfileirar a API. */
+  lockTimeoutMs: number;
+}
+
+const remoteMigrationRawSchema = z.object({
+  NODE_ENV: z.string().optional(),
+  MIGRATION_DATABASE_URL: z.string().optional(),
+  MIGRATION_DATABASE_TLS: z.string().optional(),
+  MIGRATION_DATABASE_TLS_CA_FILE: z.string().optional(),
+  MIGRATION_EXPECTED_HOST: z.string().optional(),
+  MIGRATION_EXPECTED_PORT: z.string().optional(),
+  MIGRATION_EXPECTED_DATABASE: z.string().optional(),
+  MIGRATION_DATABASE_CONNECT_TIMEOUT_MS: migrationRawSchema.shape.MIGRATION_DATABASE_CONNECT_TIMEOUT_MS,
+  MIGRATION_LOCK_TIMEOUT_MS: milliseconds("MIGRATION_LOCK_TIMEOUT_MS", 1_000, 60_000, 10_000),
+});
+
+/** Credenciais de outros processos: a simples presença (mesmo vazia) recusa o comando. */
+const FOREIGN_DATABASE_VARS = ["DATABASE_URL", "MAINTENANCE_DATABASE_URL"];
+
+/**
+ * Nome DNS completo (com ponto). O último rótulo começa por letra: recusa IPv4 em qualquer grafia aceita pelo
+ * resolvedor (`127.1`, `0x7f.1`), que a URL `postgresql:` não normaliza. IPv6 e `%` caem fora do alfabeto.
+ */
+const DNS_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const isLoopbackName = (host: string) => /(^|\.)localhost(\.|$)|(^|\.)localdomain$/.test(host);
+
+/**
+ * Valida o ambiente do comando remoto, sem conectar. Tudo é obrigatório e nada tem alternativa: um esquecimento
+ * recusa a execução. Mensagens nunca repetem valores.
+ */
+export function loadRemoteMigrationConfig(source: Record<string, string | undefined>): RemoteMigrationConfig {
+  const parsed = remoteMigrationRawSchema.safeParse(withoutEmptyValues(source));
+  if (!parsed.success) {
+    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+  }
+  const raw = parsed.data;
+  const issues: string[] = [];
+
+  if (raw.NODE_ENV !== "production") issues.push("O comando remoto exige NODE_ENV=production.");
+  for (const name of FOREIGN_DATABASE_VARS) {
+    if (source[name] !== undefined) issues.push(`${name} não pode estar no ambiente das migrations remotas: cada processo recebe só a própria credencial.`);
+  }
+  // O `pg` completa a conexão com variáveis PG* (PGOPTIONS troca até o papel) e NODE_PG_FORCE_NATIVE troca o driver.
+  if (Object.keys(source).some((name) => source[name] !== undefined && (/^PG[A-Z]/i.test(name) || name === "NODE_PG_FORCE_NATIVE"))) {
+    issues.push("Variáveis PG* e NODE_PG_FORCE_NATIVE não podem estar no ambiente das migrations remotas: alterariam a conexão.");
+  }
+  if (raw.MIGRATION_DATABASE_TLS !== "verify") issues.push("MIGRATION_DATABASE_TLS=verify é obrigatória nas migrations remotas.");
+  if (raw.MIGRATION_DATABASE_TLS_CA_FILE === undefined) {
+    issues.push("MIGRATION_DATABASE_TLS_CA_FILE é obrigatória nas migrations remotas (arquivo PEM da CA).");
+  } else if (!path.isAbsolute(raw.MIGRATION_DATABASE_TLS_CA_FILE)) {
+    issues.push("MIGRATION_DATABASE_TLS_CA_FILE deve ser um caminho absoluto.");
+  }
+
+  const expectedHost = raw.MIGRATION_EXPECTED_HOST?.toLowerCase();
+  const expectedPort = raw.MIGRATION_EXPECTED_PORT;
+  const expectedDatabase = raw.MIGRATION_EXPECTED_DATABASE;
+  if (expectedHost === undefined) issues.push("MIGRATION_EXPECTED_HOST é obrigatória nas migrations remotas.");
+  if (expectedPort === undefined) issues.push("MIGRATION_EXPECTED_PORT é obrigatória nas migrations remotas.");
+  else if (!/^[1-9][0-9]{0,4}$/.test(expectedPort) || Number(expectedPort) > 65_535) issues.push("MIGRATION_EXPECTED_PORT deve ser um inteiro entre 1 e 65535.");
+  if (expectedDatabase === undefined) issues.push("MIGRATION_EXPECTED_DATABASE é obrigatória nas migrations remotas.");
+
+  const target = raw.MIGRATION_DATABASE_URL === undefined ? null : parseRemoteUrl(raw.MIGRATION_DATABASE_URL, issues);
+  if (raw.MIGRATION_DATABASE_URL === undefined) {
+    issues.push("MIGRATION_DATABASE_URL é obrigatória nas migrations remotas (nenhuma outra conexão serve de alternativa).");
+  }
+  if (target) {
+    if (expectedHost !== undefined && target.host !== expectedHost) issues.push("O host de MIGRATION_DATABASE_URL é diferente de MIGRATION_EXPECTED_HOST.");
+    if (expectedPort !== undefined && String(target.port) !== expectedPort) issues.push("A porta de MIGRATION_DATABASE_URL é diferente de MIGRATION_EXPECTED_PORT.");
+    if (expectedDatabase !== undefined && target.database !== expectedDatabase) issues.push("O banco de MIGRATION_DATABASE_URL é diferente de MIGRATION_EXPECTED_DATABASE.");
+  }
+  if (issues.length > 0 || !target) throw new ConfigError(issues);
+
+  return {
+    host: target.host,
+    port: target.port,
+    database: target.database,
+    user: new Secret(target.user),
+    password: new Secret(target.password),
+    tlsCaFile: raw.MIGRATION_DATABASE_TLS_CA_FILE!,
+    connectTimeoutMs: raw.MIGRATION_DATABASE_CONNECT_TIMEOUT_MS,
+    lockTimeoutMs: raw.MIGRATION_LOCK_TIMEOUT_MS,
+  };
+}
+
+function parseRemoteUrl(value: string, issues: string[]) {
+  const invalid = () => {
+    issues.push("MIGRATION_DATABASE_URL deve ser uma URL postgres:// ou postgresql:// válida.");
+    return null;
+  };
+  if (!isPostgresUrl(value)) return invalid();
+  const url = new URL(value);
+  let user: string, password: string, database: string;
+  try {
+    user = decodeURIComponent(url.username);
+    password = decodeURIComponent(url.password);
+    database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  } catch {
+    return invalid();
+  }
+  const before = issues.length;
+  // Nenhum parâmetro é aceito: host, port, user, options, sslmode... mudariam o destino, o papel ou a sessão.
+  if (value.includes("?") || value.includes("#")) {
+    issues.push("MIGRATION_DATABASE_URL não aceita parâmetros nas migrations remotas (podem redirecionar o destino ou alterar a sessão).");
+  }
+  const host = url.hostname.toLowerCase();
+  if (isLoopbackName(host) || !DNS_NAME.test(host)) {
+    issues.push("MIGRATION_DATABASE_URL deve usar o nome DNS completo do servidor (o do certificado): loopback, IP e nome sem domínio são recusados.");
+  }
+  if (!database || database.includes("/")) issues.push("MIGRATION_DATABASE_URL não indica um banco de dados.");
+  if (user !== MIGRATION_OWNER_ROLE) issues.push("MIGRATION_DATABASE_URL deve usar o papel dono do banco (docs/backend-database-roles.md).");
+  if (!password) issues.push("MIGRATION_DATABASE_URL deve conter a senha (nenhuma outra fonte, como .pgpass, é consultada).");
+  return issues.length > before ? null : { host, port: url.port ? Number(url.port) : 5432, database, user, password };
+}
+
+// ---------------------------------------------------------------------------
 // Rotina de MANUTENÇÃO das fotos (P1.6.8)
 // ---------------------------------------------------------------------------
 
@@ -1037,6 +1175,9 @@ export function loadPhotoMaintenanceConfig(source: Record<string, string | undef
         issues.push(`MAINTENANCE_DATABASE_URL e ${name} não podem ser iguais: a manutenção usa um papel técnico próprio (torres_maintenance).`);
       }
     }
+  }
+  if (isProduction && raw.MAINTENANCE_DATABASE_TLS !== "verify") {
+    issues.push("MAINTENANCE_DATABASE_TLS=verify é obrigatória em production (conexão com o banco sempre cifrada e com certificado conferido).");
   }
   if (raw.MAINTENANCE_DATABASE_TLS_CA_FILE !== undefined && raw.MAINTENANCE_DATABASE_TLS !== "verify") {
     issues.push("MAINTENANCE_DATABASE_TLS_CA_FILE exige MAINTENANCE_DATABASE_TLS=verify.");

@@ -1,7 +1,7 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Migration, runner, type RunnerOption } from "node-pg-migrate";
+import { runner, type RunnerOption } from "node-pg-migrate";
 import pg from "pg";
 import type { MigrationDatabaseConfig } from "../../config/env.ts";
 import { tlsOptions } from "./postgres.ts";
@@ -256,12 +256,31 @@ export async function getMigrationStatus(options: {
 
 const MIGRATION_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{2,60}$/;
 
+/**
+ * Prefixo (UTC, 17 dígitos) de uma migration nova: agora, ou 1 ms depois da última se ela estiver no futuro.
+ * Sem isso, uma migration criada "antes" da última já aplicada seria recusada pela checagem de ordem.
+ */
+export function nextMigrationPrefix(existing: readonly string[], now: Date): string {
+  let next = now.getTime();
+  for (const name of existing) {
+    const parts = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{3})_/.exec(name);
+    const time = parts ? Date.parse(`${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}.${parts[7]}Z`) : NaN;
+    if (Number.isNaN(time)) throw new MigrationTargetError("há um arquivo de migration sem prefixo UTC válido de 17 dígitos.");
+    next = Math.max(next, time + 1);
+  }
+  return new Date(next).toISOString().replace(/\D/g, "");
+}
+
 /** Cria `server/migrations/<YYYYMMDDHHmmssSSS>_<nome>.sql` com os marcadores Up/Down. Não acessa banco. */
-export async function createMigrationFile(name: string, dir = MIGRATIONS_DIR): Promise<string> {
+export async function createMigrationFile(name: string, dir = MIGRATIONS_DIR, now = new Date()): Promise<string> {
   if (!MIGRATION_NAME_PATTERN.test(name)) {
     throw new MigrationTargetError(
       "nome inválido: use 3 a 61 caracteres minúsculos, dígitos, '-' ou '_' (ex.: add-sessions-product).",
     );
   }
-  return Migration.create(name, dir, { filenameFormat: "utc", language: "sql" });
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${nextMigrationPrefix(await listMigrationFiles(dir), now)}_${name}.sql`);
+  // `wx`: nunca sobrescreve um arquivo existente.
+  await writeFile(file, "-- Up Migration\n\n-- Down Migration\n", { encoding: "utf8", flag: "wx" });
+  return file;
 }

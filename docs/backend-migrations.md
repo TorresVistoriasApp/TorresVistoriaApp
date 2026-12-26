@@ -13,7 +13,9 @@ sendo o histórico do Supabase (ambiente de referência durante a transição).
 |---|---|
 | Arquivos | `server/migrations/<YYYYMMDDHHmmssSSS>_<nome>.sql` (prefixo UTC de 17 dígitos) |
 | Runner e proteções | `server/src/infra/database/migrations.ts` |
-| CLI | `server/src/migrate.ts` |
+| CLI local | `server/src/migrate.ts` |
+| CLI e proteções de production | `server/src/migrate-remote.ts`, `server/src/infra/database/remote-migrations.ts` |
+| Manifesto SHA-256 | `server/migrations.manifest.json` |
 | Histórico no banco | `public.pgmigrations` (`id`, `name`, `run_on`) |
 
 Cada arquivo tem exatamente dois blocos, separados pelos marcadores:
@@ -35,6 +37,8 @@ DROP ...;
 | `npm run api:migrate:down` | Reverte **uma** migration (a mais recente) |
 | `npm run api:migrate:down -- --count 2` | Reverte as N mais recentes |
 | `npm run api:migrate:create -- <nome>` | Cria um arquivo vazio com os marcadores (não acessa banco) |
+| `npm run api:migrate:manifest` | Registra as migrations novas no manifesto SHA-256 (não acessa banco) |
+| `npm run api:migrate:remote -- status` / `up --plan <id>` | Production; ver "Migrations remotas" |
 
 **P1.5.1:** as migrations usam uma conexão **própria**, com o papel dono da estrutura:
 `MIGRATION_DATABASE_URL` (com `MIGRATION_DATABASE_TLS`, `MIGRATION_DATABASE_TLS_CA_FILE` e
@@ -80,9 +84,9 @@ DATABASE_TLS=disable
 Essas opções são fixas no código (`buildRunnerOptions`) e não podem ser relaxadas por
 variável de ambiente ou argumento.
 
-## Proteção contra bancos remotos
+## Proteção dos comandos locais
 
-Nesta fase, **o único destino aceito é um PostgreSQL local**. Antes de abrir qualquer
+`npm run api:migrate*` aceita **somente um PostgreSQL local**. Antes de abrir qualquer
 conexão, `assertLocalDatabaseTarget`:
 
 1. exige `MIGRATION_DATABASE_URL` válida, com esquema `postgres://` ou `postgresql://` e nome de banco;
@@ -92,8 +96,8 @@ conexão, `assertLocalDatabaseTarget`:
    trocar o destino real (ex.: `...@localhost/db?host=remoto`).
 
 **Não existe opção para desligar essa proteção** (flags como `--force` ou `--allow-remote`
-são ignoradas e o destino continua sendo verificado). Liberar staging/produção exigirá uma
-decisão própria, com um mecanismo novo e revisado — não uma variável de "bypass".
+são ignoradas e o destino continua sendo verificado). Production usa outro comando, com proteções
+próprias ("Migrations remotas").
 
 As mensagens de recusa nunca contêm URL, usuário ou senha. O processo termina com código 1.
 
@@ -103,10 +107,12 @@ As mensagens de recusa nunca contêm URL, usuário ou senha. O processo termina 
 npm run api:migrate:create -- add-sessions-product
 ```
 
-Nomes: 3 a 61 caracteres, minúsculos, dígitos, `-` ou `_`. Depois:
+Nomes: 3 a 61 caracteres, minúsculos, dígitos, `-` ou `_`. O prefixo é o horário UTC atual ou, se a última
+migration tiver um prefixo no futuro, 1 ms depois dela: a nova sempre fica por último. Depois:
 
 - escreva o bloco `-- Up Migration` e o `-- Down Migration` correspondente;
 - o `down` deve remover **somente** o que o `up` criou, sem `CASCADE`;
+- registre-a no manifesto quando terminar: `npm run api:migrate:manifest`;
 - nunca edite uma migration já aplicada em outro ambiente: crie uma nova;
 - não inclua dados de demonstração nem dados reais.
 
@@ -119,7 +125,7 @@ npm run api:migrate:status
 Saída: `[aplicada]` (com data), `[pendente]` ou `[sem arquivo]` (registrada no banco, mas o
 arquivo não existe — investigue antes de prosseguir).
 
-## Reverter
+## Reverter (só no banco local)
 
 ```bash
 npm run api:migrate:down               # a mais recente
@@ -129,11 +135,94 @@ npm run api:migrate:down -- --count 2  # as duas mais recentes
 `npm run api:db:reset` **não** é a forma de reverter migrations: ele apaga o volume do banco
 local inteiro.
 
+## Manifesto SHA-256
+
+O histórico do banco guarda só nomes: ele não percebe uma migration editada depois de aplicada.
+`server/migrations.manifest.json` registra o SHA-256 de cada arquivo, em ordem.
+
+- O hash é do texto com fim de linha LF: um checkout com CRLF no Windows não o altera. O manifesto fica fora de
+  `server/migrations/` porque o runner tenta carregar todo arquivo daquele diretório.
+- Depois de terminar uma migration nova: `npm run api:migrate:manifest`. O comando não acessa banco e só
+  **acrescenta** entradas no fim; se uma migration registrada foi alterada ou removida, ele recusa.
+- Enquanto a migration nova ainda não saiu da sua máquina, você pode corrigi-la: remova a entrada dela (a última) do
+  manifesto e registre de novo. Depois de aplicada em outro ambiente, nunca: crie outra.
+- `tests/server/migration-manifest.test.ts` falha se uma migration existente for alterada ou removida, ou se faltar
+  registro. As 30 originais também têm um digest fixo no teste, para que regenerar o manifesto não esconda a edição.
+- `migrate:remote` recusa executar, antes de conectar, se arquivos e manifesto não corresponderem exatamente.
+
+## Migrations remotas (production)
+
+Comando próprio, `server/src/migrate-remote.ts`; os comandos locais continuam recusando destino remoto. Nunca roda
+sozinho: nem a API nem o deploy o chamam.
+
+| Comando | O que faz |
+|---|---|
+| `npm run api:migrate:remote -- status` | Confere destino e papel, lista as pendentes e mostra o identificador do plano. Somente leitura (transação `READ ONLY`) |
+| `npm run api:migrate:remote -- up --plan <identificador>` | Aplica exatamente o plano mostrado por `status` |
+
+### Ambiente
+
+Todas são obrigatórias, exceto as duas últimas. Nenhuma tem alternativa. O comando não lê `.env`: as variáveis vêm do
+ambiente do processo. Não digite a URL na linha de comando (fica no histórico do shell).
+
+| Variável | Valor |
+|---|---|
+| `NODE_ENV` | `production` |
+| `MIGRATION_DATABASE_URL` | URL com o papel `torres_owner`, senha e nome DNS do servidor, **sem** parâmetros (`?...`) |
+| `MIGRATION_DATABASE_TLS` | `verify` |
+| `MIGRATION_DATABASE_TLS_CA_FILE` | caminho absoluto do PEM da CA que assina o certificado do servidor |
+| `MIGRATION_EXPECTED_HOST`, `MIGRATION_EXPECTED_PORT`, `MIGRATION_EXPECTED_DATABASE` | o destino pretendido, declarado à parte e comparado com a URL |
+| `MIGRATION_LOCK_TIMEOUT_MS` | espera máxima por uma trava de tabela: 1000 a 60000 (padrão 10000) |
+| `MIGRATION_DATABASE_CONNECT_TIMEOUT_MS` | prazo de conexão |
+
+São recusados, antes de conectar: loopback, IP e nome sem domínio; destino diferente do declarado; `DATABASE_URL` ou
+`MAINTENANCE_DATABASE_URL` no ambiente, mesmo vazias; variáveis `PG*` e `NODE_PG_FORCE_NATIVE`, que o driver usaria
+para completar ou trocar a conexão.
+
+### Procedimento
+
+1. Faça e confira um backup. Em production não há `down`.
+2. Rode `status`. Confira a lista de pendentes e o SHA-256 de cada uma com o que foi revisado.
+3. Rode `up --plan <identificador>` com o identificador mostrado.
+4. Rode `status` de novo: nenhuma pendente.
+
+O identificador é um SHA-256 do destino (host, porta e banco) e das pendentes (nome, ordem e conteúdo). Se algo mudar
+entre os dois comandos, `up` recusa e é preciso rodar `status` outra vez.
+
+### O que `up` garante
+
+| Garantia | Como |
+|---|---|
+| Destino e papel certos | Antes de qualquer escrita, confere o banco, `session_user = current_user = torres_owner`, a propriedade do banco, a ausência de privilégios administrativos, os três grupos e a permissão de `SET` para `torres_laudo_verifier` |
+| Executa o que foi confirmado | Os arquivos são lidos uma vez, conferidos com o manifesto e executados dessa cópia em memória; trocar um arquivo durante a execução não tem efeito |
+| Sem execução simultânea | A trava consultiva do runner é obtida **antes** da conferência e mantida até o fim; vale também contra o comando local |
+| Atomicidade | Uma transação por migration, em ordem; o histórico é relido antes de cada uma |
+| Não enfileira a API | `lock_timeout`: se a tabela estiver em uso, a migration falha em vez de esperar indefinidamente |
+| Sem segredos na saída | Só nomes de migration, categorias e códigos de erro; nunca URL, usuário, senha ou mensagem do driver |
+
+### Se falhar no meio
+
+As migrations anteriores à que falhou **ficam aplicadas**; a mensagem diz quais. Rode `status`: ele mostra o estado
+real (inclusive se a conexão caiu durante a confirmação) e um plano novo. Corrija a causa (por exemplo, `55P03` é o
+`lock_timeout`) e confirme o plano novo.
+
+### Sem `down`
+
+`migrate:remote down` é recusado sempre. O `down` apaga estrutura e, com ela, dados. Em production, corrija com uma
+migration nova ou restaure um backup.
+
+### Migrations que alteram dados
+
+`torres_owner` está sujeito à RLS (`FORCE`) nas tabelas de `vistoria`: um `UPDATE` sem o contexto da empresa afeta
+**zero linhas, sem erro**. Uma migration desse tipo precisa definir o contexto ou conferir a quantidade de linhas.
+
 ## Testes
 
 | Arquivo | O que cobre | Banco |
 |---|---|---|
 | `tests/server/migrations.test.ts` | Proteção de destino, opções do runner, CLI (inclusive: só `MIGRATION_DATABASE_URL`, sem fallback para `DATABASE_URL`, e recusa da mesma conta nas duas), formato dos arquivos | Nenhum |
+| `tests/server/migration-manifest.test.ts` | Manifesto × arquivos, normalização de fim de linha, prefixo das migrations novas | Nenhum |
+| `tests/server/remote-migrations.test.ts` | `migrate:remote`: cada recusa sem nenhuma escrita, plano, trava, alterações durante a execução, `down`, ausência de credenciais na saída (runner real, cliente falso) | Nenhum |
 | `tests/server/runtime-grants-architecture.test.ts` | Privilégios de `torres_runtime` pelo texto das migrations: toda tabela nova precisa de decisão de GRANT; nada de `GRANT ALL`, `DELETE`, `TRUNCATE`, `OWNER TO`, `PUBLIC` ou criação de papel | Nenhum |
 | `tests/server/database-roles.test.ts` | Separação das conexões (API × migrations), verificação do papel de execução na inicialização (falha fechada) | Nenhum |
 | `tests/server/migrations.integration.test.ts` | Aplicar, estrutura, restrições, concorrência, lock, ordem, rollback e reaplicação | PostgreSQL local real |

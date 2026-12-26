@@ -6,6 +6,7 @@ import {
   runMigrations,
   type MigrationLogger,
 } from "./infra/database/migrations.ts";
+import { MigrationManifestError, updateMigrationManifest } from "./infra/database/migration-manifest.ts";
 import { serializeError } from "./infra/logging/sanitize.ts";
 
 /**
@@ -15,6 +16,7 @@ import { serializeError } from "./infra/logging/sanitize.ts";
  *   down [--count N]   reverte N (padrão 1)
  *   status             arquivos × histórico (somente leitura)
  *   create <nome>      cria um arquivo SQL vazio (não acessa banco)
+ *   manifest           registra no manifesto SHA-256 as migrations novas (não acessa banco)
  *
  * Único ponto, além de main.ts, que lê `process.env`.
  *
@@ -23,7 +25,7 @@ import { serializeError } from "./infra/logging/sanitize.ts";
  * de migrations, o comando falha.
  */
 
-const USAGE = "Uso: migrate <up | down [--count N] | status | create <nome>>";
+const USAGE = "Uso: migrate <up | down [--count N] | status | create <nome> | manifest>";
 
 const logger: MigrationLogger = {
   info: (message) => console.log(message),
@@ -45,6 +47,12 @@ async function main(argv: string[]): Promise<void> {
   if (command === "create") {
     const file = await createMigrationFile(rest[0] ?? "");
     console.log(`Migration criada: ${file}`);
+    return;
+  }
+
+  if (command === "manifest") {
+    const added = await updateMigrationManifest();
+    console.log(added.length === 0 ? "Manifesto conferido: nada a acrescentar." : `Acrescentadas ao manifesto: ${added.join(", ")}`);
     return;
   }
 
@@ -83,7 +91,7 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((error: unknown) => {
-  if (error instanceof ConfigError || error instanceof MigrationTargetError) {
+  if (error instanceof ConfigError || error instanceof MigrationTargetError || error instanceof MigrationManifestError) {
     console.error(error.message);
   } else {
     console.error("Falha nas migrations.", JSON.stringify(serializeError(error)));

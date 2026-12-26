@@ -22,6 +22,7 @@ import {
   resolveTestDatabaseUrl,
   type TemporaryDatabase,
 } from "./support/test-database.ts";
+import { withoutDatabaseTls } from "./support/without-database-tls.ts";
 
 /**
  * P1.4.3.0.1 (B2) — SUPER_ADMIN sem MFA contra PostgreSQL REAL e LOCAL.
@@ -95,7 +96,7 @@ describe.skipIf(resolution.status === "absent")("SUPER_ADMIN sem MFA no PostgreS
     test = withPrincipalRoute(await buildApp({ config, logDestination: sink }));
     prod = withPrincipalRoute(
       await buildApp({
-        config: loadConfig(env({ NODE_ENV: "production", AUTH_VISTORIA_ORIGINS: PROFILES.prod.origin, AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" })),
+        config: withoutDatabaseTls(loadConfig(env({ NODE_ENV: "production", DATABASE_TLS: "verify", AUTH_VISTORIA_ORIGINS: PROFILES.prod.origin, AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" }))),
         logDestination: sink,
       }),
     );

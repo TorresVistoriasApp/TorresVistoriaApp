@@ -547,6 +547,10 @@ describe("configuração da manutenção", () => {
     ["tentativas demais", { MAINTENANCE_DATABASE_URL: MAINT_URL, PHOTO_CLEANUP_MAX_ATTEMPTS: "51", ...R2 }, "PHOTO_CLEANUP_MAX_ATTEMPTS deve estar entre 1 e 50"],
     ["máximo < base", { MAINTENANCE_DATABASE_URL: MAINT_URL, PHOTO_CLEANUP_RETRY_BASE_SECONDS: "600", PHOTO_CLEANUP_RETRY_MAX_SECONDS: "300", ...R2 }, "deve ser maior ou igual"],
     ["CA sem verify", { MAINTENANCE_DATABASE_URL: MAINT_URL, MAINTENANCE_DATABASE_TLS_CA_FILE: "ca.pem", ...R2 }, "exige MAINTENANCE_DATABASE_TLS=verify"],
+    ["production sem TLS", { NODE_ENV: "production", MAINTENANCE_DATABASE_URL: MAINT_URL, ...R2 }, "MAINTENANCE_DATABASE_TLS=verify é obrigatória em production"],
+    ["production com TLS vazio", { NODE_ENV: "production", MAINTENANCE_DATABASE_URL: MAINT_URL, MAINTENANCE_DATABASE_TLS: "", ...R2 }, "MAINTENANCE_DATABASE_TLS=verify é obrigatória em production"],
+    ["production com disable", { NODE_ENV: "production", MAINTENANCE_DATABASE_URL: MAINT_URL, MAINTENANCE_DATABASE_TLS: "disable", ...R2 }, "MAINTENANCE_DATABASE_TLS=verify é obrigatória em production"],
+    ["TLS inválido", { NODE_ENV: "production", MAINTENANCE_DATABASE_URL: MAINT_URL, MAINTENANCE_DATABASE_TLS: "require", ...R2 }, "MAINTENANCE_DATABASE_TLS deve ser disable ou verify"],
   ])("%s → recusada sem repetir valores", (_label, env, message) => {
     const text = issuesOf(env as Record<string, string>);
     expect(text).toContain(message);

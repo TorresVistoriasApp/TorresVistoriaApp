@@ -16,6 +16,7 @@ const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432
 const prodConfig = () =>
   loadConfig({
     NODE_ENV: "production",
+    DATABASE_TLS: "verify",
     DATABASE_URL: FAKE_DB_URL,
     AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
     AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",

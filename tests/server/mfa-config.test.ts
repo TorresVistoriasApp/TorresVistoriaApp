@@ -12,6 +12,7 @@ const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@127.0.0.1:5543
 const RATE_LIMIT_KEY = Buffer.from(Array.from({ length: 32 }, (_, index) => 200 - index)).toString("base64url");
 const PROD = {
   NODE_ENV: "production",
+  DATABASE_TLS: "verify",
   DATABASE_URL: FAKE_DB_URL,
   AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
   AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",

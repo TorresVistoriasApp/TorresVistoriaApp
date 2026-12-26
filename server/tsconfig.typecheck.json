@@ -4,5 +4,9 @@
     "noEmit": true,
     "rootDir": ".."
   },
-  "include": ["src/**/*.ts", "../tests/server/**/*.ts"]
+  "include": ["src/**/*.ts", "../tests/server/**/*.ts"],
+  "exclude": [
+    "../tests/server/torres-inspections-homologation.integration.test.ts",
+    "../tests/server/torres-mfa-homologation.integration.test.ts"
+  ]
 }

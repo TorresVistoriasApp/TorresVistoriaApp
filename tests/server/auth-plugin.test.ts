@@ -442,6 +442,7 @@ describe("validação da configuração das rotas (falha na inicialização)", (
 describe("isenções de CSRF (P1.3.3B.2: só em NODE_ENV=test)", () => {
   const PROD_ENV = {
     NODE_ENV: "production",
+    DATABASE_TLS: "verify",
     DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
     AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
     AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",

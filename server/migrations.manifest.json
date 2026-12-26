@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "algorithm": "sha256-lf",
+  "migrations": [
+    {
+      "name": "20261201183951375_create-iam-schema",
+      "sha256": "108fe8778212f25c0ecac3f8deb642ab3559c0a715ed224cf3d9ac7cbafff534"
+    },
+    {
+      "name": "20261202224536831_add-session-family",
+      "sha256": "8d6854ed09e205b3307e9c6b8411cccf15b891507dfc76a5c36b9160c18fa89e"
+    },
+    {
+      "name": "20261203190512418_create-tenancy-memberships-platform-admins",
+      "sha256": "0d9868b3f314e5cdbc3a00b3891eb9a57fc87c067fb4b529a0075cb6dc8e461d"
+    },
+    {
+      "name": "20261204150000000_add-tenant-switch-audit",
+      "sha256": "b198e072686e86767f332be0c1e2310e25ca3b9526faa28b29dc0c432c797fa0"
+    },
+    {
+      "name": "20261206120000000_add-tenant-display-name",
+      "sha256": "fde6236a095d4dcf955ccdd1cfcfe7c80c429e555c0c917f6ba4b3f9838699be"
+    },
+    {
+      "name": "20261208140000000_create-vistoria-inspection-types",
+      "sha256": "0776cb3d2a315e28db15f5396da67fdeae52ee76c12adf805ce21eb46e25edc8"
+    },
+    {
+      "name": "20261208200000000_create-vistoria-inspections",
+      "sha256": "ec0ea737122b24527af4a4e8bd13e73bde4968ecd19a888cbe6da9cf8054c277"
+    },
+    {
+      "name": "20261208230000000_add-vistoria-inspection-lifecycle",
+      "sha256": "9091bdc33e94c9d9b9c10ad6d005e4b11096d462a3e577776f09eb2c6c5922fa"
+    },
+    {
+      "name": "20261210190000000_grant-runtime-role-privileges",
+      "sha256": "250f0d5a799d7900c5181b3721d0053666d70da39a27af672623347eea9460f9"
+    },
+    {
+      "name": "20261211180000000_create-iam-mfa",
+      "sha256": "cea460ceb9a9910b95a275e6845d4c4acda2759f773c37c06901512a65adb16c"
+    },
+    {
+      "name": "20261211200000000_grant-runtime-mfa-factor-id",
+      "sha256": "0ce97e0a86cd7119aefd279d97178bc26937431deb8b200ddbf740f7fb2669bd"
+    },
+    {
+      "name": "20261211220000000_add-mfa-factor-retention-guard",
+      "sha256": "a29b7f9807b735f58832cd42b60aea6d07fd2769dc99b2100ef1efb6c4bfe9ce"
+    },
+    {
+      "name": "20261214120000000_revoke-runtime-mfa-stamped-columns",
+      "sha256": "425311b2e35a904a0585c650751bee54e12dbeeb44dd37830b8dd2d2e0dd462f"
+    },
+    {
+      "name": "20261214120100000_restrict-runtime-auth-events",
+      "sha256": "c3db7547169fc9af31375cb236f4127993f9664602b078cb661f7a257289e562"
+    },
+    {
+      "name": "20261214120200000_harden-mfa-bootstrap-authorization",
+      "sha256": "fee17fb5cd3baac6579cfef9ce8df965001358836f3962c4dda9ded53c932fea"
+    },
+    {
+      "name": "20261214120300000_add-mfa-challenge-retention-guard",
+      "sha256": "2816dd4cc2d1cadcd3987f37b2869bbfe380fe4e10b0f80f7a191bca19024399"
+    },
+    {
+      "name": "20261214120400000_harden-mfa-bootstrap-issuer-and-revoker",
+      "sha256": "8bbd0f563af531048680e670503a4878f8f2474927f11914e2bf2cc929eac850"
+    },
+    {
+      "name": "20261214120500000_add-mfa-bootstrap-origin",
+      "sha256": "13abc32c43997f6081f6a20be37f7077552f196f0f6a7b39365a4ca9becd95b8"
+    },
+    {
+      "name": "20261214170000000_create-session-mfa-elevations",
+      "sha256": "498520c40db81fe6f2b829994f1352a0568ab53d41020c19a5d0b9e535a0d07c"
+    },
+    {
+      "name": "20261214170100000_allow-session-management-events",
+      "sha256": "79f50cdb19a49d9f8428f37f4e7a0f1c80b2aa923a515e646a8c9595637fc593"
+    },
+    {
+      "name": "20261214170200000_add-session-client-label",
+      "sha256": "a9ec150e3227df1a6245d9480753ea90af76bcf7c10c4c446a071095b8bd3876"
+    },
+    {
+      "name": "20261214180000000_bind-session-mfa-elevation-proofs",
+      "sha256": "5519c83bb3adc8a064345f4c20825b9b10d23dcc7786cdfe4a469411a64c1b3b"
+    },
+    {
+      "name": "20261215090000000_create-mfa-operation-proofs",
+      "sha256": "8944fde38cb831d04935c6f31e35dd11b6b27aae291aa8089b8da0b20e81d4b5"
+    },
+    {
+      "name": "20261215110000000_require-proof-for-bootstrap-revocation",
+      "sha256": "6f136e90520d4f86c3c4817448029fed7a6467bdd8c0de55c1e1b5feb83eded3"
+    },
+    {
+      "name": "20261222120000000_create-vistoria-inspection-checklist",
+      "sha256": "f6a297d51d665f3bc2d633284a18a5f385217808d5a76e093ec65a0ef7392a44"
+    },
+    {
+      "name": "20261223090000000_create-vistoria-inspection-photos",
+      "sha256": "fdf28d2a327ecd7330e72f26fad9b38f26a04ba5988542394fa3957794b9b5ac"
+    },
+    {
+      "name": "20261224090000000_add-vistoria-photo-maintenance",
+      "sha256": "3da053e07bab1132b1ca9b99bcb22e87356f46acb07e3a263daea9af24fb1151"
+    },
+    {
+      "name": "20261225090000000_create-vistoria-inspection-laudos",
+      "sha256": "7e70553ce1b20fdd447ff096f362e8cb176afad517783b18928cb5e0052659b3"
+    },
+    {
+      "name": "20261226090000000_create-vistoria-laudo-verification",
+      "sha256": "2eb8928e989831b6d9911cd543db4e35726affe038f59dc4ade687af8fa52ee3"
+    },
+    {
+      "name": "20261227090000000_grant-runtime-inspection-type-writes",
+      "sha256": "c080cabf6ccc07da84c028286cd4469f378975cbdfa541f8b3df0393d8d01ef3"
+    }
+  ]
+}
