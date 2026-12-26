@@ -19,7 +19,7 @@ Documento complementar a [`BASELINE_SPEC.md`](./BASELINE_SPEC.md) e [`MIGRATION_
                     └───────────────────┬─────────────────────┘
                                         │
 ┌───────────────────────────────────────▼───────────────────────────────────────┐
-│  Frontend React (Torres Vistorias / Torres Consulta)                           │
+│  Frontend React (Torres Vistoria / Torres Consulta)                            │
 │  Confia apenas em: cookies HttpOnly de sessão, respostas JSON da API         │
 │  NÃO confia em: tenant_id/role no localStorage, JWT Supabase em produção     │
 └───────────────────────────────────────┬───────────────────────────────────────┘

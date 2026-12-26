@@ -1,4 +1,4 @@
-# Especificação da baseline portátil — Torres Vistorias (S1.2)
+# Especificação da baseline portátil — Torres Vistoria (S1.2)
 
 **Status:** especificação para implementação futura. **Não** contém SQL executável.
 

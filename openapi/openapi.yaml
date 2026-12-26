@@ -1,16 +1,16 @@
 openapi: 3.1.0
 info:
-  title: Torres Vistorias API
+  title: Torres Vistoria API
   version: 0.1.0-skeleton
   description: |
-    Contrato HTTP planejado para a API independente do Torres Vistorias (Fase S1.0 — esqueleto).
+    Contrato HTTP planejado para a API independente do Torres Vistoria (Fase S1.0 — esqueleto).
 
     **Não há implementação de servidor nesta fase.** Endpoints funcionais serão adicionados
     conforme o backend e a migração gradual do frontend saírem do Supabase (PostgREST/Auth/Storage/Edge).
 
     Autenticação por sessão em cookie `HttpOnly` é **arquitetura planejada**; não está implementada no repositório nesta fase.
   contact:
-    name: Torres Vistorias
+    name: Torres Vistoria
   license:
     name: Proprietary
 

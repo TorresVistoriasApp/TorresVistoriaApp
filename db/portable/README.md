@@ -1,4 +1,4 @@
-# PostgreSQL portátil — estratégia de portabilidade (Torres Vistorias)
+# PostgreSQL portátil — estratégia de portabilidade (Torres Vistoria)
 
 Este diretório abrigará o **histórico de schema independente** da produção futura (API própria + PostgreSQL padrão + armazenamento S3-compatível).
 
