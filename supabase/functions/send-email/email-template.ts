@@ -13,6 +13,12 @@ const BRAND = {
   footerBg: "#0f172a",
   footerText: "#94a3b8",
   siteUrl: "https://www.torresconsultas.com.br",
+  /**
+   * PNG (SVG não funciona em Gmail e Outlook), versão para fundo escuro, 2400×427. Vem do site publicado: publique o
+   * site com este arquivo ANTES desta função. E-mails já enviados dependem do endereço.
+   */
+  logoUrl:
+    "https://www.torresconsultas.com.br/images/favicon/logo/B-laranja-e-branco/torres-consulta-horizontal.png",
   tagline: "Consulta veicular para você",
 } as const;
 
@@ -54,7 +60,8 @@ function renderBulletproofButton(label: string, url: string): string {
       <!--[if !mso]><!-->
       <a href="${url}"
          target="_blank"
-         style="background-color:${BRAND.primary};border:2px solid ${BRAND.primary};border-radius:12px;color:#ffffff;display:inline-block;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;font-weight:700;line-height:50px;text-align:center;text-decoration:none;min-width:240px;padding:0 32px;mso-hide:all;">
+         class="cta-link"
+         style="background-color:${BRAND.primary};border:2px solid ${BRAND.primary};border-radius:12px;color:#ffffff;display:inline-block;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:16px;font-weight:700;line-height:50px;text-align:center;text-decoration:none;box-sizing:border-box;min-width:200px;padding:0 32px;mso-hide:all;">
         ${label}
       </a>
       <!--<![endif]-->
@@ -106,6 +113,10 @@ export function renderTorresConsultaAuthEmail(input: AuthEmailTemplateInput): st
     </style>
     <![endif]-->
     <style>
+      /* O botão cabe em telas de 320px sem depender de media query; a largura maior é só do desktop. */
+      @media only screen and (min-width: 621px) {
+        .cta-link { min-width: 308px !important; }
+      }
       @media only screen and (max-width: 620px) {
         .wrapper { width: 100% !important; }
         .content-cell { padding: 28px 22px !important; }
@@ -131,9 +142,7 @@ export function renderTorresConsultaAuthEmail(input: AuthEmailTemplateInput): st
                   <tr>
                     <td align="center">
                       <a href="${BRAND.siteUrl}" target="_blank" style="text-decoration:none;">
-                        <span style="font-size:26px;font-weight:800;letter-spacing:-0.03em;color:#ffffff;line-height:1.2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
-                          Torres <span style="color:${BRAND.primaryLight};">Consulta</span>
-                        </span>
+                        <img src="${BRAND.logoUrl}" alt="Torres Consulta" width="240" height="43" border="0" style="display:block;margin:0 auto;width:100%;max-width:240px;height:auto;border:0;outline:none;text-decoration:none;font-size:26px;font-weight:800;color:#ffffff;line-height:43px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;" />
                       </a>
                     </td>
                   </tr>
