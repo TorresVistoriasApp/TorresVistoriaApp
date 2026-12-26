@@ -20,23 +20,9 @@ import {
   upSqlOf,
   type RemoteMigrationClient,
 } from "../../server/src/infra/database/remote-migrations.ts";
+import { TEST_CA } from "./support/test-ca.ts";
 
 /** Sem banco: o node-pg-migrate REAL roda sobre um cliente falso que registra cada instrução recebida. */
-
-// Certificado autoassinado descartável; a chave privada foi apagada ao gerar.
-const TEST_CA = `
------BEGIN CERTIFICATE-----
-MIIBkTCCATegAwIBAgIUCa2sTdMDge88g14QtB+YyQG5RxUwCgYIKoZIzj0EAwIw
-HTEbMBkGA1UEAwwSVG9ycmVzIENBIGRlIHRlc3RlMCAXDTI2MTIyNjE4MTQ0NVoY
-DzIxMjYxMjAyMTgxNDQ1WjAdMRswGQYDVQQDDBJUb3JyZXMgQ0EgZGUgdGVzdGUw
-WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARpYLivaFbmIlgrqjY+TY1PON2F5yqF
-noGuoez73ReRSD08slW21J5fJyNM/0nj2XpuQT1aoegJPaXGBViomnzpo1MwUTAd
-BgNVHQ4EFgQUvJBLmNwtZFR+OKAfGyHYAPi5E9swHwYDVR0jBBgwFoAUvJBLmNwt
-ZFR+OKAfGyHYAPi5E9swDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBF
-AiEAkMMAbfRHCUHUQB9XgP9OErk4uErwwDteHAcsUDTc51sCIFmq+lER1KNaIGB9
-zvTSDstW7i8iwcnyvthro1IXI30V
------END CERTIFICATE-----
-`.trimStart();
 
 const PASSWORD = "senhaRemotaFicticia";
 const HOST = "db.torres.exemplo.test";
@@ -162,7 +148,7 @@ const APPROVED = {
   owns_database: true,
   admin_attributes: false,
   admin_membership: false,
-  groups_found: 3,
+  groups_found: 4,
   unsafe_group: false,
   can_set_laudo_verifier: true,
 };
@@ -331,7 +317,7 @@ describe("status e up", () => {
     ["não é dono do banco", { owns_database: false }, "not_database_owner"],
     ["privilégios excessivos", { admin_attributes: true }, "admin_attributes"],
     ["membro de papel administrativo", { admin_membership: true }, "admin_membership"],
-    ["grupo ausente", { groups_found: 2 }, "missing_group"],
+    ["grupo ausente", { groups_found: 3 }, "missing_group"],
     ["grupo com atributo administrativo", { unsafe_group: true }, "unsafe_group"],
     ["sem SET no grupo do laudo", { can_set_laudo_verifier: false }, "cannot_set_laudo_verifier"],
     ["resposta com null", { role_matches: null }, "verification_failed"],

@@ -24,7 +24,7 @@ import { buildRunnerOptions, MIGRATIONS_DIR, MIGRATIONS_SCHEMA, MIGRATIONS_TABLE
 /** Trava usada pelo node-pg-migrate (PG_MIGRATE_LOCK_ID). Travas de sessão são cumulativas: o runner a obtém de novo. */
 export const MIGRATION_LOCK_KEY = "7241865325823964";
 
-export const REQUIRED_GROUPS: readonly string[] = Object.freeze(["torres_runtime", "torres_maintenance", "torres_laudo_verifier"]);
+export const REQUIRED_GROUPS: readonly string[] = Object.freeze(["torres_runtime", "torres_maintenance", "torres_laudo_verifier", "torres_auth_maintenance"]);
 const LAUDO_VERIFIER_GROUP = "torres_laudo_verifier";
 
 export type RemoteTargetReason =
@@ -63,14 +63,15 @@ export class RemoteMigrationFailedError extends Error {
 }
 
 /** SQLSTATE ou código do Node (ex.: ECONNREFUSED). Nunca a mensagem, que pode citar usuário, host ou valores. */
-function safeErrorCode(error: unknown): string {
+export function safeErrorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" && /^[A-Z0-9_]{3,64}$/.test(code) ? `código ${code}` : "sem código";
 }
 
 export interface RemoteMigrationClient {
   connect(): Promise<unknown>;
-  query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+  /** `command`: comando que o servidor confirmou (ex.: um COMMIT de transação abortada responde ROLLBACK). */
+  query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>>; command?: string }>;
   end(): Promise<unknown>;
   on(event: "error", listener: (error: Error) => void): unknown;
 }
@@ -197,10 +198,21 @@ export interface RemoteMigrationOptions {
   dir?: string;
 }
 
+interface RemoteSessionSettings {
+  /** Só prazos e nome da sessão: destino, credencial e TLS vêm sempre de `buildRemoteClientConfig`. */
+  client?: Pick<pg.ClientConfig, "application_name" | "statement_timeout" | "idle_in_transaction_session_timeout">;
+  /** Erros do chamador, cuja mensagem já é segura. Qualquer outro vira só um código. */
+  isKnownError?: (error: unknown) => boolean;
+}
+
 /** Arquivos conferidos → conexão → `work` → encerramento (que libera a trava e desfaz transação aberta). */
-async function withRemoteClient<T>(options: RemoteMigrationOptions, work: (client: RemoteMigrationClient, files: MigrationSnapshot[]) => Promise<T>): Promise<T> {
+async function withRemoteClient<T>(
+  options: RemoteMigrationOptions,
+  work: (client: RemoteMigrationClient, files: MigrationSnapshot[]) => Promise<T>,
+  session: RemoteSessionSettings = {},
+): Promise<T> {
   const files = await (options.loadMigrations ?? (() => loadVerifiedMigrations()))();
-  const clientConfig = buildRemoteClientConfig(options.config);
+  const clientConfig = { ...buildRemoteClientConfig(options.config), ...session.client };
   const client = options.createClient ? options.createClient(clientConfig) : (new pg.Client(clientConfig) as unknown as RemoteMigrationClient);
   // Sem listener, a queda da conexão derrubaria o processo com a mensagem original do driver.
   client.on("error", () => undefined);
@@ -212,11 +224,37 @@ async function withRemoteClient<T>(options: RemoteMigrationOptions, work: (clien
     }
     return await work(client, files);
   } catch (error) {
-    if (error instanceof RemoteMigrationError || error instanceof RemoteMigrationFailedError) throw error;
+    if (error instanceof RemoteMigrationError || error instanceof RemoteMigrationFailedError || session.isKnownError?.(error)) throw error;
     throw new RemoteMigrationError(`falha ao consultar o banco (${safeErrorCode(error)}).`);
   } finally {
     await client.end().catch(() => undefined);
   }
+}
+
+async function acquireMigrationLock(client: RemoteMigrationClient): Promise<void> {
+  const lock = await client.query("SELECT pg_catalog.pg_try_advisory_lock($1::bigint) AS locked", [MIGRATION_LOCK_KEY]);
+  if (lock.rows[0]?.locked !== true) throw new RemoteMigrationError("outra execução de migrations está em andamento neste banco.");
+}
+
+/**
+ * Sessão para outros comandos remotos (server/src/admin-remote.ts), com as MESMAS garantias de `up`: manifesto, TLS,
+ * destino, papel e grupos conferidos, e nenhuma migration pendente. `exclusive` mantém a trava das migrations até o fim
+ * da sessão: nenhuma migration nem outro comando que escreve roda ao mesmo tempo.
+ */
+export async function withVerifiedRemoteSession<T>(
+  options: RemoteMigrationOptions & RemoteSessionSettings & { exclusive: boolean },
+  work: (client: RemoteMigrationClient) => Promise<T>,
+): Promise<T> {
+  return withRemoteClient(
+    options,
+    async (client, files) => {
+      if (options.exclusive) await acquireMigrationLock(client);
+      const plan = await inspectTarget(client, options.config, files);
+      if (plan.pending.length > 0) throw new RemoteMigrationError(`há ${plan.pending.length} migration(s) pendente(s). Aplique-as com migrate:remote antes.`);
+      return work(client);
+    },
+    options,
+  );
 }
 
 /** Somente leitura. */
@@ -285,8 +323,7 @@ export interface RemoteMigrationResult {
 export async function runRemoteMigrations(options: RemoteMigrationOptions & { planId: string | undefined; onApplied?: (name: string) => void }): Promise<RemoteMigrationResult> {
   const confirmed = assertPlanId(options.planId);
   return withRemoteClient(options, async (client, files) => {
-    const lock = await client.query("SELECT pg_catalog.pg_try_advisory_lock($1::bigint) AS locked", [MIGRATION_LOCK_KEY]);
-    if (lock.rows[0]?.locked !== true) throw new RemoteMigrationError("outra execução de migrations está em andamento neste banco.");
+    await acquireMigrationLock(client);
 
     const plan = await inspectTarget(client, options.config, files);
     if (plan.id !== confirmed) throw new RemoteMigrationError("o plano atual é diferente do confirmado. Execute status e confira as pendentes de novo.");

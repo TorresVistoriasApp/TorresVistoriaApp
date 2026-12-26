@@ -145,10 +145,12 @@ export default tseslint.config(
   {
     // Variáveis de ambiente só em server/src/config (validação) e nos pontos de entrada
     // server/src/main.ts (API), server/src/migrate.ts (CLI de migrations),
-    // server/src/migrate-remote.ts (migrations em production) e
-    // server/src/photo-maintenance.ts (manutenção das fotos, P1.6.8).
+    // server/src/migrate-remote.ts (migrations em production),
+    // server/src/admin-remote.ts (administração inicial em production),
+    // server/src/photo-maintenance.ts (manutenção das fotos, P1.6.8) e
+    // server/src/auth-cleanup.ts (limpeza da autenticação).
     files: ["server/src/**/*.ts"],
-    ignores: ["server/src/config/**", "server/src/main.ts", "server/src/migrate.ts", "server/src/migrate-remote.ts", "server/src/photo-maintenance.ts"],
+    ignores: ["server/src/config/**", "server/src/main.ts", "server/src/migrate.ts", "server/src/migrate-remote.ts", "server/src/admin-remote.ts", "server/src/photo-maintenance.ts", "server/src/auth-cleanup.ts"],
     rules: {
       "no-restricted-properties": [
         "error",

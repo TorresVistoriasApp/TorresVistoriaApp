@@ -10,7 +10,16 @@ import {
 } from "../../server/src/infra/database/migrations.ts";
 import { tlsOptions } from "../../server/src/infra/database/postgres.ts";
 import { normalizeLoginEmail } from "../../server/src/modules/auth/login/login-service.ts";
-import { InvalidPasswordInputError, MAX_PASSWORD_BYTES, type PasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
+import { InvalidPasswordInputError, type PasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
+import {
+  isInteractiveTerminal,
+  normalizeTenantDisplayName,
+  PASSWORD_LIKE_OPTION,
+  passwordPairProblem,
+  readLine,
+  type TerminalInput,
+  type TerminalOutput,
+} from "../../server/src/modules/platform-admin/operator-input.ts";
 
 /**
  * Seed de conta de DESENVOLVIMENTO (P1.4.3.4c.7). Só para o PostgreSQL local
@@ -61,15 +70,10 @@ export type DevSeedRequest =
   | { readonly mode: "tenant_member"; readonly email: string; readonly tenants: readonly DevSeedTenantSpec[] }
   | { readonly mode: "platform_admin"; readonly email: string };
 
-const PASSWORD_LIKE_OPTION = /^-{1,2}(p|pw|pass|passwd|password|senha|secret|segredo)(=|$)/i;
-
 /** Mesmas regras de `tenancy.tenants.display_name` (sem espaços nas pontas, 1..200, sem controle). */
 export function parseDisplayName(raw: string): string {
-  const name = raw.trim();
-  // eslint-disable-next-line no-control-regex
-  if (name.length < 1 || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
-    throw new SeedRefusedError("Nome da empresa inválido: use de 1 a 200 caracteres, sem caracteres de controle.");
-  }
+  const name = normalizeTenantDisplayName(raw);
+  if (name === null) throw new SeedRefusedError("Nome da empresa inválido: use de 1 a 200 caracteres, sem caracteres de controle.");
   return name;
 }
 
@@ -220,70 +224,24 @@ export function buildSeedClientConfig(database: MigrationDatabaseConfig): pg.Cli
 // Terminal (senha oculta)
 // ---------------------------------------------------------------------------
 
-export interface SeedInput {
-  readonly isTTY?: boolean;
-  setRawMode?(mode: boolean): unknown;
-  on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
-  removeListener(event: "data", listener: (chunk: Buffer | string) => void): unknown;
-  resume(): unknown;
-  pause(): unknown;
-}
-
-export interface SeedOutput {
-  readonly isTTY?: boolean;
-  write(text: string): unknown;
-}
+export type SeedInput = TerminalInput;
+export type SeedOutput = TerminalOutput;
 
 export function assertInteractiveTerminal(input: SeedInput, output: SeedOutput): void {
-  if (input.isTTY !== true || typeof input.setRawMode !== "function" || output.isTTY !== true) {
+  if (!isInteractiveTerminal(input, output)) {
     throw new SeedRefusedError("Seed recusado: exige terminal interativo (a senha não é aceita por pipe, arquivo ou argumento).");
   }
 }
 
 /** Lê uma linha em modo bruto. `hidden`: nada do que é digitado é escrito na saída. */
 export function readTerminalLine(input: SeedInput, output: SeedOutput, prompt: string, hidden: boolean): Promise<string> {
-  output.write(prompt);
-  return new Promise((resolve, reject) => {
-    let value = "";
-    const finish = (settle: () => void) => {
-      input.removeListener("data", onData);
-      input.setRawMode!(false);
-      input.pause();
-      output.write("\n");
-      settle();
-    };
-    const onData = (chunk: Buffer | string) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      for (const char of text) {
-        if (char === "\r" || char === "\n") return finish(() => resolve(value));
-        if (char === "\u0003" || char === "\u0004") {
-          value = "";
-          return finish(() => reject(new SeedRefusedError("Operação cancelada; nada foi gravado.")));
-        }
-        if (char === "\u007f" || char === "\b") {
-          value = Array.from(value).slice(0, -1).join("");
-          if (!hidden) output.write("\b \b");
-          continue;
-        }
-        if (char === "\u001b") break; // sequência de escape (setas etc.): ignora o resto do bloco
-        if (char < " ") continue;
-        value += char;
-        if (!hidden) output.write(char);
-      }
-    };
-    input.setRawMode!(true);
-    input.resume();
-    input.on("data", onData);
-  });
+  return readLine(input, output, prompt, { hidden, onCancel: () => new SeedRefusedError("Operação cancelada; nada foi gravado.") });
 }
 
 /** Senha não vazia, até MAX_PASSWORD_BYTES em UTF-8, igual à confirmação. Mensagens sem a senha. */
 export function validatePasswordPair(password: string, confirmation: string): void {
-  if (password.length === 0) throw new SeedRefusedError("Senha vazia; nada foi gravado.");
-  if (Buffer.byteLength(password, "utf8") > MAX_PASSWORD_BYTES) {
-    throw new SeedRefusedError(`Senha acima de ${MAX_PASSWORD_BYTES} bytes UTF-8; nada foi gravado.`);
-  }
-  if (password !== confirmation) throw new SeedRefusedError("A confirmação não confere com a senha; nada foi gravado.");
+  const problem = passwordPairProblem(password, confirmation);
+  if (problem !== null) throw new SeedRefusedError(problem);
 }
 
 // ---------------------------------------------------------------------------

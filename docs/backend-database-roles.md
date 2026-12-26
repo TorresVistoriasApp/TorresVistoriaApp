@@ -14,6 +14,7 @@ restrito, separado do papel que cria e altera a estrutura.
 |---|---|---|---|
 | `torres_runtime` | grupo (`NOLOGIN`) | Recebe **só** os privilégios de dados que a API usa (migration `grant-runtime-role-privileges`) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel |
 | `torres_maintenance` | grupo (`NOLOGIN`) | Recebe **só** o que a manutenção das fotos usa (migration `add-vistoria-photo-maintenance`, P1.6.8) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel; nunca membro de `torres_runtime` |
+| `torres_auth_maintenance` | grupo (`NOLOGIN`) | Recebe **só** o que a limpeza da autenticação usa (migration `grant-auth-maintenance-cleanup`) | nenhum atributo administrativo; não é dono de nada; não é membro de nenhum papel |
 | `torres_laudo_verifier` | grupo (`NOLOGIN`) | **Dono** da função `vistoria.verify_laudo_code` da validação pública do laudo (migration `create-vistoria-laudo-verification`, P1.7.4); lê só as colunas que ela usa | nenhum atributo administrativo; dono só dessa função; não é membro de nenhum papel; nenhum papel de login (API, manutenção) é membro dele; só o papel de migrations pode assumi-lo (`SET`) |
 | `torres_app` (nome sugerido) | login da API | Conexão da `DATABASE_URL` | `LOGIN`, membro de `torres_runtime`; sem `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION` |
 | papel de migrations | login administrativo | Conexão da `MIGRATION_DATABASE_URL`: executa migrations e o seed de desenvolvimento; é o **dono** de esquemas, tabelas e funções | local: o usuário do container (`POSTGRES_USER`); produção: `torres_owner`, sem atributos administrativos (ver "Produção") |
@@ -322,6 +323,33 @@ ser dono de nada, RLS forçada) e mais: membro de `torres_maintenance` e **não*
 Com `options=-c role=...` (como nos testes) a verificação recusa (`role_switched`): em produção, o login
 precisa ser membro do grupo.
 
+## Limpeza da autenticação: `torres_auth_maintenance`
+
+A limpeza agendada (`docs/backend-production-config.md`, "Limpeza da autenticação") tem papel próprio porque os
+existentes não servem: a API não tem `DELETE`, de propósito; `torres_maintenance` cuida só das fotos; e `torres_owner`
+não deve ficar disponível para um agendador. A migration `grant-auth-maintenance-cleanup` concede, por coluna:
+
+| Tabela | Privilégio |
+|---|---|
+| `iam.auth_attempts`, `iam.mfa_challenges`, `iam.mfa_totp_factors` | `DELETE` e `SELECT` só das colunas usadas na seleção |
+| `iam.mfa_totp_factors` | `UPDATE (status)`, para encerrar o cadastro pendente antigo |
+| `iam.mfa_challenges` | `UPDATE (id)`, exigido pelo `FOR UPDATE SKIP LOCKED` |
+| `iam.sessions`, `iam.session_mfa_elevations` | `SELECT` só da referência ao desafio, para preservar os que são prova |
+
+Nada de e-mail, hash, segredo ou auditoria. Gatilhos recusam (42501), **só para esse papel**, apagar ou alterar o que está
+abaixo da retenção mínima (janela de login vencida; 1 dia para desafios; 7 dias para cadastros), mesmo com SQL direto.
+
+O grupo precisa existir **antes** das migrations, em todo servidor, inclusive o local:
+
+```sql
+CREATE ROLE torres_auth_maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- Testes de integração (tests/server/auth-cleanup.integration.test.ts):
+GRANT torres_auth_maintenance TO torres_test WITH INHERIT FALSE, SET TRUE;
+```
+
+A rotina recusa trabalhar se o login não for membro só desse grupo (`auth-cleanup-role-guard.ts`).
+
 ## Validação pública do laudo: `torres_laudo_verifier` (P1.7.4)
 
 A rota pública `GET /api/v1/vistoria/public/laudos/:code` não tem empresa, e a RLS não deixa a API ver laudo sem o
@@ -385,11 +413,13 @@ superusuário da imagem existe e é responsabilidade nossa: não há um administ
 | Papel | Tipo | Responsabilidade | Não faz |
 |---|---|---|---|
 | `postgres` | superusuário do container | Criar papéis e o banco; backup e restauração; emergência. Só pelo próprio servidor, sem acesso pela rede | Nunca é usado pela API, pela manutenção ou pelas migrations |
-| `torres_owner` | login | **Só** `migrate:remote`. Dono do banco, dos esquemas, das tabelas e das funções (menos a do laudo) | Não atende a API, não roda o seed, não faz backup |
+| `torres_owner` | login | **Só** `migrate:remote` e `admin:remote`. Dono do banco, dos esquemas, das tabelas e das funções (menos a do laudo) | Não atende a API, não roda o seed, não faz backup |
 | `torres_runtime` | grupo (`NOLOGIN`) | Privilégios de dados da API | Não é dono de nada |
 | `torres_app` | login | API (`DATABASE_URL`); membro só de `torres_runtime` | Não altera estrutura |
 | `torres_maintenance` | grupo (`NOLOGIN`) | Privilégios da limpeza das fotos | Nunca é membro de `torres_runtime` |
 | `torres_photo_maintenance` | login | Rotina de limpeza das fotos (`MAINTENANCE_DATABASE_URL`); membro só de `torres_maintenance` | Não lê vistorias, contas ou sessões |
+| `torres_auth_maintenance` | grupo (`NOLOGIN`) | Privilégios da limpeza da autenticação | Nunca é membro de outro grupo |
+| `torres_auth_cleanup` | login | Limpeza da autenticação (`AUTH_CLEANUP_DATABASE_URL`); membro só de `torres_auth_maintenance` | Não lê e-mails, hashes, segredos ou auditoria |
 | `torres_laudo_verifier` | grupo (`NOLOGIN`) | Dono de `vistoria.verify_laudo_code` | Nenhum login é membro, exceto `torres_owner`, só com `SET` |
 
 Só `postgres` pode ter `SUPERUSER`, `BYPASSRLS`, `CREATEDB`, `CREATEROLE` ou `REPLICATION`. Os demais são recusados
@@ -397,7 +427,7 @@ pelas verificações da API, da manutenção e de `migrate:remote` se os tiverem
 
 ### Uso de `torres_owner`
 
-A senha existe só no ambiente do processo que executa `migrate:remote`, e só durante a execução. O comando confere o
+A senha existe só no ambiente do processo que executa `migrate:remote` ou `admin:remote`, e só durante a execução. O comando confere o
 papel antes de escrever e recusa se ele não for o dono do banco, tiver atributo administrativo ou não puder assumir
 `torres_laudo_verifier`.
 
@@ -414,22 +444,26 @@ Uma vez, como `postgres`, no próprio servidor. As senhas são digitadas no prom
 ```sql
 CREATE ROLE torres_runtime        NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 CREATE ROLE torres_maintenance    NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE torres_auth_maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 CREATE ROLE torres_laudo_verifier NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 
 CREATE ROLE torres_owner             LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
 CREATE ROLE torres_app               LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
 CREATE ROLE torres_photo_maintenance LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+CREATE ROLE torres_auth_cleanup      LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
 \password torres_owner
 \password torres_app
 \password torres_photo_maintenance
+\password torres_auth_cleanup
 
 GRANT torres_runtime        TO torres_app               WITH INHERIT TRUE,  SET FALSE;
 GRANT torres_maintenance    TO torres_photo_maintenance WITH INHERIT TRUE,  SET FALSE;
+GRANT torres_auth_maintenance TO torres_auth_cleanup    WITH INHERIT TRUE,  SET FALSE;
 GRANT torres_laudo_verifier TO torres_owner             WITH INHERIT FALSE, SET TRUE;
 
 CREATE DATABASE <banco> OWNER torres_owner;
 REVOKE CONNECT, TEMPORARY ON DATABASE <banco> FROM PUBLIC;
-GRANT CONNECT ON DATABASE <banco> TO torres_app, torres_photo_maintenance;
+GRANT CONNECT ON DATABASE <banco> TO torres_app, torres_photo_maintenance, torres_auth_cleanup;
 ```
 
 `CREATE` em `public` já é negado a `PUBLIC` desde o PostgreSQL 15; a verificação da API acusa `admin_privileges` se não
@@ -438,10 +472,11 @@ estiver assim. `torres_owner` cria a tabela de histórico em `public` por ser o 
 ### Conexões
 
 - **TLS obrigatório.** Com `NODE_ENV=production`, a API recusa iniciar sem `DATABASE_TLS=verify`, a manutenção sem
-  `MAINTENANCE_DATABASE_TLS=verify`, e `migrate:remote` sem `MIGRATION_DATABASE_TLS=verify` e a CA. Cada processo
+  `MAINTENANCE_DATABASE_TLS=verify`, a limpeza da autenticação sem `AUTH_CLEANUP_DATABASE_TLS=verify`, e
+  `migrate:remote` e `admin:remote` sem `MIGRATION_DATABASE_TLS=verify` e a CA. Cada processo
   valida a própria variável. `verify` confere a cadeia do certificado e o nome do host, então o certificado do servidor
   precisa conter o nome DNS usado na URL.
-- **Uma credencial por processo:** a API recebe só `DATABASE_URL`; a manutenção, só `MAINTENANCE_DATABASE_URL`; as
-  migrations, só `MIGRATION_DATABASE_URL`.
+- **Uma credencial por processo:** a API recebe só `DATABASE_URL`; a manutenção, só `MAINTENANCE_DATABASE_URL`; a
+  limpeza da autenticação, só `AUTH_CLEANUP_DATABASE_URL`; migrations e administração inicial, só `MIGRATION_DATABASE_URL`.
 - **Migrations:** só por `migrate:remote`, com confirmação do plano e sem `down` (`docs/backend-migrations.md`,
   "Migrations remotas"). Os comandos locais continuam aceitando apenas destinos locais.

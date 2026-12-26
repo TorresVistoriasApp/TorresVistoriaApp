@@ -299,6 +299,7 @@ const rawSchema = z.object({
   // A API nunca conecta com elas: ver loadMigrationConfig e loadPhotoMaintenanceConfig.
   MIGRATION_DATABASE_URL: z.string().optional(),
   MAINTENANCE_DATABASE_URL: z.string().optional(),
+  AUTH_CLEANUP_DATABASE_URL: z.string().optional(),
   DATABASE_TLS: z
     .enum(["disable", "verify"], { error: "DATABASE_TLS deve ser disable ou verify." })
     .optional(),
@@ -542,6 +543,29 @@ function parseMfaConfig(
 
 /** Teto de memória simultânea do Argon2id (memória × concorrência): 1 GiB. */
 const PASSWORD_HASH_MEMORY_BUDGET_KIB = 1_048_576;
+
+const passwordHashingRawSchema = rawSchema.pick({
+  PASSWORD_ARGON2_MEMORY_KIB: true,
+  PASSWORD_ARGON2_PASSES: true,
+  PASSWORD_ARGON2_PARALLELISM: true,
+  PASSWORD_HASH_MAX_CONCURRENCY: true,
+  PASSWORD_HASH_MAX_QUEUED: true,
+});
+
+function parsePasswordHashing(raw: z.infer<typeof passwordHashingRawSchema>, issues: string[]): PasswordHashingConfig {
+  if (raw.PASSWORD_ARGON2_MEMORY_KIB * raw.PASSWORD_HASH_MAX_CONCURRENCY > PASSWORD_HASH_MEMORY_BUDGET_KIB) {
+    issues.push("PASSWORD_ARGON2_MEMORY_KIB × PASSWORD_HASH_MAX_CONCURRENCY não deve passar de 1 GiB (1048576 KiB).");
+  }
+  return {
+    argon2id: {
+      memoryKib: raw.PASSWORD_ARGON2_MEMORY_KIB,
+      passes: raw.PASSWORD_ARGON2_PASSES,
+      parallelism: raw.PASSWORD_ARGON2_PARALLELISM,
+    },
+    maxConcurrency: raw.PASSWORD_HASH_MAX_CONCURRENCY,
+    maxQueued: raw.PASSWORD_HASH_MAX_QUEUED,
+  };
+}
 
 /** Nome de cookie (token do RFC 6265/9110), até 64 caracteres. */
 const COOKIE_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
@@ -815,7 +839,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
   // Nunca a mesma credencial, e em production a credencial de outro processo nem entra na API (secrets.ts).
   refuseSharedConnections(
     { name: "DATABASE_URL", url: raw.DATABASE_URL, reason: "a API usa um papel restrito, separado dos papéis de migrations e de manutenção." },
-    [["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL]],
+    [["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL], ["AUTH_CLEANUP_DATABASE_URL", raw.AUTH_CLEANUP_DATABASE_URL]],
     issues,
   );
   if (raw.DATABASE_URL !== undefined && raw.DATABASE_STATEMENT_TIMEOUT_MS >= raw.API_HANDLER_TIMEOUT_MS) {
@@ -867,11 +891,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
     issues.push("API_RATE_LIMIT_ENABLED não pode ser desligada em production.");
   }
 
-  if (raw.PASSWORD_ARGON2_MEMORY_KIB * raw.PASSWORD_HASH_MAX_CONCURRENCY > PASSWORD_HASH_MEMORY_BUDGET_KIB) {
-    issues.push(
-      "PASSWORD_ARGON2_MEMORY_KIB × PASSWORD_HASH_MAX_CONCURRENCY não deve passar de 1 GiB (1048576 KiB).",
-    );
-  }
+  const passwordHashing = parsePasswordHashing(raw, issues);
 
   const session = parseSessionConfig(raw, isProduction, issues);
   const rateLimitHmacKey = parseRateLimitHmacKey(raw.AUTH_RATE_LIMIT_HMAC_KEY, isProduction, issues);
@@ -915,15 +935,7 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
           healthTimeoutMs: raw.DATABASE_HEALTH_TIMEOUT_MS,
         }
       : null,
-    passwordHashing: {
-      argon2id: {
-        memoryKib: raw.PASSWORD_ARGON2_MEMORY_KIB,
-        passes: raw.PASSWORD_ARGON2_PASSES,
-        parallelism: raw.PASSWORD_ARGON2_PARALLELISM,
-      },
-      maxConcurrency: raw.PASSWORD_HASH_MAX_CONCURRENCY,
-      maxQueued: raw.PASSWORD_HASH_MAX_QUEUED,
-    },
+    passwordHashing,
     session,
     login: {
       rateLimitHmacKey,
@@ -962,6 +974,7 @@ const migrationRawSchema = z.object({
   // Lidas só para recusar a mesma credencial em conexões de processos distintos.
   DATABASE_URL: z.string().optional(),
   MAINTENANCE_DATABASE_URL: z.string().optional(),
+  AUTH_CLEANUP_DATABASE_URL: z.string().optional(),
 });
 
 /** Valida a conexão de migrations. Mensagens nunca repetem valores. */
@@ -987,7 +1000,7 @@ export function loadMigrationConfig(source: Record<string, string | undefined>):
     }
     refuseSharedConnections(
       { name: "MIGRATION_DATABASE_URL", url: raw.MIGRATION_DATABASE_URL, reason: "só as migrations usam o papel dono da estrutura." },
-      [["DATABASE_URL", raw.DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL]],
+      [["DATABASE_URL", raw.DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL], ["AUTH_CLEANUP_DATABASE_URL", raw.AUTH_CLEANUP_DATABASE_URL]],
       issues,
     );
   }
@@ -1103,6 +1116,29 @@ export function loadRemoteMigrationConfig(source: Record<string, string | undefi
   };
 }
 
+/** Comandos administrativos remotos (server/src/admin-remote.ts): a conexão das migrations remotas e a política de hash. */
+export interface RemoteAdminConfig {
+  remote: RemoteMigrationConfig;
+  passwordHashing: PasswordHashingConfig;
+}
+
+/** Senha de conta nunca vem do ambiente. `PASSWORD_ARGON2_*` e `PASSWORD_HASH_*` são parâmetros do hash. */
+const PASSWORD_VARIABLE = /PASSWORD|PASSWD|PASSPHRASE|SENHA/i;
+const PASSWORD_PARAMETER = /^PASSWORD_(?:ARGON2|HASH)_[A-Z_]+$/;
+
+export function loadRemoteAdminConfig(source: Record<string, string | undefined>): RemoteAdminConfig {
+  const remote = loadRemoteMigrationConfig(source);
+  const parsed = passwordHashingRawSchema.safeParse(withoutEmptyValues(source));
+  if (!parsed.success) throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+  const issues: string[] = [];
+  if (Object.keys(source).some((name) => source[name] !== undefined && PASSWORD_VARIABLE.test(name) && !PASSWORD_PARAMETER.test(name))) {
+    issues.push("Há uma variável de senha no ambiente. A senha da conta só é aceita no terminal, sem eco: remova a variável.");
+  }
+  const passwordHashing = parsePasswordHashing(parsed.data, issues);
+  if (issues.length > 0) throw new ConfigError(issues);
+  return { remote, passwordHashing };
+}
+
 function parseRemoteUrl(value: string, issues: string[]) {
   const invalid = () => {
     issues.push("MIGRATION_DATABASE_URL deve ser uma URL postgres:// ou postgresql:// válida.");
@@ -1179,6 +1215,7 @@ const maintenanceRawSchema = z.object({
   // Lidas só para recusar a mesma credencial da API ou das migrations.
   DATABASE_URL: z.string().optional(),
   MIGRATION_DATABASE_URL: z.string().optional(),
+  AUTH_CLEANUP_DATABASE_URL: z.string().optional(),
   R2_ENDPOINT: z.string().optional(),
   R2_BUCKET: z.string().optional(),
   R2_ACCESS_KEY_ID: z.string().optional(),
@@ -1213,7 +1250,7 @@ export function loadPhotoMaintenanceConfig(source: Record<string, string | undef
     }
     refuseSharedConnections(
       { name: "MAINTENANCE_DATABASE_URL", url: raw.MAINTENANCE_DATABASE_URL, reason: "a manutenção usa um papel técnico próprio (torres_maintenance)." },
-      [["DATABASE_URL", raw.DATABASE_URL], ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL]],
+      [["DATABASE_URL", raw.DATABASE_URL], ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL], ["AUTH_CLEANUP_DATABASE_URL", raw.AUTH_CLEANUP_DATABASE_URL]],
       issues,
     );
   }
@@ -1253,6 +1290,83 @@ export function loadPhotoMaintenanceConfig(source: Record<string, string | undef
     pendingMinAgeSeconds: raw.PHOTO_CLEANUP_PENDING_MIN_AGE_MINUTES * 60,
     retryBaseSeconds: raw.PHOTO_CLEANUP_RETRY_BASE_SECONDS,
     retryMaxSeconds: raw.PHOTO_CLEANUP_RETRY_MAX_SECONDS,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rotina de LIMPEZA da autenticação (server/src/auth-cleanup.ts)
+// ---------------------------------------------------------------------------
+
+/** Conexão PRÓPRIA, com um login membro só de `torres_auth_maintenance`. Os prazos de retenção não são configuráveis. */
+export interface AuthCleanupConfig {
+  env: RuntimeEnv;
+  database: DatabaseConfig;
+  /** Linhas por transação. */
+  batchSize: number;
+}
+
+const authCleanupRawSchema = z.object({
+  NODE_ENV: rawSchema.shape.NODE_ENV,
+  AUTH_CLEANUP_DATABASE_URL: z.string().optional(),
+  AUTH_CLEANUP_DATABASE_TLS: z
+    .enum(["disable", "verify"], { error: "AUTH_CLEANUP_DATABASE_TLS deve ser disable ou verify." })
+    .optional(),
+  AUTH_CLEANUP_DATABASE_TLS_CA_FILE: z.string().optional(),
+  AUTH_CLEANUP_DATABASE_CONNECT_TIMEOUT_MS: milliseconds("AUTH_CLEANUP_DATABASE_CONNECT_TIMEOUT_MS", 500, 60_000, 5_000),
+  AUTH_CLEANUP_DATABASE_STATEMENT_TIMEOUT_MS: milliseconds("AUTH_CLEANUP_DATABASE_STATEMENT_TIMEOUT_MS", 100, 300_000, 15_000),
+  AUTH_CLEANUP_BATCH_SIZE: positiveInt("AUTH_CLEANUP_BATCH_SIZE", 1, 1_000, 500),
+  // Lidas só para recusar a mesma credencial de outro processo.
+  DATABASE_URL: z.string().optional(),
+  MIGRATION_DATABASE_URL: z.string().optional(),
+  MAINTENANCE_DATABASE_URL: z.string().optional(),
+});
+
+/** Valida a configuração da limpeza. Mensagens nunca repetem valores. */
+export function loadAuthCleanupConfig(source: Record<string, string | undefined>): AuthCleanupConfig {
+  const { values, issues } = resolveSource(source, "authCleanup");
+  const parsed = authCleanupRawSchema.safeParse(values);
+  if (!parsed.success) {
+    throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
+  }
+  const raw = parsed.data;
+
+  if (raw.AUTH_CLEANUP_DATABASE_URL === undefined) {
+    issues.push("AUTH_CLEANUP_DATABASE_URL é obrigatória para a limpeza de autenticação (nenhuma outra conexão serve de alternativa).");
+  } else if (!isPostgresUrl(raw.AUTH_CLEANUP_DATABASE_URL)) {
+    issues.push("AUTH_CLEANUP_DATABASE_URL deve ser uma URL postgres:// ou postgresql:// válida.");
+  } else {
+    const params = new URL(raw.AUTH_CLEANUP_DATABASE_URL).searchParams;
+    if (URL_TLS_PARAMS.some((name) => params.has(name))) {
+      issues.push("AUTH_CLEANUP_DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use AUTH_CLEANUP_DATABASE_TLS.");
+    }
+    refuseSharedConnections(
+      { name: "AUTH_CLEANUP_DATABASE_URL", url: raw.AUTH_CLEANUP_DATABASE_URL, reason: "a limpeza usa um papel técnico próprio (torres_auth_maintenance)." },
+      [["DATABASE_URL", raw.DATABASE_URL], ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL]],
+      issues,
+    );
+  }
+  if (raw.NODE_ENV === "production" && raw.AUTH_CLEANUP_DATABASE_TLS !== "verify") {
+    issues.push("AUTH_CLEANUP_DATABASE_TLS=verify é obrigatória em production (conexão com o banco sempre cifrada e com certificado conferido).");
+  }
+  if (raw.AUTH_CLEANUP_DATABASE_TLS_CA_FILE !== undefined && raw.AUTH_CLEANUP_DATABASE_TLS !== "verify") {
+    issues.push("AUTH_CLEANUP_DATABASE_TLS_CA_FILE exige AUTH_CLEANUP_DATABASE_TLS=verify.");
+  }
+  if (issues.length > 0) throw new ConfigError(issues);
+
+  return {
+    env: raw.NODE_ENV,
+    database: {
+      url: new Secret(raw.AUTH_CLEANUP_DATABASE_URL!),
+      tls: raw.AUTH_CLEANUP_DATABASE_TLS ?? "unspecified",
+      tlsCaFile: raw.AUTH_CLEANUP_DATABASE_TLS_CA_FILE ?? null,
+      // Uma transação por vez; a trava da execução usa uma conexão à parte.
+      poolMax: 1,
+      connectTimeoutMs: raw.AUTH_CLEANUP_DATABASE_CONNECT_TIMEOUT_MS,
+      idleTimeoutMs: 10_000,
+      statementTimeoutMs: raw.AUTH_CLEANUP_DATABASE_STATEMENT_TIMEOUT_MS,
+      healthTimeoutMs: 2_000,
+    },
+    batchSize: raw.AUTH_CLEANUP_BATCH_SIZE,
   };
 }
 

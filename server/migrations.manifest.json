@@ -121,6 +121,14 @@
     {
       "name": "20261227090000000_grant-runtime-inspection-type-writes",
       "sha256": "c080cabf6ccc07da84c028286cd4469f378975cbdfa541f8b3df0393d8d01ef3"
+    },
+    {
+      "name": "20261227090000001_add-admin-provisioning-audit",
+      "sha256": "8ee21be8a80a54bc27d0edcbb0039fb5eab10135e1fddb31020717ffb1b53323"
+    },
+    {
+      "name": "20261227090000002_grant-auth-maintenance-cleanup",
+      "sha256": "f7505224da3c1e804c1f937e10a06ededd53869eb72d3451002c6b3c7d72c866"
     }
   ]
 }

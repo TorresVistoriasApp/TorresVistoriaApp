@@ -170,6 +170,8 @@ Legenda de compatibilidade: **Compatível** · **Compatível com ajuste**
 
   Uma migration desse tipo é necessária **antes do primeiro administrador em
   produção**. Na prática isso fica depois do MFA (D2) e não afeta a P1.4.1.
+- **Atualização:** a migration `add-admin-provisioning-audit` traz os eventos e `revoked_by`, e
+  `admin:remote create-platform-admin` concede o primeiro acesso. A revogação ainda não tem comando.
 
 ---
 
@@ -281,6 +283,8 @@ esquema `iam`. Esta etapa não cria migrations.
 
 Ver D6. Recomendado: uma migration aditiva com eventos de concessão e
 revogação, e quem revogou, antes do primeiro administrador em produção.
+
+**Atualização:** resolvido pela migration `add-admin-provisioning-audit` (criada, ainda não aplicada).
 
 ---
 
@@ -487,7 +491,7 @@ mecanismo existente:
 - Executar `tests/server/login.integration.test.ts` contra o PostgreSQL local
   com a credencial de teste. A suíte não foi executada nesta etapa porque a
   variável de ambiente não estava disponível.
-- Limpeza periódica de `iam.auth_attempts` expirados.
+- Limpeza periódica de `iam.auth_attempts` expirados: comando `auth-cleanup` criado; falta agendar.
 - Medir o tempo de resposta das falhas no ambiente real. A equivalência de
   tempo é garantida pela estrutura (uma verificação Argon2id por tentativa),
   não por medição.
@@ -496,7 +500,7 @@ mecanismo existente:
     application/json` em login e logout;
   - corpo `{}` no logout;
   - tratar 401 `INVALID_CREDENTIALS`, 429 com `Retry-After` e 503.
-- Os itens C7, C8 e C9 continuam pendentes para as etapas indicadas.
+- Os itens C7 e C8 continuam pendentes para as etapas indicadas.
 
 ---
 

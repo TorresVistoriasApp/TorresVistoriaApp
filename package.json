@@ -44,7 +44,8 @@
     "api:migrate:status": "npm run migrate --workspace=server -- status",
     "api:migrate:create": "npm run migrate --workspace=server -- create",
     "api:migrate:manifest": "npm run migrate --workspace=server -- manifest",
-    "api:migrate:remote": "npm run migrate:remote --workspace=server --"
+    "api:migrate:remote": "npm run migrate:remote --workspace=server --",
+    "api:admin:remote": "npm run admin:remote --workspace=server --"
   },
   "workspaces": [
     "server"

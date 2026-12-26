@@ -194,7 +194,7 @@ entre os dois comandos, `up` recusa e é preciso rodar `status` outra vez.
 
 | Garantia | Como |
 |---|---|
-| Destino e papel certos | Antes de qualquer escrita, confere o banco, `session_user = current_user = torres_owner`, a propriedade do banco, a ausência de privilégios administrativos, os três grupos e a permissão de `SET` para `torres_laudo_verifier` |
+| Destino e papel certos | Antes de qualquer escrita, confere o banco, `session_user = current_user = torres_owner`, a propriedade do banco, a ausência de privilégios administrativos, os quatro grupos e a permissão de `SET` para `torres_laudo_verifier` |
 | Executa o que foi confirmado | Os arquivos são lidos uma vez, conferidos com o manifesto e executados dessa cópia em memória; trocar um arquivo durante a execução não tem efeito |
 | Sem execução simultânea | A trava consultiva do runner é obtida **antes** da conferência e mantida até o fim; vale também contra o comando local |
 | Atomicidade | Uma transação por migration, em ordem; o histórico é relido antes de cada uma |
@@ -224,6 +224,9 @@ migration nova ou restaure um backup.
 | `tests/server/migrations.test.ts` | Proteção de destino, opções do runner, CLI (inclusive: só `MIGRATION_DATABASE_URL`, sem fallback para `DATABASE_URL`, e recusa da mesma conta nas duas), formato dos arquivos | Nenhum |
 | `tests/server/migration-manifest.test.ts` | Manifesto × arquivos, normalização de fim de linha, prefixo das migrations novas | Nenhum |
 | `tests/server/remote-migrations.test.ts` | `migrate:remote`: cada recusa sem nenhuma escrita, plano, trava, alterações durante a execução, `down`, ausência de credenciais na saída (runner real, cliente falso) | Nenhum |
+| `tests/server/admin-provisioning-migrations.test.ts` | Migrations da auditoria administrativa e do papel da limpeza, pelo texto | Nenhum |
+| `tests/server/remote-admin.test.ts`, `tests/server/auth-cleanup.test.ts` | Administração inicial e limpeza da autenticação: recusas sem escrita, transação, trava, vazamentos | Nenhum |
+| `tests/server/remote-admin.integration.test.ts`, `tests/server/auth-cleanup.integration.test.ts` | Os mesmos fluxos no banco real (exigem o papel `torres_auth_maintenance`) | PostgreSQL local real |
 | `tests/server/runtime-grants-architecture.test.ts` | Privilégios de `torres_runtime` pelo texto das migrations: toda tabela nova precisa de decisão de GRANT; nada de `GRANT ALL`, `DELETE`, `TRUNCATE`, `OWNER TO`, `PUBLIC` ou criação de papel | Nenhum |
 | `tests/server/database-roles.test.ts` | Separação das conexões (API × migrations), verificação do papel de execução na inicialização (falha fechada) | Nenhum |
 | `tests/server/migrations.integration.test.ts` | Aplicar, estrutura, restrições, concorrência, lock, ordem, rollback e reaplicação | PostgreSQL local real |

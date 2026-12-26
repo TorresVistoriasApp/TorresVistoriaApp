@@ -352,11 +352,11 @@ desativado e nunca confirmado. Política:
 - **Integridade e auditoria:** abandonado não tem códigos de recuperação (o gatilho dos códigos exige
   fator ativo) e nada o referencia. Os eventos (`mfa_enrollment_started` em `iam.auth_events`) não
   referenciam o fator e ficam intactos.
-- **Privilégios:** nenhum novo. O papel de execução continua sem DELETE: com a conexão da API, a limpeza
+- **Privilégios:** a rotina agendada usa `torres_auth_maintenance` (migration `grant-auth-maintenance-cleanup`). O papel de execução continua sem DELETE: com a conexão da API, a limpeza
   falha com 42501 e o lote é desfeito.
 
-A limpeza ainda não tem agendamento nem comando próprio: o ponto de entrada operacional (como o da
-recifragem) depende do procedimento administrativo de produção.
+Comando: `auth-cleanup`, uma execução por chamada (`docs/backend-production-config.md`, "Limpeza da
+autenticação"). O agendador é externo e ainda não está configurado.
 
 ### Testes
 
@@ -516,6 +516,9 @@ Papel de execução (`torres_runtime`):
 
 Depois que existe um administrador com MFA, toda emissão e revogação deve identificá-lo.
 
+Comando: `admin:remote issue-mfa-bootstrap` (`docs/backend-production-config.md`, "Administração inicial"), que
+recusa a emissão emergencial se algum administrador já tiver MFA.
+
 **Limitação do backfill histórico:** ao aplicar `add-mfa-bootstrap-origin`, cada linha existente recebe a
 origem pelo emissor: com emissor, `administrator`; sem emissor, `emergency`. Uma autorização antiga cujo
 emissor já tinha sido excluído antes dessa migration fica indistinguível de uma emergencial e recebe
@@ -547,8 +550,8 @@ bootstrap") e atende aos itens 1, 2, 3 e 5; o 6 continua pendente. A emissão n�
 - uma falha desfaz só o lote atual.
 
 O gatilho `add-mfa-challenge-retention-guard` recusa (23514), para qualquer papel, a exclusão de desafio
-ainda válido; a cascata da conta passa. O papel de execução não tem DELETE (42501). Como a limpeza dos
-cadastros, ainda não tem agendamento.
+ainda válido; a cascata da conta passa. O papel de execução não tem DELETE (42501). O comando
+`auth-cleanup` executa também esta limpeza.
 
 ### Migrations da P1.5.2.4
 

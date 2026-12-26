@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigError, describeConfig, loadConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
+import { ConfigError, describeConfig, loadAuthCleanupConfig, loadConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
 import { PROCESS_SECRETS, resolveSecrets, SECRET_FILE_MAX_BYTES, SECRET_NAMES, type SecretName } from "../../server/src/config/secrets.ts";
 import { assertDevSeedTarget } from "../../server/scripts/seed-dev-account-core.ts";
 import { fakeMfaKey } from "./support/mfa-keys.ts";
@@ -28,6 +28,7 @@ const VALUES: Record<SecretName, string> = {
   DATABASE_URL: url("torres_app"),
   MAINTENANCE_DATABASE_URL: url("torres_photo_maintenance"),
   MIGRATION_DATABASE_URL: url("torres_owner"),
+  AUTH_CLEANUP_DATABASE_URL: url("torres_auth_cleanup"),
   R2_ACCESS_KEY_ID: PRODUCTION_R2.R2_ACCESS_KEY_ID,
   R2_SECRET_ACCESS_KEY: PRODUCTION_R2.R2_SECRET_ACCESS_KEY,
   AUTH_RATE_LIMIT_HMAC_KEY: fakeMfaKey(103).toString("base64url"),
@@ -81,8 +82,9 @@ const PROCESSES = {
     },
     load: (env: Env): unknown => loadRemoteMigrationConfig(env),
   },
+  authCleanup: { plain: { NODE_ENV: "production", AUTH_CLEANUP_DATABASE_TLS: "verify" }, load: (env: Env): unknown => loadAuthCleanupConfig(env) },
 } as const;
-const PROCESS_NAMES = ["api", "maintenance", "migrations"] as const;
+const PROCESS_NAMES = ["api", "maintenance", "migrations", "authCleanup"] as const;
 
 function issuesOf(load: () => unknown): string {
   try {
@@ -212,6 +214,7 @@ describe("credenciais iguais entre processos (development e test, ambiente compa
     DATABASE_URL: (env: Env): unknown => loadConfig(env),
     MIGRATION_DATABASE_URL: (env: Env): unknown => loadMigrationConfig(env),
     MAINTENANCE_DATABASE_URL: (env: Env): unknown => loadPhotoMaintenanceConfig({ ...PRODUCTION_R2, ...env }),
+    AUTH_CLEANUP_DATABASE_URL: (env: Env): unknown => loadAuthCleanupConfig(env),
   };
   const NAMES = Object.keys(LOADERS) as Array<keyof typeof LOADERS>;
   const pairs = NAMES.flatMap((own) => NAMES.filter((other) => other !== own).map((other) => [own, other] as const));
@@ -227,7 +230,7 @@ describe("credenciais iguais entre processos (development e test, ambiente compa
   });
 
   it("contas distintas no mesmo ambiente continuam aceitas", () => {
-    const env = { NODE_ENV: "development", ...direct(["DATABASE_URL", "MIGRATION_DATABASE_URL"]), ...byFile(["MAINTENANCE_DATABASE_URL"]) };
+    const env = { NODE_ENV: "development", ...direct(["DATABASE_URL", "MIGRATION_DATABASE_URL", "AUTH_CLEANUP_DATABASE_URL"]), ...byFile(["MAINTENANCE_DATABASE_URL"]) };
     for (const name of NAMES) expect(() => LOADERS[name](env)).not.toThrow();
   });
 });
@@ -298,6 +301,8 @@ describe("processos reais: a recusa sai sem conteúdo nem caminho", () => {
     ["main.ts", "api"],
     ["photo-maintenance.ts", "maintenance"],
     ["migrate-remote.ts", "migrations"],
+    ["admin-remote.ts", "migrations"],
+    ["auth-cleanup.ts", "authCleanup"],
   ] as const)("%s → código 1", (entry, name) => {
     const own = PROCESS_SECRETS[name][0];
     const args = name === "migrations" ? ["status"] : [];

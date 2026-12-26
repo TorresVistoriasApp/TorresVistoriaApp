@@ -14,7 +14,7 @@ import path from "node:path";
 /** Tamanho máximo do arquivo. Folgado para o maior segredo real (8 chaves de MFA têm menos de 1 KiB). */
 export const SECRET_FILE_MAX_BYTES = 16 * 1024;
 
-const DATABASE_SECRETS = ["DATABASE_URL", "MAINTENANCE_DATABASE_URL", "MIGRATION_DATABASE_URL"] as const;
+const DATABASE_SECRETS = ["DATABASE_URL", "MAINTENANCE_DATABASE_URL", "MIGRATION_DATABASE_URL", "AUTH_CLEANUP_DATABASE_URL"] as const;
 const R2_SECRETS = ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
 const API_SECRETS = ["AUTH_RATE_LIMIT_HMAC_KEY", "MFA_ENCRYPTION_KEYS", "MFA_RECOVERY_HMAC_KEYS"] as const;
 
@@ -27,6 +27,7 @@ export const PROCESS_SECRETS = Object.freeze({
   api: ["DATABASE_URL", ...R2_SECRETS, ...API_SECRETS],
   maintenance: ["MAINTENANCE_DATABASE_URL", ...R2_SECRETS],
   migrations: ["MIGRATION_DATABASE_URL"],
+  authCleanup: ["AUTH_CLEANUP_DATABASE_URL"],
 }) satisfies Readonly<Record<string, readonly SecretName[]>>;
 export type SecretProcess = keyof typeof PROCESS_SECRETS;
 
@@ -34,6 +35,7 @@ const PROCESS_LABEL: Record<SecretProcess, string> = {
   api: "da API em production",
   maintenance: "da manutenção de fotos em production",
   migrations: "das migrations remotas",
+  authCleanup: "da limpeza de autenticação em production",
 };
 
 /**
