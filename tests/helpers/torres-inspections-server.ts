@@ -20,7 +20,12 @@ import {
   NEXT_NUMBER_SQL,
   UPDATE_INSPECTION_CONTENT_SQL,
 } from "../../server/src/modules/vistoria/inspections/inspection-repository.ts";
-import { COUNT_ACTIVE_INSPECTION_TYPES_SQL, INSPECTION_TYPE_REPOSITORY_SQL } from "../../server/src/modules/vistoria/inspection-types/inspection-type-repository.ts";
+import {
+  COUNT_ACTIVE_INSPECTION_TYPES_SQL,
+  INSERT_INSPECTION_TYPE_SQL,
+  INSPECTION_TYPE_REPOSITORY_SQL,
+  UPDATE_INSPECTION_TYPE_SQL,
+} from "../../server/src/modules/vistoria/inspection-types/inspection-type-repository.ts";
 import { DatabaseQueryError } from "../../server/src/infra/database/postgres.ts";
 import { INSERT_CHECKLIST_ITEM_SQL, LIST_CHECKLIST_ITEMS_SQL, UPDATE_CHECKLIST_ITEM_SQL } from "../../server/src/modules/vistoria/checklist/checklist-repository.ts";
 import {
@@ -348,6 +353,25 @@ export async function createInspectionsServer(
             return result([{ id: photo.id }]);
           }
           if (text === ACTIVE_TYPE_EXISTS_SQL) return result(values[0] === context && activeTypes.some((type) => type.tenant_id === values[0] && type.id === values[1]) ? [{}] : []);
+          // Cadastro e edição do catálogo (P1.7.5), como a tabela: nome único por empresa sem diferenciar maiúsculas
+          // (23505), edição só de tipo ativo da empresa do contexto. RLS, privilégios e corrida: PostgreSQL real em
+          // inspection-type-writes-homologation.
+          if (text === INSERT_INSPECTION_TYPE_SQL || text === UPDATE_INSPECTION_TYPE_SQL) {
+            if (values[0] !== context) throw new Error("Fora do contexto da empresa.");
+            const own = activeTypes.filter((type) => type.tenant_id === values[0]);
+            const target = text === UPDATE_INSPECTION_TYPE_SQL ? own.find((type) => type.id === values[1]) : undefined;
+            if (text === UPDATE_INSPECTION_TYPE_SQL && !target) return result([]);
+            const name = (text === INSERT_INSPECTION_TYPE_SQL ? values[1] : (values[2] ?? target!.name)) as string;
+            if (own.some((type) => type !== target && type.name.toLowerCase() === name.toLowerCase())) throw new DatabaseQueryError("23505");
+            if (target) {
+              target.name = name;
+              target.price = (values[3] as string | null) ?? target.price;
+              return result([target]);
+            }
+            const created = { id: randomUUID(), tenant_id: values[0] as string, name, price: values[2] as string, sort_order: 0 };
+            activeTypes.push(created);
+            return result([created]);
+          }
           if (INSPECTION_TYPE_REPOSITORY_SQL.includes(text)) {
             const own = activeTypes.filter((type) => type.tenant_id === values[0] && type.tenant_id === context);
             return result(text === COUNT_ACTIVE_INSPECTION_TYPES_SQL ? [{ total: own.length }] : own.slice(Number(values[2]), Number(values[2]) + Number(values[1])));
@@ -502,6 +526,10 @@ export async function createInspectionsServer(
       const id = randomUUID();
       activeTypes.push({ id, tenant_id: tenants[tenant], name, price: "350.00", sort_order: activeTypes.length });
       return id;
+    },
+    /** Tipos ativos gravados da empresa (cópia), para conferir cadastro e edição (P1.7.5). */
+    inspectionTypes(tenant: keyof typeof tenants): Array<{ id: string; name: string; price: string }> {
+      return activeTypes.filter((type) => type.tenant_id === tenants[tenant]).map(({ id, name, price }) => ({ id, name, price }));
     },
     /** Avaliações técnicas e laudos emitidos (todas as empresas), P1.6.10. */
     assessments,

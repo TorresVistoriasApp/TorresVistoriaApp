@@ -391,8 +391,24 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     await page.getByRole("alert").nth(2).waitFor({ timeout: 30_000 });
     expect(await shows("Serviço temporariamente indisponível. Tente novamente em instantes.")).toBe(true);
     failDashboard = false;
-    while ((await button("Tentar novamente").count()) > 0) await button("Tentar novamente").first().click();
+    // Um "Tentar novamente" por bloco do Dashboard que falhou (totais, mensal e marcas; as recentes vêm da listagem, que
+    // não falha). Cada clique refaz SÓ a consulta do bloco, e o botão dele continua no DOM até a resposta chegar: o
+    // próximo clique só acontece depois que o bloco anterior saiu do erro. Contar e clicar sem esperar essa transição
+    // clicava de novo num botão prestes a sumir (P1.7.5, primeira homologação: timeout no clique).
+    const retryButtons = () => button("Tentar novamente");
+    const failedBlocks = await retryButtons().count();
+    expect(failedBlocks).toBe(3);
+    for (let remaining = failedBlocks - 1; remaining >= 0; remaining -= 1) {
+      await retryButtons().first().click();
+      try {
+        await expect.poll(() => retryButtons().count(), { timeout: 15_000 }).toBe(remaining);
+      } catch {
+        throw new Error(await diagnostics.report(`nova tentativa: esperados ${remaining} blocos com erro`));
+      }
+    }
+    expect(await page.getByRole("alert").filter({ hasText: "Serviço temporariamente indisponível" }).count()).toBe(0);
     expect(await card("Total vistorias")).toBe("1");
+    expect(await shows("Renault")).toBe(true);
 
     // Logout e o vistoriador da X: só as dele, nada da Y nem do administrador.
     diagnostics.step("logout");

@@ -6,7 +6,7 @@ import { PageHeader } from "@/shared/components/page-header";
 
 /** Configurações no modo Torres: só o que a API já fornece, em leitura. */
 export function TorresSettingsPage() {
-  const { email, fullName, role } = useUser();
+  const { email, fullName, role, isSuperAdmin } = useUser();
   const { company } = useTenantContext();
   const rows = [
     ["Empresa", company?.trade_name ?? "—"],
@@ -28,7 +28,7 @@ export function TorresSettingsPage() {
           ))}
         </dl>
       </section>
-      <TorresInspectionTypesCatalog />
+      <TorresInspectionTypesCatalog canEdit={isSuperAdmin} />
       <p className="text-sm text-muted-foreground">
         Edição da empresa e do perfil, troca de senha, autenticador e privacidade ainda não estão disponíveis no modo Torres.
       </p>

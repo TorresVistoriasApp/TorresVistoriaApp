@@ -12,6 +12,12 @@ import { createTorresApiClient, TORRES_PDF_TYPES, type TorresApiClient } from "@
  *   texto. Nenhum parâmetro identifica a empresa: outro nome na query → 400.
  *   Erros: 401 (sem sessão), 403 (PLATFORM_ADMIN ou papel não permitido), 400,
  *   503.
+ * - POST /api/v1/vistoria/inspection-types com `{ name, price }` → 201 com o tipo
+ *   (ativo, ordem 0). PATCH /api/v1/vistoria/inspection-types/:id com `name` e/ou
+ *   `price` → 200 com o tipo (só tipo ativo da empresa; senão 404). Só SUPER_ADMIN
+ *   (403 para os demais). `price` em texto com 2 casas. 409
+ *   `INSPECTION_TYPE_NAME_TAKEN`: nome já usado na empresa, sem diferenciar
+ *   maiúsculas (P1.7.5).
  *
  * Contrato (server/src/modules/vistoria/inspections/inspections.routes.ts):
  * - GET /api/v1/vistoria/inspections?limit&offset&sort&status&plate&plateMatch&clientName&inspectionTypeId&dateFrom&dateTo&q → 200
@@ -65,6 +71,20 @@ export const torresInspectionTypePageSchema = z
 
 export type TorresInspectionType = z.infer<typeof inspectionTypeSchema>;
 export type TorresInspectionTypePage = z.infer<typeof torresInspectionTypePageSchema>;
+
+/** Cadastro e edição do catálogo (P1.7.5): mesmas regras do backend (inspection-type-input.ts). */
+export const INSPECTION_TYPE_NAME_MAX = 120;
+export const INSPECTION_TYPE_PRICE_PATTERN = /^(?:0|[1-9]\d{0,9})\.\d{2}$/;
+/** Código do 409 de nome repetido na empresa. */
+export const INSPECTION_TYPE_NAME_TAKEN = "INSPECTION_TYPE_NAME_TAKEN";
+
+export interface TorresInspectionTypeInput {
+  name: string;
+  /** Decimal em texto com 2 casas (ex.: "350.00"). */
+  price: string;
+}
+
+export type TorresInspectionTypeUpdate = Partial<TorresInspectionTypeInput>;
 
 export interface ListInspectionTypesOptions {
   limit?: number;
@@ -353,6 +373,13 @@ async function toBase64(blob: Blob): Promise<string> {
 export interface TorresVistoriaApi {
   /** Tipos de vistoria ativos da empresa da sessão (paginado). Sem cache nem persistência. */
   listInspectionTypes(options?: ListInspectionTypesOptions): Promise<TorresInspectionTypePage>;
+  /**
+   * Cadastra um tipo (só SUPER_ADMIN). Sem resposta válida (`network`, `server`, `unavailable`, `invalid_response`), ele
+   * pode ter sido gravado: recarregue o catálogo antes de tentar de novo (o nome repetido recebe 409).
+   */
+  createInspectionType(input: TorresInspectionTypeInput): Promise<TorresInspectionType>;
+  /** Altera nome e/ou preço de um tipo ativo (só SUPER_ADMIN). Só os campos presentes são enviados. */
+  updateInspectionType(id: string, input: TorresInspectionTypeUpdate): Promise<TorresInspectionType>;
   /** Vistorias no escopo da sessão: empresa ativa e, para INSPECTOR, só as dele (paginado). */
   listInspections(options?: ListInspectionsOptions): Promise<TorresInspectionPage>;
   /** Uma vistoria no mesmo escopo da listagem. Fora dele ou inexistente: `not_found`. */
@@ -478,6 +505,38 @@ function assertPage(options: ListInspectionTypesOptions): void {
 }
 
 const parsePage = (body: unknown): TorresInspectionTypePage => torresInspectionTypePageSchema.parse(body);
+
+/**
+ * Corpo do cadastro/edição do tipo: só `name` (aparado) e `price`, com as regras do backend. Fora delas nem chega ao
+ * servidor (RangeError). Empresa, ativo e ordem nunca saem daqui.
+ */
+function inspectionTypeBody(input: TorresInspectionTypeUpdate): TorresInspectionTypeUpdate {
+  const body: TorresInspectionTypeUpdate = {};
+  if (input.name !== undefined) {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (name.length < 1 || name.length > INSPECTION_TYPE_NAME_MAX || CONTROL_CHARS.test(name)) throw new RangeError("Nome do tipo inválido.");
+    body.name = name;
+  }
+  if (input.price !== undefined) {
+    if (typeof input.price !== "string" || !INSPECTION_TYPE_PRICE_PATTERN.test(input.price)) throw new RangeError("Preço do tipo inválido.");
+    body.price = input.price;
+  }
+  return body;
+}
+
+function inspectionTypePath(id: string): string {
+  if (!z.guid().safeParse(id).success) {
+    throw new TorresApiError({ kind: "not_found", status: null, code: "INVALID_ID", path: VISTORIA_INSPECTION_TYPES_PATH });
+  }
+  return `${VISTORIA_INSPECTION_TYPES_PATH}/${id}`;
+}
+
+/** O tipo devolvido, e o mesmo do pedido (edição). */
+const parseInspectionType = (id?: string) => (body: unknown): TorresInspectionType => {
+  const type = inspectionTypeSchema.parse(body);
+  if (id !== undefined && type.id.toLowerCase() !== id.toLowerCase()) throw new Error("Tipo diferente do pedido.");
+  return type;
+};
 /** A vistoria completa, e a mesma do pedido. */
 const parseInspection = (id: string) => (body: unknown): TorresInspection => {
   const inspection = torresInspectionSchema.parse(body);
@@ -496,6 +555,23 @@ export function createTorresVistoriaApi(client: TorresApiClient = createTorresAp
         query: { limit: options.limit, offset: options.offset, sort: options.sort },
         ...(options.signal ? { signal: options.signal } : {}),
       });
+    },
+
+    async createInspectionType(input) {
+      if (input === null || typeof input !== "object" || input.name === undefined || input.price === undefined) {
+        throw new RangeError("Informe nome e preço do tipo.");
+      }
+      return client.request("POST", VISTORIA_INSPECTION_TYPES_PATH, {
+        body: inspectionTypeBody({ name: input.name, price: input.price }),
+        parse: parseInspectionType(),
+      });
+    },
+
+    async updateInspectionType(id, input) {
+      const path = inspectionTypePath(id);
+      const body = inspectionTypeBody({ name: input?.name, price: input?.price });
+      if (Object.keys(body).length === 0) throw new RangeError("Informe ao menos um campo para alterar.");
+      return client.request("PATCH", path, { body, parse: parseInspectionType(id) });
     },
 
     async listInspections(options = {}) {

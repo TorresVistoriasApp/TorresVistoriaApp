@@ -695,7 +695,7 @@ então monta o roteador do aplicativo.
   modo Torres". A página antiga não é importada nem carregada.
 - **Integrado hoje:** login, logout, sessão, seleção e troca de empresa,
   permissões, dados da conta e da empresa em Configurações, catálogo de tipos de
-  vistoria (leitura), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias,
+  vistoria (leitura; cadastro e edição para SUPER_ADMIN, P1.7.5), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias,
   validação pública do laudo (P1.7.4, `/validar/:codigo`) e páginas institucionais. Checklist, fotos, relatório,
   laudo e Dashboard: seções próprias abaixo.
 - **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
@@ -786,9 +786,30 @@ RLS estão em `docs/backend-business-data.md`.
     (`["torres", "vistoria", "inspection-types", { limit, offset }]`); as
     fronteiras de sessão e empresa limpam esse cache, e a área remonta por
     empresa.
-  - Não há cadastro nem edição nesta etapa.
+  - Cadastro e edição: P1.7.5, abaixo.
 - **Testes:** `tests/unit/infra/torres-api-vistoria.test.ts` e
   `tests/unit/app/torres/torres-inspection-types.test.ts`.
+
+### Cadastro e edição do catálogo (P1.7.5)
+
+- **Cliente:** `createInspectionType({ name, price })` e `updateInspectionType(id, { name?, price? })`. Corpo só com
+  `name` (aparado) e `price` (texto com 2 casas); fora das regras do backend (`INSPECTION_TYPE_NAME_MAX`,
+  `INSPECTION_TYPE_PRICE_PATTERN`, conferidas por teste contra o servidor) → `RangeError`, sem requisição. Id fora do
+  formato → `not_found` sem requisição. Resposta validada por Zod; na edição, tipo diferente do pedido →
+  `invalid_response`. Sem nova tentativa automática.
+- **Tela:** em Configurações, `TorresInspectionTypesCatalog canEdit={isSuperAdmin}` (a página decide pela sessão).
+  Para `SUPER_ADMIN`: "Novo tipo" e "Editar" em cada item, num diálogo com nome e valor de referência (máscara de
+  reais por centavos, sem ponto flutuante). Os demais papéis não veem os botões; o backend recusa com 403 de qualquer
+  forma. Sem excluir nem desativar.
+- **Estados:** validação local por campo; "Salvando..." com o formulário travado; sucesso fecha o diálogo, avisa e
+  invalida todo o cache do catálogo (`["torres", "vistoria", "inspection-types"]`, inclusive a lista usada na criação e
+  na edição de vistorias); nome repetido (409 `INSPECTION_TYPE_NAME_TAKEN`) aparece no campo; sem resposta válida
+  (rede, 5xx, 503, resposta fora do contrato), a tela pede para fechar e conferir o catálogo antes de repetir, porque o
+  cadastro pode ter sido gravado; 403, 404, sessão trocada e 429 com mensagens próprias, sem detalhe técnico.
+- **Testes:** `tests/unit/infra/torres-api-inspection-type-writes.test.ts`,
+  `tests/unit/app/torres/torres-inspection-type-form.test.ts` e `tests/integration/torres-inspection-types.browser.test.ts`
+  (Chrome: cadastro, edição, tipo novo na criação de vistoria, nome repetido, falha de comunicação e INSPECTOR sem
+  acesso).
 
 ## Listagem de vistorias (P1.6.2)
 
