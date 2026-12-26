@@ -47,8 +47,24 @@ const LIST_SQL: Readonly<Record<InspectionTypeSort, string>> = Object.freeze({
 export const COUNT_ACTIVE_INSPECTION_TYPES_SQL =
   "SELECT count(*)::int AS total FROM vistoria.inspection_types WHERE tenant_id = $1 AND is_active";
 
-/** Todas as consultas deste repositório (para o teste de arquitetura). */
+/** Consultas de LEITURA deste repositório (só tipos ativos). As escritas estão em INSPECTION_TYPE_WRITE_SQL. */
 export const INSPECTION_TYPE_REPOSITORY_SQL: readonly string[] = Object.freeze([...Object.values(LIST_SQL), COUNT_ACTIVE_INSPECTION_TYPES_SQL]);
+
+/**
+ * Cadastro (P1.7.5): empresa do escopo, nome e preço; `id`, ativo (true), ordem (0) e datas ficam com o padrão da
+ * tabela. O índice único (empresa, lower(nome)) recusa nome repetido (23505).
+ */
+export const INSERT_INSPECTION_TYPE_SQL = `INSERT INTO vistoria.inspection_types (tenant_id, name, price) VALUES ($1, $2, $3::numeric) RETURNING ${COLUMNS}`;
+
+/**
+ * Edição (P1.7.5): só nome e preço de um tipo ATIVO da empresa do escopo (`NULL` mantém o valor atual). Empresa,
+ * ativo/inativo e ordem nunca mudam aqui; o vínculo das vistorias (FK por empresa e id) continua o mesmo.
+ */
+export const UPDATE_INSPECTION_TYPE_SQL =
+  `UPDATE vistoria.inspection_types SET name = COALESCE($3::text, name), price = COALESCE($4::numeric, price) WHERE tenant_id = $1 AND id = $2 AND is_active RETURNING ${COLUMNS}`;
+
+/** Escritas deste repositório (para os testes de arquitetura e da guarda de SQL). */
+export const INSPECTION_TYPE_WRITE_SQL: readonly string[] = Object.freeze([INSERT_INSPECTION_TYPE_SQL, UPDATE_INSPECTION_TYPE_SQL]);
 
 interface InspectionTypeRow {
   [column: string]: unknown;
@@ -57,6 +73,8 @@ interface InspectionTypeRow {
   price: string;
   sort_order: number;
 }
+
+const toView = (row: InspectionTypeRow): InspectionTypeView => ({ id: row.id, name: row.name, price: row.price, sortOrder: row.sort_order });
 
 /** Página dentro dos limites (defesa em profundidade: a rota já valida). */
 export function assertInspectionTypePage(page: InspectionTypePageRequest): void {
@@ -74,7 +92,28 @@ export async function listActiveInspectionTypes(tx: TenantTransaction, page: Ins
   const rows = await tx.query<InspectionTypeRow>(LIST_SQL[page.sort], [tenantId, page.limit, page.offset]);
   const count = await tx.query<{ total: number }>(COUNT_ACTIVE_INSPECTION_TYPES_SQL, [tenantId]);
   return {
-    items: rows.rows.map((row) => ({ id: row.id, name: row.name, price: row.price, sortOrder: row.sort_order })),
+    items: rows.rows.map(toView),
     total: count.rows[0]?.total ?? 0,
   };
+}
+
+/** Cadastra um tipo ATIVO na empresa do escopo. Nome e preço já validados (inspection-type-input.ts). */
+export async function insertInspectionType(tx: TenantTransaction, input: { name: string; price: string }): Promise<InspectionTypeView> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionTypeRow>(INSERT_INSPECTION_TYPE_SQL, [tx.scope.tenantId, input.name, input.price]);
+  const row = result.rows[0];
+  if (!row) throw new Error("insertInspectionType: tipo não gravado.");
+  return toView(row);
+}
+
+/** Altera nome e/ou preço de um tipo ATIVO da empresa do escopo; `null` se não houver (outra empresa, inativo, inexistente). */
+export async function updateActiveInspectionType(
+  tx: TenantTransaction,
+  id: string,
+  changes: { name?: string; price?: string },
+): Promise<InspectionTypeView | null> {
+  assertTenantTransaction(tx);
+  const result = await tx.query<InspectionTypeRow>(UPDATE_INSPECTION_TYPE_SQL, [tx.scope.tenantId, id, changes.name ?? null, changes.price ?? null]);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
 }

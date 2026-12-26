@@ -142,7 +142,8 @@ o dono) e verificam essa pré-condição. A prova com o papel de execução est�
 | 503 | sem banco |
 | 500 | erro interno, sem detalhes do banco |
 
-Não há criação, edição nem exclusão nesta etapa.
+Cadastro e edição: P1.7.5, seção "Catálogo: cadastro e edição (P1.7.5)". Não há exclusão nem
+desativação pela API.
 
 ## Frontend (modo Torres)
 
@@ -518,6 +519,57 @@ ou os privilégios de `torres_runtime`, a busca é **uma** função `SECURITY DE
 - O PDF do laudo imprime o código, mas não o endereço da validação; a pessoa abre
   `/validar/<código>`. Laudos emitidos são imutáveis.
 
+## Catálogo: cadastro e edição (P1.7.5)
+
+Decisão aprovada: cadastro e edição só para `SUPER_ADMIN`, com nome e valor de referência (o preço já era
+obrigatório na tabela e exibido no catálogo; nenhuma regra financeira nova). Sem exclusão física e sem desativação.
+
+### Rotas
+
+| Rota | Corpo | Sucesso |
+|---|---|---|
+| `POST /api/v1/vistoria/inspection-types` | `{ name, price }` | 201 com `{ id, name, price, sortOrder }` (tipo ativo, ordem 0) |
+| `PATCH /api/v1/vistoria/inspection-types/:id` | `name` e/ou `price` | 200 com o tipo |
+
+- **Política:** `requirePrincipal: { allow: ["TENANT_MEMBER"], roles: ["SUPER_ADMIN"] }`. `INSPECTOR` e
+  `PLATFORM_ADMIN` recebem 403 antes de qualquer consulta. A consulta (`GET`) continua para os dois papéis da
+  empresa. CSRF e sessão declarada (`X-Torres-Session`), como toda escrita.
+- **Empresa:** só a da sessão (`tenantScopeOf`), em `withTenantTransaction`; o corpo aceita SOMENTE `name` e
+  `price` (`propertyNames`), ambos texto JSON (checagem antes da coerção do ajv). Empresa, ativo/inativo e ordem
+  nunca são entrada.
+- **Regras** (`inspection-type-input.ts`, as mesmas dos CHECKs): nome aparado, 1 a 120 caracteres, sem caracteres de
+  controle; preço decimal em texto com 2 casas, sem sinal e sem zeros à esquerda, até `9999999999.99`.
+- **Edição:** só de tipo ATIVO da empresa; inexistente, de outra empresa ou inativo → 404
+  `INSPECTION_TYPE_NOT_FOUND`, sem distinguir. Campo ausente fica como está.
+- **Nome repetido:** 409 `INSPECTION_TYPE_NAME_TAKEN`. Quem decide é o índice único
+  `inspection_types_tenant_name_key` (empresa, `lower(name)`), que vale também contra tipos inativos e em corrida
+  (23505 → 409). Outros erros do banco: 500 genérico.
+- **Concorrência:** a tabela não tem versão; duas edições do mesmo tipo terminam com a última gravação. Os campos
+  são só nome e preço, e a corrida de nomes é resolvida pelo índice único.
+
+### Banco
+
+Migration `grant-runtime-inspection-type-writes` (só privilégios, Down revoga exatamente o mesmo):
+`INSERT (tenant_id, name, price)` e `UPDATE (name, price)` em `vistoria.inspection_types` para `torres_runtime`.
+`id`, `is_active`, `sort_order` e as datas ficam com o padrão da tabela; `updated_at` muda pelo gatilho. Sem
+`DELETE`. A RLS (ENABLE + FORCE, com `WITH CHECK`) é a segunda barreira.
+
+### Vínculos e histórico
+
+- As vistorias apontam para o tipo por `(tenant_id, inspection_type_id)` (FK, `ON DELETE RESTRICT`). A edição não
+  muda o id: as vistorias continuam no mesmo tipo, e o filtro da listagem por tipo continua igual.
+- **Laudos emitidos não mudam:** o PDF e o digest gravados na emissão guardam o nome do tipo daquele momento.
+- **Relatório informativo** (P1.6.9) e telas mostram o nome ATUAL do tipo, inclusive em vistorias antigas (como no
+  legado). Não há histórico de nomes.
+
+### Testes
+
+`tests/server/inspection-type-writes.test.ts` (rotas, política, validação, SQL e migration, sem banco),
+`tests/server/inspection-type-writes-homologation.integration.test.ts` (PostgreSQL com o papel real da API:
+privilégios por coluna, RLS, 403, 409 inclusive em corrida, 404 fora da empresa e para inativo, vínculo preservado),
+`tests/unit/infra/torres-api-inspection-type-writes.test.ts`, `tests/unit/app/torres/torres-inspection-type-form.test.ts`
+e `tests/integration/torres-inspection-types.browser.test.ts` (Chrome).
+
 ## Limitações conhecidas
 
 - A RLS não protege conexões de superusuário/`BYPASSRLS`. Desde a P1.5.1 a
@@ -525,8 +577,8 @@ ou os privilégios de `torres_runtime`, a busca é **uma** função `SECURITY DE
   No PostgreSQL **local** (`torres_dev`) o papel restrito já foi provisionado
   manualmente (`torres_runtime` + `torres_app`) e a API sobe com ele. Staging e
   produção ainda **não** estão provisionados.
-- Não há escrita no catálogo (cadastro e edição ficam para uma etapa própria,
-  só para `SUPER_ADMIN`).
+- Cadastro e edição do catálogo só para `SUPER_ADMIN` (P1.7.5). Exclusão,
+  desativação, reativação e ordem de exibição continuam sem rota.
 - O frontend Supabase continua usando `public.inspection_types`. Não há
   migração de dados.
 - A paginação é por `offset`, o que basta para catálogos pequenos. Listas

@@ -81,6 +81,7 @@ describe("suítes que usam o papel da API (TORRES_TEST_API_DATABASE_URL)", () =>
       "tests/server/checklist-homologation.integration.test.ts",
       "tests/server/dashboard-homologation.integration.test.ts",
       "tests/server/inspection-list-homologation.integration.test.ts",
+      "tests/server/inspection-type-writes-homologation.integration.test.ts",
       "tests/server/laudo-verification-homologation.integration.test.ts",
       "tests/server/photos-homologation.integration.test.ts",
       "tests/server/torres-inspections-homologation.integration.test.ts",

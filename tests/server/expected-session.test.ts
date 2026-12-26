@@ -131,6 +131,8 @@ describe("escritas de vistoria: cabeçalho obrigatório", () => {
     "PUT /api/v1/vistoria/inspections/:id/assessment", // P1.6.10
     "POST /api/v1/vistoria/inspections/:id/complete", // P1.6.10
     "POST /api/v1/vistoria/local-data/key",
+    "POST /api/v1/vistoria/inspection-types", // P1.7.5
+    "PATCH /api/v1/vistoria/inspection-types/:id", // P1.7.5
   ];
   const urlOf = (route: { url: string }) => route.url.replace(/:[A-Za-z]+/g, "00000000-0000-4000-8000-000000000001");
 
