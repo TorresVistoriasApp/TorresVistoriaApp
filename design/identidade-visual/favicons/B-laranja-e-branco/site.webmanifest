@@ -1,0 +1,25 @@
+{
+  "name": "Torres Vistorias",
+  "short_name": "Torres Vistorias",
+  "icons": [
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icone-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "theme_color": "#F05A2C",
+  "background_color": "#FFFFFF",
+  "display": "standalone"
+}

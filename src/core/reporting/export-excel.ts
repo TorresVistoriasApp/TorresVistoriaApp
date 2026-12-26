@@ -50,12 +50,13 @@ export async function exportToExcel<T extends Record<string, unknown>>(
   workbook.created = new Date();
 
   if (options.title || options.subtitle) {
-    const logo = await imageUrlToPngBase64(options.logoUrl ?? PUBLIC_IMAGES.brand.trim);
+    const logo = await imageUrlToPngBase64(options.logoUrl ?? PUBLIC_IMAGES.brand.vistoria.stackedRaster);
     if (logo) {
       const logoId = workbook.addImage({ base64: logo, extension: "png" });
       sheet.addImage(logoId, {
         tl: { col: 0, row: 0 },
-        ext: { width: 130, height: 58 },
+        // Proporção da logo (2000×706).
+        ext: { width: 136, height: 48 },
       });
     }
 

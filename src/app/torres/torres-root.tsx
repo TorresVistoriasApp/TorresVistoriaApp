@@ -7,12 +7,14 @@ import { describeAuthStateError } from "@/app/torres/torres-forms";
 import { dismissUnsavedLoss, hasUnsavedLoss, subscribeUnsavedLoss } from "@/app/torres/torres-unsaved-changes";
 import { LgpdConsentBanner } from "@/core/compliance/components/lgpd-consent-banner";
 import { ErrorBoundary } from "@/core/errors/error-boundary";
+import { BrandAreaHead } from "@/shared/components/brand-area-head";
 import { ToastViewport } from "@/shared/components/toast-viewport";
 
 /** Raiz das rotas no modo Torres: avisos da sessão e o que é comum a todas as telas. */
 export function TorresRoot() {
   return (
     <ErrorBoundary>
+      <BrandAreaHead />
       <TorresSessionNotice />
       <TorresUnsavedLossNotice />
       <TorresLocalWorkNotice />

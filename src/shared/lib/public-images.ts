@@ -1,13 +1,21 @@
 /** Caminhos de imagens estáticas servidas de `public/images/`. */
 export const PUBLIC_IMAGES = {
+  /** Regras de uso (fundo, espaço livre, versões): design/identidade-visual/LEIA-ME.md. */
   brand: {
-    /** Lockup vetorial — nítido em qualquer tamanho/densidade de tela. */
-    lockup: "/images/brand/logo-lockup.svg",
-    /** Monograma vetorial já recortado no bounding box da marca. */
-    mark: "/images/brand/logo-mark.svg",
-    /** Raster para og:image, PDF e Excel. */
-    trim: "/images/brand/official-trim.webp",
-    full: "/images/brand/official-full.webp",
+    /** Símbolo comum aos dois produtos, para fundo claro. */
+    symbol: "/images/favicon/logo/A-laranja-e-preto/simbolo.svg",
+    vistoria: {
+      stacked: "/images/favicon/logo/A-laranja-e-preto/torres-vistorias-empilhada.svg",
+      stackedOnDark: "/images/favicon/logo/B-laranja-e-branco/torres-vistorias-empilhada.svg",
+      /** Raster (2000×706) para PDF e Excel, sempre em fundo branco. */
+      stackedRaster: "/images/favicon/logo/A-laranja-e-preto/torres-vistorias-empilhada.png",
+    },
+    consulta: {
+      horizontal: "/images/favicon/logo/A-laranja-e-preto/torres-consulta-horizontal.svg",
+      horizontalOnDark: "/images/favicon/logo/B-laranja-e-branco/torres-consulta-horizontal.svg",
+      /** Quadrada (1200×1200), para compartilhamento (og:image). */
+      social: "/images/favicon/imagens-de-exemplo/C-branco-e-preto-consulta.png",
+    },
   },
   auth: {
     inspection: "/images/auth/inspection.webp",
@@ -24,9 +32,6 @@ export const PUBLIC_IMAGES = {
       side: "/images/consultations/sample-report/side.webp",
       interior: "/images/consultations/sample-report/interior.webp",
     },
-  },
-  placeholders: {
-    logo: "/images/placeholders/logo.svg",
   },
   laudo: {
     vehicleTopView: "/images/laudo/vehicle-top-view.webp",
@@ -45,4 +50,10 @@ export const PUBLIC_IMAGES = {
       structure: "/images/laudo/sections/structure.webp",
     },
   },
+} as const;
+
+/** Pasta de favicons de cada produto (mesmos nomes de arquivo nas duas). */
+export const FAVICON_DIRS = {
+  consulta: "/images/favicon/favicons/C-branco-e-preto",
+  vistoria: "/images/favicon/favicons/B-laranja-e-branco",
 } as const;

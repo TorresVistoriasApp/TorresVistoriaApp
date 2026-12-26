@@ -8,7 +8,7 @@ export function PublicLayout() {
     <div className="gradient-mesh min-h-dvh">
       <SkipLink />
       <header className="border-b border-border/60 glass px-4 py-4 lg:px-6">
-        <Link to={ROUTES.consultaLanding} aria-label="Torres Consulta, início">
+        <Link className="block w-fit" to={ROUTES.consultaLanding} aria-label="Torres Vistoria, ir para Torres Consulta">
           <BrandLogo size="md" />
         </Link>
       </header>

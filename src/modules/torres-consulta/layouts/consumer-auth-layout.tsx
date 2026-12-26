@@ -48,7 +48,7 @@ export function ConsumerAuthLayout() {
             aria-hidden
             style={{
               backgroundImage:
-                "linear-gradient(90deg, rgb(14 12 10 / 0.35) 0%, rgb(14 12 10 / 0.12) 55%, rgb(14 12 10 / 0.45) 100%), linear-gradient(180deg, rgb(14 12 10 / 0.25) 0%, transparent 35%, rgb(14 12 10 / 0.72) 100%)",
+                "linear-gradient(90deg, rgb(14 12 10 / 0.35) 0%, rgb(14 12 10 / 0.12) 55%, rgb(14 12 10 / 0.45) 100%), linear-gradient(180deg, rgb(14 12 10 / 0.7) 0%, transparent 35%, rgb(14 12 10 / 0.72) 100%)",
             }}
           />
 
@@ -124,7 +124,7 @@ export function ConsumerAuthLayout() {
             aria-hidden
             style={{
               backgroundImage:
-                "linear-gradient(180deg, rgb(14 12 10 / 0.15) 0%, rgb(14 12 10 / 0.78) 100%)",
+                "linear-gradient(180deg, rgb(14 12 10 / 0.55) 0%, rgb(14 12 10 / 0.78) 100%)",
             }}
           />
           <div className="relative z-10 flex h-full flex-col justify-between p-5">

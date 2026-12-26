@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, extname } from "node:path";
 import { describe, expect, it } from "vitest";
-import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
+import { FAVICON_DIRS, PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { CAR_BRANDS } from "@/modules/torres-vistoria/domain/vehicle-brands";
 import { getBrandLogoPath } from "@/modules/torres-vistoria/domain/vehicle-brand-logos";
 
@@ -64,7 +64,6 @@ describe("PUBLIC_IMAGES assets", () => {
       ...walkFiles(join(process.cwd(), "src")),
       join(process.cwd(), "index.html"),
       join(process.cwd(), "vite.config.ts"),
-      join(process.cwd(), "public/images/favicon/site.webmanifest"),
     ].filter((file) => existsSync(file));
     const referenced: string[] = [];
 
@@ -76,6 +75,20 @@ describe("PUBLIC_IMAGES assets", () => {
 
     const missing = missingOnDisk(referenced);
     expect(missing, `Caminhos quebrados: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("tem, na pasta de favicon de cada produto, todos os ícones declarados no index.html", () => {
+    const html = readFileSync(join(process.cwd(), "index.html"), "utf8");
+    const icons = [...html.matchAll(/data-brand-icon="([^"]+)"/g)].map((match) => match[1]);
+    expect(icons).toHaveLength(3);
+    const paths = Object.values(FAVICON_DIRS).flatMap((dir) => icons.map((icon) => `${dir}/${icon}`));
+    expect(missingOnDisk(paths)).toEqual([]);
+  });
+
+  it("não usa mais a identidade visual antiga", () => {
+    const files = [...walkFiles(join(process.cwd(), "src")), join(process.cwd(), "index.html"), join(process.cwd(), "vite.config.ts")];
+    const old = /\/images\/(brand|placeholders)\/|\/images\/favicon\/(favicon[-.]|android-chrome|apple-touch-icon|site\.webmanifest)/;
+    expect(files.filter((file) => old.test(readFileSync(file, "utf8")))).toEqual([]);
   });
 
   it("tem logo em disco para cada marca do catálogo", () => {

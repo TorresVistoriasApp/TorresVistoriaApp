@@ -29,7 +29,7 @@ export function ClienteLayout() {
     <div className="consulta-page min-h-dvh text-foreground">
       <SkipLink />
       <header className="sticky top-0 z-40 border-b border-border bg-card">
-        <div className="mx-auto grid h-16 max-w-6xl grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto grid h-16 max-w-6xl grid-cols-[1fr_auto] items-center md:grid-cols-[1fr_auto_1fr] gap-3 px-4 sm:px-6 lg:px-8">
           <Link
             to={ROUTES.consultaApp}
             className="justify-self-start"

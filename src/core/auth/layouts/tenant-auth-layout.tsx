@@ -45,7 +45,7 @@ export function TenantAuthLayout() {
 
           <div className="relative z-10 flex h-full min-h-dvh flex-col justify-between p-8 lg:p-12 xl:p-14">
             <Link to={ROUTES.consultaLanding} aria-label="Torres Vistoria, início" className="w-fit">
-              <BrandLogo size="md" />
+              <BrandLogo size="md" onDark />
             </Link>
 
             <div className="max-w-lg">
@@ -106,12 +106,12 @@ export function TenantAuthLayout() {
             aria-hidden
             style={{
               backgroundImage:
-                "linear-gradient(180deg, rgb(10 13 18 / 0.2) 0%, rgb(10 13 18 / 0.82) 100%)",
+                "linear-gradient(180deg, rgb(10 13 18 / 0.5) 0%, rgb(10 13 18 / 0.82) 100%)",
             }}
           />
           <div className="relative z-10 flex h-full flex-col justify-between p-5">
             <Link to={ROUTES.consultaLanding} aria-label="Torres Vistoria, início" className="w-fit">
-              <BrandLogo size="md" />
+              <BrandLogo size="md" onDark />
             </Link>
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">

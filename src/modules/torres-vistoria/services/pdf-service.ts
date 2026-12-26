@@ -31,8 +31,8 @@ import { buildInspectionPhotoThumbnailPath } from "@/infra/storage/paths";
 import { applyTorresOfficialPdfBinding } from "@/shared/lib/pdf-binding-markers";
 
 /**
- * A logo ocupa 108pt de largura no cabeçalho compacto do laudo; rasterizar o
- * vetor a 4x garante ~288 DPI na impressão.
+ * A logo ocupa ~79pt de largura na capa do laudo: 448px dão ~400 DPI na
+ * impressão.
  */
 const LOGO_PRINT_WIDTH_PX = 448;
 /** Silhueta 132pt — 10× (~720 DPI) para o traço ficar nítido na impressão. */
@@ -112,7 +112,7 @@ async function loadStaticLaudoAssets(): Promise<StaticLaudoAssets> {
   if (!staticAssetsCache) {
     staticAssetsCache = (async () => {
       const [logoDataUrl, vehicleTopViewDataUrl, sectionIconDataUrls] = await Promise.all([
-        imageUrlToPdfDataUrl(PUBLIC_IMAGES.brand.lockup, {
+        imageUrlToPdfDataUrl(PUBLIC_IMAGES.brand.vistoria.stackedRaster, {
           maxWidth: LOGO_PRINT_WIDTH_PX,
           maxHeight: LOGO_PRINT_WIDTH_PX,
           preferAlpha: true,

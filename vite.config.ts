@@ -17,6 +17,13 @@ const HEAVY_CHUNK_IGNORE = [
   "**/charts-*.js",
 ];
 
+/** Únicos arquivos da identidade visual que o app usa: só eles entram no precache (as demais variações, não). */
+const BRAND_PRECACHE = [
+  "images/favicon/favicons/{B-laranja-e-branco,C-branco-e-preto}/{favicon.ico,favicon.svg,apple-touch-icon.png}",
+  "images/favicon/logo/A-laranja-e-preto/{simbolo.svg,torres-consulta-horizontal.svg,torres-vistorias-empilhada.svg,torres-vistorias-empilhada.png}",
+  "images/favicon/logo/B-laranja-e-branco/{torres-consulta-horizontal.svg,torres-vistorias-empilhada.svg}",
+];
+
 const stagingDev = process.env.TORRES_STAGING_DEV === "1";
 
 /** Entrada padrão (Supabase), referenciada por index.html. */
@@ -102,21 +109,13 @@ const sharedConfig = defineConfig({
     VitePWA({
       registerType: "autoUpdate",
       injectRegister: false,
-      includeAssets: [
-        "images/favicon/favicon.ico",
-        "images/favicon/favicon-16x16.png",
-        "images/favicon/favicon-32x32.png",
-        "images/favicon/apple-touch-icon.png",
-        "images/favicon/android-chrome-192x192.png",
-        "images/favicon/android-chrome-512x512.png",
-        "images/favicon/site.webmanifest",
-      ],
+      includeAssets: BRAND_PRECACHE,
       workbox: {
         cleanupOutdatedCaches: true,
         // Shell + rotas comuns cabem abaixo disso; libs de PDF/Excel ficam de fora.
         maximumFileSizeToCacheInBytes: 800 * 1024,
         globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
-        globIgnores: ["**/node_modules/**", ...HEAVY_CHUNK_IGNORE],
+        globIgnores: ["**/node_modules/**", "images/favicon/**", ...HEAVY_CHUNK_IGNORE],
         navigateFallback: "index.html",
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
@@ -172,23 +171,32 @@ const sharedConfig = defineConfig({
         ],
       },
       manifest: {
+        // Mesmo valor que o navegador deduz de `start_url`: explícito para nunca virar outro app para quem já instalou.
+        id: "/",
         name: "Torres Vistoria",
-        short_name: "Torres",
+        short_name: "Torres Vistoria",
+        lang: "pt-BR",
         description: "Sistema de vistoria cautelar veicular",
-        theme_color: "#ea580c",
+        theme_color: "#F05A2C",
         background_color: "#ffffff",
         display: "standalone",
         start_url: "/",
         icons: [
           {
-            src: "/images/favicon/android-chrome-192x192.png",
+            src: "/images/favicon/favicons/B-laranja-e-branco/favicon-192x192.png",
             sizes: "192x192",
             type: "image/png",
           },
           {
-            src: "/images/favicon/android-chrome-512x512.png",
+            src: "/images/favicon/favicons/B-laranja-e-branco/favicon-512x512.png",
             sizes: "512x512",
             type: "image/png",
+          },
+          {
+            src: "/images/favicon/favicons/B-laranja-e-branco/icone-maskable-512x512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
           },
         ],
       },

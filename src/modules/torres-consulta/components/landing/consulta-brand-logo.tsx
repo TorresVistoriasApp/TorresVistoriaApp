@@ -1,18 +1,20 @@
+import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { cn } from "@/shared/lib/utils";
 
 interface ConsultaBrandLogoProps {
   className?: string;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md";
   showSubtitle?: boolean;
+  /** Fundo escuro: versão laranja e branca. */
   onDark?: boolean;
 }
 
 const sizeStyles = {
-  sm: { mark: "h-8 w-8 rounded-lg text-[12px]", text: "text-[13px]", sub: "text-[10px]", gap: "gap-2.5" },
-  md: { mark: "h-9 w-9 rounded-lg text-[14px]", text: "text-[15px]", sub: "text-[11px]", gap: "gap-2.5" },
-  lg: { mark: "h-11 w-11 rounded-xl text-base", text: "text-lg sm:text-xl", sub: "text-xs", gap: "gap-3" },
+  sm: { image: "h-8", sub: "text-[10px]" },
+  md: { image: "h-9", sub: "text-[11px]" },
 };
 
+/** Logo da Torres Consulta. A da Torres Vistoria é `BrandLogo`. */
 export function ConsultaBrandLogo({
   className,
   size = "md",
@@ -20,40 +22,30 @@ export function ConsultaBrandLogo({
   onDark = false,
 }: ConsultaBrandLogoProps) {
   const s = sizeStyles[size];
+  const { horizontal, horizontalOnDark } = PUBLIC_IMAGES.brand.consulta;
 
   return (
-    <div className={cn("flex items-center", s.gap, className)}>
-      <span
-        className={cn(
-          "flex shrink-0 items-center justify-center bg-primary font-bold tracking-tight text-primary-foreground",
-          s.mark,
-        )}
-        aria-hidden
-      >
-        T
-      </span>
-      <div className="flex min-w-0 flex-col leading-tight">
+    <div className={cn("flex min-w-0 flex-col items-start gap-2", className)}>
+      <img
+        src={onDark ? horizontalOnDark : horizontal}
+        alt="Torres Consulta"
+        width={507}
+        height={90}
+        decoding="async"
+        draggable={false}
+        className={cn("w-auto max-w-full object-contain object-left", s.image)}
+      />
+      {showSubtitle && (
         <span
           className={cn(
-            "truncate font-bold tracking-[-0.02em]",
-            onDark ? "text-white" : "text-foreground",
-            s.text,
+            "font-medium tracking-wide",
+            onDark ? "text-white/45" : "text-muted-foreground",
+            s.sub,
           )}
         >
-          Torres <span className="font-semibold text-primary">Consulta</span>
+          Consulta veicular com confiança
         </span>
-        {showSubtitle && (
-          <span
-            className={cn(
-              "truncate font-medium tracking-wide",
-              onDark ? "text-white/45" : "text-muted-foreground",
-              s.sub,
-            )}
-          >
-            Consulta veicular com confiança
-          </span>
-        )}
-      </div>
+      )}
     </div>
   );
 }

@@ -254,7 +254,7 @@ export const PDF_PHOTO = {
 
 /** Métricas da capa — logo compacto para o documento liderar, não a marca. */
 export const PDF_COVER = {
-  logoWidth: 78,
+  logoWidth: 80,
   logoHeight: 28,
   /** Alinhado à largura da placa (~108pt) — preenche o espaço já reservado à direita. */
   qrSize: 88,

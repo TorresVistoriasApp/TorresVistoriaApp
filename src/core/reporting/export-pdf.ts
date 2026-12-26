@@ -1,5 +1,6 @@
 import type { TDocumentDefinitions } from "pdfmake/interfaces";
 import { optimizePdfBlob } from "@/shared/lib/optimize-pdf";
+import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { logAuditEvent } from "@/core/audit/audit-events";
 
 type ExportPdfColumn<T> = {
@@ -24,6 +25,18 @@ async function getPdfMake(): Promise<PdfMakeDocument> {
   }
 
   return pdfDoc as unknown as PdfMakeDocument;
+}
+
+/** Logo vetorial do cabeçalho. Sem ela (ex.: offline), a exportação sai sem logo, como no Excel. */
+async function loadLogoSvg(): Promise<string | null> {
+  try {
+    const response = await fetch(PUBLIC_IMAGES.brand.vistoria.stacked);
+    if (!response.ok) return null;
+    const text = await response.text();
+    return text.trimStart().startsWith("<svg") ? text : null;
+  } catch {
+    return null;
+  }
 }
 
 function formatPdfValue(value: unknown): string {
@@ -51,7 +64,7 @@ export async function exportToPdf<T extends Record<string, unknown>>(
   title: string,
   subtitle?: string,
 ): Promise<void> {
-  const pdfDoc = await getPdfMake();
+  const [pdfDoc, logoSvg] = await Promise.all([getPdfMake(), loadLogoSvg()]);
   const body = [
     columns.map((column) => ({ text: column.header, style: "tableHeader" })),
     ...rows.map((row) => columns.map((column) => formatPdfValue(row[column.key]))),
@@ -61,6 +74,7 @@ export async function exportToPdf<T extends Record<string, unknown>>(
     pageOrientation: columns.length > 4 ? "landscape" : "portrait",
     pageMargins: [32, 40, 32, 40],
     content: [
+      ...(logoSvg ? [{ svg: logoSvg, fit: [102, 36] as [number, number], margin: [0, 0, 0, 12] as [number, number, number, number] }] : []),
       { text: title, style: "title" },
       ...(subtitle ? [{ text: subtitle, style: "subtitle" }] : []),
       {

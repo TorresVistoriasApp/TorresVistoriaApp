@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Minus,
 } from "lucide-react";
+import { ConsultaBrandLogo } from "@/modules/torres-consulta/components/landing/consulta-brand-logo";
 import {
   SAMPLE_STATUS_CARDS,
   SAMPLE_TIMELINE,
@@ -37,8 +38,8 @@ export function SampleReportDocument() {
       <div className="relative border-b border-white/10 bg-slate-950 px-5 py-6 text-white sm:px-8 [&_h2]:text-white">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-primary">Torres Consulta</p>
-            <h2 className="mt-1 text-xl font-black text-white sm:text-2xl">
+            <ConsultaBrandLogo size="sm" showSubtitle={false} onDark />
+            <h2 className="mt-4 text-xl font-black text-white sm:text-2xl">
               Relatório Veicular Completo
             </h2>
             <p className="mt-1 text-sm text-slate-300">

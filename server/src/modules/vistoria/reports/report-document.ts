@@ -3,6 +3,7 @@ import type { ChecklistSummary } from "../checklist/checklist-input.ts";
 import type { ChecklistCategoryView } from "../checklist/checklist-service.ts";
 import type { InspectionView } from "../inspections/inspection-repository.ts";
 import { PHOTO_CATALOG, photoCategoryOf } from "../photos/photo-catalog.ts";
+import { REPORT_LOGO_SVG } from "./report-logo.ts";
 
 /**
  * Definição do relatório em PDF da vistoria (P1.6.9): função PURA (sem banco, rede ou relógio) que transforma os
@@ -31,7 +32,7 @@ export const REPORT_COLOR = Object.freeze({
 
 export const REPORT_FONT = "Helvetica";
 export const NOT_INFORMED = "Não informado";
-export const REPORT_DISCLAIMER = "Relatório informativo gerado pelo Torres Vistorias. Não substitui o laudo oficial.";
+export const REPORT_DISCLAIMER = "Relatório informativo gerado pelo Torres Vistoria. Não substitui o laudo oficial.";
 
 export interface ReportImage {
   /** `data:image/jpeg;base64,...` preparado pela API (nunca caminho de arquivo ou URL). */
@@ -372,7 +373,7 @@ function authenticityContent(laudo: LaudoIdentity): Content[] {
     { text: "Digest do conteúdo (SHA-256)", style: "label", margin: [4, 6, 0, 0] },
     { text: laudo.contentDigest, style: "cell", margin: [4, 1, 0, 0] },
     {
-      text: "O código de verificação e o digest identificam este laudo e o conteúdo da vistoria registrado no Torres Vistorias no momento da emissão.",
+      text: "O código de verificação e o digest identificam este laudo e o conteúdo da vistoria registrado no Torres Vistoria no momento da emissão.",
       style: "small",
       margin: [4, 8, 0, 0],
     },
@@ -419,10 +420,10 @@ export function buildInspectionReportDefinition(
     pageMargins: [40, 78, 40, 58],
     info: {
       title: laudo ? `Laudo de vistoria nº ${inspection.number}` : title,
-      author: "Torres Vistorias",
+      author: "Torres Vistoria",
       subject: kind,
-      creator: "Torres Vistorias",
-      producer: "Torres Vistorias",
+      creator: "Torres Vistoria",
+      producer: "Torres Vistoria",
       creationDate: generatedAt,
     },
     header: () =>
@@ -431,7 +432,7 @@ export function buildInspectionReportDefinition(
         stack: [
           {
             columns: [
-              { width: "*", stack: [{ text: "TORRES VISTORIAS", style: "brand" }, ...(company ? [{ text: company, style: "small" }] : [])] },
+              { width: "*", stack: [{ svg: REPORT_LOGO_SVG, fit: [80, 28] }, ...(company ? [{ text: company, style: "small", margin: [0, 3, 0, 0] }] : [])] },
               { width: "auto", stack: [{ text: title, style: "headerTitle", alignment: "right" }, { text: inspection.plate ? `Placa ${pdfText(inspection.plate)}` : " ", style: "small", alignment: "right" }] },
             ],
           },
@@ -454,7 +455,6 @@ export function buildInspectionReportDefinition(
     content,
     defaultStyle: { font: REPORT_FONT, fontSize: 9, color: REPORT_COLOR.text, lineHeight: 1.15 },
     styles: {
-      brand: { fontSize: 11, bold: true, color: REPORT_COLOR.navy, characterSpacing: 1 },
       headerTitle: { fontSize: 10, bold: true, color: REPORT_COLOR.navy },
       title: { fontSize: 20, bold: true, color: REPORT_COLOR.navy },
       subtitle: { fontSize: 11, color: REPORT_COLOR.muted },

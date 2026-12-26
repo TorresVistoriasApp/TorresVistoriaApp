@@ -154,6 +154,15 @@ function buildCover(payload: LaudoPayload, view: LaudoReportViewModel): PdfNode[
         {
           width: "*",
           stack: [
+            ...(payload.logoDataUrl
+              ? [
+                  {
+                    image: payload.logoDataUrl,
+                    fit: [PDF_COVER.logoWidth, PDF_COVER.logoHeight],
+                    margin: [0, 0, 0, PDF_SPACE.md],
+                  },
+                ]
+              : []),
             {
               text: `${inspection.brand} / ${inspection.model}`,
               fontSize: PDF_FONT.display,

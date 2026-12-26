@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { CONSULTA_PUBLIC_ORIGIN } from "@/config/app";
 import { getAppUrl } from "@/config/env";
+import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
 
 export interface PageSeoProps {
   title: string;
@@ -19,7 +20,7 @@ export function PageSeo({
   description,
   canonical,
   canonicalPath,
-  ogImage = "/images/brand/official-trim.webp",
+  ogImage = PUBLIC_IMAGES.brand.consulta.social,
   ogType = "website",
   schema,
 }: PageSeoProps) {
@@ -45,9 +46,10 @@ export function PageSeo({
     setMeta("og:title", fullTitle, true);
     setMeta("og:description", description, true);
     setMeta("og:type", ogType, true);
-    setMeta("og:image", ogImage, true);
+    // Redes sociais exigem URL absoluta.
+    setMeta("og:image", new URL(ogImage, getAppUrl()).href, true);
     if (resolvedCanonical) setMeta("og:url", resolvedCanonical, true);
-    setMeta("twitter:card", "summary_large_image");
+    setMeta("twitter:card", "summary");
     setMeta("twitter:title", fullTitle);
     setMeta("twitter:description", description);
 

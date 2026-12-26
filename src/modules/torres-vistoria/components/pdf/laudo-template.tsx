@@ -12,6 +12,7 @@ import { ChecklistStatus } from "@/modules/torres-vistoria/domain/enums";
 import { formatDate, formatKM, formatPlate, getDocumentTypeLabel } from "@/shared/lib/formatters";
 import { redactDocument } from "@/shared/lib/pii";
 import { cn } from "@/shared/lib/utils";
+import { BrandLogo } from "@/shared/components/brand-logo";
 import { getBrandLogoPath } from "@/modules/torres-vistoria/domain/vehicle-brand-logos";
 
 export function LaudoTemplate({
@@ -46,10 +47,8 @@ export function LaudoTemplate({
       <header className="border-b bg-gradient-to-r from-primary/10 via-primary/5 to-transparent px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">
-              Torres Vistorias
-            </p>
-            <h2 className="mt-1 text-lg font-bold tracking-tight sm:text-xl">
+            <BrandLogo size="sm" />
+            <h2 className="mt-3 text-lg font-bold tracking-tight sm:text-xl">
               Laudo #{inspection.inspection_number}
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">

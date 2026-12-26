@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,7 @@ import {
   type InspectionReportData,
   type ReportImage,
 } from "../../server/src/modules/vistoria/reports/report-document.ts";
+import { REPORT_LOGO_SVG } from "../../server/src/modules/vistoria/reports/report-logo.ts";
 import { prepareReportImage, REPORT_IMAGE_MAX_SIDE, renderReportPdf } from "../../server/src/modules/vistoria/reports/report-renderer.ts";
 
 /**
@@ -134,7 +136,6 @@ describe("definição do relatório", () => {
     for (const expected of [
       "Relatório de vistoria",
       "Relatório de vistoria nº 42",
-      "TORRES VISTORIAS",
       "Torres Vistorias Centro",
       "Concluída",
       "Vistoria Cautelar",
@@ -177,6 +178,14 @@ describe("definição do relatório", () => {
     expect(all).not.toContain("Vistoria em rascunho");
   });
 
+  it("logo da Torres Vistoria no cabeçalho, idêntica ao arquivo oficial em public", async () => {
+    const official = await readFile("public/images/favicon/logo/A-laranja-e-preto/torres-vistorias-empilhada.svg", "utf8");
+    expect(REPORT_LOGO_SVG).toBe(official.trim());
+    const definition = buildInspectionReportDefinition(data(), new Map(), new Date());
+    const header = (definition.header as (page: number, count: number) => unknown)(1, 1);
+    expect(JSON.stringify(header)).toContain(JSON.stringify(REPORT_LOGO_SVG));
+  });
+
   it("nenhum identificador interno nem emoji no documento", () => {
     const photos = [photo("DOC_VEICULO", 1), photo("AVARIA", 2)];
     const definition = buildInspectionReportDefinition(data({ photos }), new Map(), new Date());
@@ -185,7 +194,7 @@ describe("definição do relatório", () => {
       expect(serialized).not.toContain(value);
     }
     expect(serialized).not.toMatch(/\p{Extended_Pictographic}/u);
-    expect(definition.info).toMatchObject({ title: "Relatório de vistoria nº 42", author: "Torres Vistorias" });
+    expect(definition.info).toMatchObject({ title: "Relatório de vistoria nº 42", author: "Torres Vistoria" });
     expect(JSON.stringify(definition.info)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/);
   });
 
@@ -258,7 +267,7 @@ describe("impressão (pdfmake no servidor)", () => {
     const document = await PDFDocument.load(pdf);
     expect(document.getPageCount()).toBeGreaterThanOrEqual(3);
     expect(document.getTitle()).toBe("Relatório de vistoria nº 42");
-    expect(document.getAuthor()).toBe("Torres Vistorias");
+    expect(document.getAuthor()).toBe("Torres Vistoria");
     expect(pdf.toString("latin1").match(/\/Subtype \/Image/g)).toHaveLength(3); // uma por foto disponível; a indisponível vira aviso
     expect(pdf.toString("latin1")).not.toContain(ids.inspection);
   });
