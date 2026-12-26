@@ -8,6 +8,7 @@ import { expireSessionCookie, issueSessionCookie, requireSession } from "../../s
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service.ts";
 import { hashSessionToken } from "../../server/src/modules/auth/session/session-token.ts";
 import { createFakeSessionDb } from "./support/fake-session-db.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /**
  * P1.3.3B / P1.3.3B.2 — sessões, CSRF e CORS pela aplicação real
@@ -442,6 +443,7 @@ describe("validação da configuração das rotas (falha na inicialização)", (
 describe("isenções de CSRF (P1.3.3B.2: só em NODE_ENV=test)", () => {
   const PROD_ENV = {
     NODE_ENV: "production",
+    ...PRODUCTION_REQUIRED,
     DATABASE_TLS: "verify",
     DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
     AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

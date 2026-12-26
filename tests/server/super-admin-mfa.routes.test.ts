@@ -24,6 +24,7 @@ import {
 import { LIST_TENANTS_URL, SWITCH_TENANT_URL } from "../../server/src/modules/auth/session/active-tenant.routes.ts";
 import { createSessionService } from "../../server/src/modules/auth/session/session-service.ts";
 import { createFakeSessionDb, type FakeSession } from "./support/fake-session-db.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /**
  * P1.4.3.0.1 (B2) — SUPER_ADMIN sem MFA em production, pela aplicação real
@@ -46,6 +47,7 @@ const ENVS = {
   production: {
     env: {
       NODE_ENV: "production",
+      ...PRODUCTION_REQUIRED,
       DATABASE_TLS: "verify",
       DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
       AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

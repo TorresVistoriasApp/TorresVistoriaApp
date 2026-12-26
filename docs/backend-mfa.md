@@ -62,8 +62,8 @@ Regras validadas por `loadConfig` (mensagens nunca repetem valores):
 - tudo-ou-nada: configurar só parte das quatro variáveis é erro. Sem nenhuma delas, o MFA fica
   **indisponível** (falha fechada nas etapas seguintes; nunca há chave efêmera, que perderia os segredos
   a cada reinício);
-- obrigatórias em production a partir da P1.5.2.4 (decisão registrada na P1.5.2.1, para coincidir com o
-  uso real do MFA no login).
+- obrigatórias em production: sem elas, a API recusa iniciar. `MFA_ENCRYPTION_KEYS` e `MFA_RECOVERY_HMAC_KEYS`
+  aceitam a variante `_FILE` (`docs/backend-production-config.md`).
 
 Gerar uma chave (fora do repositório; o valor vai para o gerenciador de segredos ou `server/.env`):
 

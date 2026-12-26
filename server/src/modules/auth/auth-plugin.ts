@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { RuntimeEnv, SessionConfig } from "../../config/env.ts";
+import { isProductPublished, type RuntimeEnv, type SessionConfig } from "../../config/env.ts";
 import { HttpError } from "../../shared/errors/http-error.ts";
 import { evaluateCsrf, isMutatingMethod } from "./http/csrf-guard.ts";
 import {
@@ -81,6 +81,7 @@ export interface AuthPluginOptions {
 }
 
 const unauthenticated = () => new HttpError(401, "UNAUTHORIZED", "Autenticação necessária.");
+const notFound = () => new HttpError(404, "NOT_FOUND", "Recurso não encontrado.");
 const forbidden = () => new HttpError(403, "FORBIDDEN", "Acesso negado.");
 
 /** Produto da rota em atendimento (padrão registrado; `null` em 404 ou fora dos prefixos). */
@@ -138,6 +139,13 @@ export function registerAuth(app: FastifyInstance, options: AuthPluginOptions): 
         "route without validated auth policy",
       );
       throw new Error("Rota sem política de autenticação validada.");
+    }
+
+    // Produto sem origens em production (Consulta não publicado): nenhuma rota dele existe para fora. Antes do CSRF,
+    // que com allowlist vazia ainda aceitaria `Sec-Fetch-Site: same-origin`, e antes de ler ou emitir cookie.
+    if (product && !isProductPublished(options.environment, config.products[product])) {
+      request.log.info({ code: "PRODUCT_NOT_PUBLISHED", product }, "product not published");
+      throw notFound();
     }
 
     const exempt = allowCsrfExemptions && isExemptRoute(request);

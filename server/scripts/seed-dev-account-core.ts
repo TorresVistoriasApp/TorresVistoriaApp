@@ -161,7 +161,7 @@ export function assertDevSeedTarget(env: Record<string, string | undefined>): De
   }
   const config = loadConfig(env);
   if (config.env !== "development") throw new SeedRefusedError("Seed recusado: exige NODE_ENV=development.");
-  if (env.MIGRATION_DATABASE_URL === undefined || env.MIGRATION_DATABASE_URL.trim() === "") {
+  if (!env.MIGRATION_DATABASE_URL?.trim() && env.MIGRATION_DATABASE_URL_FILE === undefined) {
     throw new SeedRefusedError(
       "Seed recusado: MIGRATION_DATABASE_URL não está configurada (o seed usa a conexão administrativa, nunca a DATABASE_URL da API).",
     );

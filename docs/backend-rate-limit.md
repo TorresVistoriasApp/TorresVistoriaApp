@@ -48,7 +48,8 @@ Diferente das outras camadas, os contadores de login ficam **no PostgreSQL**
   correlacionam entre si.
 - `AUTH_RATE_LIMIT_HMAC_KEY`: obrigatória em production (a API não sobe sem
   ela); base64/base64url com ao menos 32 bytes. Fora de production, sem a
-  variável, a API usa uma chave aleatória por processo. Cada ambiente tem a
+  variável, a API usa uma chave aleatória por processo. Aceita `_FILE`
+  (`docs/backend-production-config.md`). Cada ambiente tem a
   sua: nunca copie a chave de produção.
 - Pendente: limpeza periódica das janelas expiradas (`auth_attempts_expires_at_idx`
   já existe; nada apaga as linhas ainda).

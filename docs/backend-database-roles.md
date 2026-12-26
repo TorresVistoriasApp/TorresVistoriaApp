@@ -110,10 +110,10 @@ Não existe variável nem opção para desligar a verificação.
 Regras validadas em `server/src/config/env.ts`:
 - **sem fallback:** migrations e seed sem `MIGRATION_DATABASE_URL` falham, mesmo com `DATABASE_URL`
   definida. A API nunca usa `MIGRATION_DATABASE_URL`;
-- as duas não podem apontar para a mesma conta. A comparação é por usuário, host, porta e banco, então
+- nenhuma das três conexões pode apontar para a mesma conta de outra, inclusive por `_FILE`. A comparação é por usuário, host, porta e banco, então
   mudar só a senha, a caixa do host ou a porta implícita não engana;
-- em **production**, `MIGRATION_DATABASE_URL` no ambiente da API é recusada: a credencial de migrations
-  fica só no processo que executa as migrations.
+- em **production**, cada processo recusa a credencial dos outros, por variável ou por `_FILE`. Matriz completa em
+  `docs/backend-production-config.md`.
 
 Valores reais ficam em `server/.env` (ignorado pelo Git) ou no gerenciador de segredos. Nunca em
 código, documentação ou migrations.

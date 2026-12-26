@@ -8,6 +8,7 @@ import { createSessionIdentityService, LOAD_SESSION_IDENTITY_SQL } from "../../s
 import { SESSION_IDENTITY_URL } from "../../server/src/modules/auth/session/session-identity.routes.ts";
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service.ts";
 import { createFakeSessionDb } from "./support/fake-session-db.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /**
  * P1.5.3.1 — `GET /api/v1/vistoria/session/identity`.
@@ -25,6 +26,7 @@ const PROFILES = {
   production: {
     env: {
       NODE_ENV: "production",
+      ...PRODUCTION_REQUIRED,
       DATABASE_TLS: "verify",
       DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
       AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

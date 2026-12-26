@@ -4,12 +4,13 @@ import { z } from "zod";
 import { ARGON2ID_DEFAULT_PARAMS, ARGON2ID_LIMITS } from "../modules/auth/password/argon2id.ts";
 import { AUTH_PRODUCTS, type AuthProduct } from "../modules/auth/products.ts";
 import { Secret } from "./secret.ts";
+import { resolveSecrets, type SecretIsolation, type SecretProcess } from "./secrets.ts";
 
 /**
  * Configuração central da API.
  *
- * Único ponto do backend que conhece nomes de variáveis de ambiente. O
- * restante do código recebe um `ApiConfig` já validado. Mensagens de erro
+ * Único ponto do backend (com secrets.ts, que resolve os segredos e as variáveis
+ * `_FILE`) que conhece nomes de variáveis de ambiente. O restante do código recebe um `ApiConfig` já validado. Mensagens de erro
  * nunca repetem o valor recebido, para não vazar segredos em logs.
  */
 
@@ -84,7 +85,7 @@ export interface ApiConfig {
   session: SessionConfig;
   login: LoginConfig;
   mfa: MfaConfig;
-  /** Armazenamento privado das fotos (Cloudflare R2, API S3). `null` sem configuração: rotas de fotos em 503. */
+  /** Armazenamento privado das fotos (Cloudflare R2, API S3). Obrigatório em production; fora dela, `null` sem configuração: rotas de fotos em 503. */
   photoStorage: PhotoStorageConfig | null;
 }
 
@@ -116,9 +117,8 @@ export interface MfaKeyRing {
 
 /**
  * MFA TOTP (P1.5.2.1). As duas chaves são SEPARADAS: girar a de criptografia não afeta os hashes dos
- * códigos de recuperação, e vice-versa. `null` = MFA indisponível (falha fechada nas etapas seguintes).
- * Nesta etapa: validadas com rigor quando informadas, tudo-ou-nada. A obrigatoriedade em production
- * entra junto com o desafio de login (P1.5.2.4), por decisão registrada na P1.5.2.1.
+ * códigos de recuperação, e vice-versa. Obrigatórias em production (decisão D4); fora dela, `null` =
+ * MFA indisponível. Validadas com rigor quando informadas, tudo-ou-nada.
  */
 export interface MfaConfig {
   /** AES-256-GCM dos segredos TOTP (`MFA_ENCRYPTION_KEYS` + `MFA_ENCRYPTION_KEY_VERSION`). */
@@ -165,8 +165,19 @@ export interface ProductSessionConfig {
   idleTimeoutMs: number;
   /** Vida máxima da sessão, independente de atividade. */
   absoluteTimeoutMs: number;
-  /** Allowlist exata de `Origin` para operações mutáveis (CSRF). Vazia = só `Sec-Fetch-Site: same-origin`. */
+  /**
+   * Allowlist exata de `Origin` para operações mutáveis (CSRF). Vazia: em production, produto NÃO publicado
+   * (`isProductPublished`); fora dela, só `Sec-Fetch-Site: same-origin`.
+   */
   allowedOrigins: string[];
+}
+
+/**
+ * O produto atende neste ambiente? Em production, só com origens configuradas: sem `AUTH_CONSULTA_ORIGINS`, o
+ * Consulta não está publicado e nenhuma rota dele responde (auth-plugin.ts), nem para a mesma origem.
+ */
+export function isProductPublished(environment: RuntimeEnv, profile: Pick<ProductSessionConfig, "allowedOrigins">): boolean {
+  return environment !== "production" || profile.allowedOrigins.length > 0;
 }
 
 /**
@@ -284,9 +295,10 @@ const rawSchema = z.object({
     .regex(/^[A-Za-z0-9._+-]+$/, "API_VERSION aceita apenas letras, números e . _ + -.")
     .optional(),
   DATABASE_URL: z.string().optional(),
-  // Lida só para recusar configurações perigosas (igual à DATABASE_URL; presente em production).
-  // A API nunca conecta com ela: ver loadMigrationConfig.
+  // Lidas só para recusar a mesma credencial (em production, nem podem estar presentes: secrets.ts).
+  // A API nunca conecta com elas: ver loadMigrationConfig e loadPhotoMaintenanceConfig.
   MIGRATION_DATABASE_URL: z.string().optional(),
+  MAINTENANCE_DATABASE_URL: z.string().optional(),
   DATABASE_TLS: z
     .enum(["disable", "verify"], { error: "DATABASE_TLS deve ser disable ou verify." })
     .optional(),
@@ -495,11 +507,17 @@ function parseMfaKeyRing(name: string, versionVar: string, rawKeys: string, rawV
 function parseMfaConfig(
   raw: { MFA_ENCRYPTION_KEYS?: string; MFA_ENCRYPTION_KEY_VERSION?: string; MFA_RECOVERY_HMAC_KEYS?: string; MFA_RECOVERY_HMAC_KEY_VERSION?: string },
   rateLimitHmacKey: Secret<Buffer> | null,
+  isProduction: boolean,
   issues: string[],
 ): MfaConfig {
   const values = [raw.MFA_ENCRYPTION_KEYS, raw.MFA_ENCRYPTION_KEY_VERSION, raw.MFA_RECOVERY_HMAC_KEYS, raw.MFA_RECOVERY_HMAC_KEY_VERSION];
   const present = values.filter((value) => value !== undefined).length;
-  if (present === 0) return { encryptionKeys: null, recoveryHmacKeys: null };
+  if (present === 0) {
+    if (isProduction) {
+      issues.push("MFA_ENCRYPTION_KEYS, MFA_ENCRYPTION_KEY_VERSION, MFA_RECOVERY_HMAC_KEYS e MFA_RECOVERY_HMAC_KEY_VERSION são obrigatórias em production.");
+    }
+    return { encryptionKeys: null, recoveryHmacKeys: null };
+  }
   if (present !== values.length) {
     issues.push(
       "MFA_ENCRYPTION_KEYS, MFA_ENCRYPTION_KEY_VERSION, MFA_RECOVERY_HMAC_KEYS e MFA_RECOVERY_HMAC_KEY_VERSION devem ser informadas juntas.",
@@ -708,9 +726,14 @@ function parseSessionConfig(raw: RawConfig, isProduction: boolean, issues: strin
     }
 
     const allowedOrigins = parseAuthOrigins(env.origins, env.originsVar, isProduction, issues);
-    // Production: allowlist obrigatória (sem ela, toda mutação do produto seria recusada sem aviso).
-    if (isProduction && allowedOrigins.length === 0) {
-      issues.push(`${env.originsVar} é obrigatória em production (origens https do produto, separadas por vírgula).`);
+    // Production: o Vistoria exige allowlist. O Consulta pode não estar publicado: sem a variável, nenhuma rota dele
+    // atende (isProductPublished). Informada sem nenhuma origem válida continua sendo erro, não "não publicado".
+    if (isProduction && allowedOrigins.length === 0 && (product === "vistoria" || env.origins !== undefined)) {
+      issues.push(
+        product === "vistoria"
+          ? `${env.originsVar} é obrigatória em production (origens https do produto, separadas por vírgula).`
+          : `${env.originsVar} não contém nenhuma origem válida; informe as origens https ou remova a variável se o Consulta não estiver publicado.`,
+      );
     }
 
     products[product] = {
@@ -739,14 +762,32 @@ function withoutEmptyValues(source: Record<string, string | undefined>) {
   );
 }
 
+/** Segredos resolvidos (variável ou arquivo). Arquivo recusado interrompe aqui: validar o resto daria erros enganosos. */
+function resolveSource(source: Record<string, string | undefined>, process: SecretProcess, isolation?: SecretIsolation) {
+  const resolved = resolveSecrets(source, process, isolation ?? (source.NODE_ENV === "production" ? "isolated" : "shared"));
+  if (resolved.unreadable) throw new ConfigError(resolved.issues);
+  return { values: withoutEmptyValues(resolved.values), issues: resolved.issues };
+}
+
+/** Conexões de processos distintos nunca usam a mesma conta. Em production, a de outro processo nem chega aqui. */
+function refuseSharedConnections(
+  own: { name: string; url: string | undefined; reason: string },
+  others: Array<[name: string, url: string | undefined]>,
+  issues: string[],
+): void {
+  for (const [name, url] of others) {
+    if (own.url !== undefined && url !== undefined && sameConnectionUrl(own.url, url)) issues.push(`${own.name} e ${name} não podem ser iguais: ${own.reason}`);
+  }
+}
+
 export function loadConfig(source: Record<string, string | undefined>): ApiConfig {
-  const parsed = rawSchema.safeParse(withoutEmptyValues(source));
+  const { values, issues } = resolveSource(source, "api");
+  const parsed = rawSchema.safeParse(values);
   if (!parsed.success) {
-    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+    throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
   }
 
   const raw = parsed.data;
-  const issues: string[] = [];
   const isProduction = raw.NODE_ENV === "production";
 
   if (raw.DATABASE_URL !== undefined && !isPostgresUrl(raw.DATABASE_URL)) {
@@ -771,13 +812,12 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
     issues.push("DATABASE_TLS_CA_FILE exige DATABASE_TLS=verify.");
   }
   // P1.5.1: a API conecta com o papel de EXECUÇÃO (restrito); migrations, com o papel administrativo.
-  // Nunca a mesma credencial, e em production a credencial de migrations nem entra no processo da API.
-  if (raw.DATABASE_URL !== undefined && raw.MIGRATION_DATABASE_URL !== undefined && sameConnectionUrl(raw.DATABASE_URL, raw.MIGRATION_DATABASE_URL)) {
-    issues.push("DATABASE_URL e MIGRATION_DATABASE_URL não podem ser iguais: a API usa um papel restrito, separado do papel de migrations.");
-  }
-  if (isProduction && raw.MIGRATION_DATABASE_URL !== undefined) {
-    issues.push("MIGRATION_DATABASE_URL não pode estar no ambiente da API em production: ela pertence só ao processo de migrations.");
-  }
+  // Nunca a mesma credencial, e em production a credencial de outro processo nem entra na API (secrets.ts).
+  refuseSharedConnections(
+    { name: "DATABASE_URL", url: raw.DATABASE_URL, reason: "a API usa um papel restrito, separado dos papéis de migrations e de manutenção." },
+    [["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL]],
+    issues,
+  );
   if (raw.DATABASE_URL !== undefined && raw.DATABASE_STATEMENT_TIMEOUT_MS >= raw.API_HANDLER_TIMEOUT_MS) {
     issues.push("DATABASE_STATEMENT_TIMEOUT_MS deve ser menor que API_HANDLER_TIMEOUT_MS.");
   }
@@ -835,8 +875,13 @@ export function loadConfig(source: Record<string, string | undefined>): ApiConfi
 
   const session = parseSessionConfig(raw, isProduction, issues);
   const rateLimitHmacKey = parseRateLimitHmacKey(raw.AUTH_RATE_LIMIT_HMAC_KEY, isProduction, issues);
-  const mfa = parseMfaConfig(raw, rateLimitHmacKey, issues);
-  const photoStorage = parsePhotoStorageConfig(raw, isProduction, issues);
+  const mfa = parseMfaConfig(raw, rateLimitHmacKey, isProduction, issues);
+  const storageIssues: string[] = [];
+  const photoStorage = parsePhotoStorageConfig(raw, isProduction, storageIssues);
+  issues.push(...storageIssues);
+  if (isProduction && !photoStorage && storageIssues.length === 0) {
+    issues.push("R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY são obrigatórias em production (fotos e laudos).");
+  }
 
   if (issues.length > 0) throw new ConfigError(issues);
 
@@ -914,18 +959,20 @@ const migrationRawSchema = z.object({
     .optional(),
   MIGRATION_DATABASE_TLS_CA_FILE: z.string().optional(),
   MIGRATION_DATABASE_CONNECT_TIMEOUT_MS: milliseconds("MIGRATION_DATABASE_CONNECT_TIMEOUT_MS", 500, 60_000, 5_000),
-  // Lida só para recusar a mesma credencial nas duas conexões.
+  // Lidas só para recusar a mesma credencial em conexões de processos distintos.
   DATABASE_URL: z.string().optional(),
+  MAINTENANCE_DATABASE_URL: z.string().optional(),
 });
 
 /** Valida a conexão de migrations. Mensagens nunca repetem valores. */
 export function loadMigrationConfig(source: Record<string, string | undefined>): MigrationDatabaseConfig {
-  const parsed = migrationRawSchema.safeParse(withoutEmptyValues(source));
+  // Só destinos locais (assertLocalDatabaseTarget), inclusive com NODE_ENV=production: ambiente compartilhado.
+  const { values, issues } = resolveSource(source, "migrations", "shared");
+  const parsed = migrationRawSchema.safeParse(values);
   if (!parsed.success) {
-    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+    throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
   }
   const raw = parsed.data;
-  const issues: string[] = [];
 
   if (raw.MIGRATION_DATABASE_URL === undefined) {
     issues.push(
@@ -938,9 +985,11 @@ export function loadMigrationConfig(source: Record<string, string | undefined>):
     if (URL_TLS_PARAMS.some((name) => params.has(name))) {
       issues.push("MIGRATION_DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use MIGRATION_DATABASE_TLS.");
     }
-    if (raw.DATABASE_URL !== undefined && sameConnectionUrl(raw.DATABASE_URL, raw.MIGRATION_DATABASE_URL)) {
-      issues.push("DATABASE_URL e MIGRATION_DATABASE_URL não podem ser iguais: a API usa um papel restrito, separado do papel de migrations.");
-    }
+    refuseSharedConnections(
+      { name: "MIGRATION_DATABASE_URL", url: raw.MIGRATION_DATABASE_URL, reason: "só as migrations usam o papel dono da estrutura." },
+      [["DATABASE_URL", raw.DATABASE_URL], ["MAINTENANCE_DATABASE_URL", raw.MAINTENANCE_DATABASE_URL]],
+      issues,
+    );
   }
   if (raw.MIGRATION_DATABASE_TLS_CA_FILE !== undefined && raw.MIGRATION_DATABASE_TLS !== "verify") {
     issues.push("MIGRATION_DATABASE_TLS_CA_FILE exige MIGRATION_DATABASE_TLS=verify.");
@@ -991,9 +1040,6 @@ const remoteMigrationRawSchema = z.object({
   MIGRATION_LOCK_TIMEOUT_MS: milliseconds("MIGRATION_LOCK_TIMEOUT_MS", 1_000, 60_000, 10_000),
 });
 
-/** Credenciais de outros processos: a simples presença (mesmo vazia) recusa o comando. */
-const FOREIGN_DATABASE_VARS = ["DATABASE_URL", "MAINTENANCE_DATABASE_URL"];
-
 /**
  * Nome DNS completo (com ponto). O último rótulo começa por letra: recusa IPv4 em qualquer grafia aceita pelo
  * resolvedor (`127.1`, `0x7f.1`), que a URL `postgresql:` não normaliza. IPv6 e `%` caem fora do alfabeto.
@@ -1006,17 +1052,15 @@ const isLoopbackName = (host: string) => /(^|\.)localhost(\.|$)|(^|\.)localdomai
  * recusa a execução. Mensagens nunca repetem valores.
  */
 export function loadRemoteMigrationConfig(source: Record<string, string | undefined>): RemoteMigrationConfig {
-  const parsed = remoteMigrationRawSchema.safeParse(withoutEmptyValues(source));
+  // `strict`: a simples presença de credencial de outro processo (mesmo vazia ou por arquivo) recusa o comando.
+  const { values, issues } = resolveSource(source, "migrations", "strict");
+  const parsed = remoteMigrationRawSchema.safeParse(values);
   if (!parsed.success) {
-    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+    throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
   }
   const raw = parsed.data;
-  const issues: string[] = [];
 
   if (raw.NODE_ENV !== "production") issues.push("O comando remoto exige NODE_ENV=production.");
-  for (const name of FOREIGN_DATABASE_VARS) {
-    if (source[name] !== undefined) issues.push(`${name} não pode estar no ambiente das migrations remotas: cada processo recebe só a própria credencial.`);
-  }
   // O `pg` completa a conexão com variáveis PG* (PGOPTIONS troca até o papel) e NODE_PG_FORCE_NATIVE troca o driver.
   if (Object.keys(source).some((name) => source[name] !== undefined && (/^PG[A-Z]/i.test(name) || name === "NODE_PG_FORCE_NATIVE"))) {
     issues.push("Variáveis PG* e NODE_PG_FORCE_NATIVE não podem estar no ambiente das migrations remotas: alterariam a conexão.");
@@ -1150,12 +1194,12 @@ const maintenanceRawSchema = z.object({
 
 /** Valida a configuração da rotina de manutenção. Mensagens nunca repetem valores. */
 export function loadPhotoMaintenanceConfig(source: Record<string, string | undefined>): PhotoMaintenanceConfig {
-  const parsed = maintenanceRawSchema.safeParse(withoutEmptyValues(source));
+  const { values, issues } = resolveSource(source, "maintenance");
+  const parsed = maintenanceRawSchema.safeParse(values);
   if (!parsed.success) {
-    throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+    throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
   }
   const raw = parsed.data;
-  const issues: string[] = [];
   const isProduction = raw.NODE_ENV === "production";
 
   if (raw.MAINTENANCE_DATABASE_URL === undefined) {
@@ -1167,14 +1211,11 @@ export function loadPhotoMaintenanceConfig(source: Record<string, string | undef
     if (URL_TLS_PARAMS.some((name) => params.has(name))) {
       issues.push("MAINTENANCE_DATABASE_URL não deve conter parâmetros de TLS (sslmode, sslrootcert...); use MAINTENANCE_DATABASE_TLS.");
     }
-    for (const [name, other] of [
-      ["DATABASE_URL", raw.DATABASE_URL],
-      ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL],
-    ] as const) {
-      if (other !== undefined && sameConnectionUrl(raw.MAINTENANCE_DATABASE_URL, other)) {
-        issues.push(`MAINTENANCE_DATABASE_URL e ${name} não podem ser iguais: a manutenção usa um papel técnico próprio (torres_maintenance).`);
-      }
-    }
+    refuseSharedConnections(
+      { name: "MAINTENANCE_DATABASE_URL", url: raw.MAINTENANCE_DATABASE_URL, reason: "a manutenção usa um papel técnico próprio (torres_maintenance)." },
+      [["DATABASE_URL", raw.DATABASE_URL], ["MIGRATION_DATABASE_URL", raw.MIGRATION_DATABASE_URL]],
+      issues,
+    );
   }
   if (isProduction && raw.MAINTENANCE_DATABASE_TLS !== "verify") {
     issues.push("MAINTENANCE_DATABASE_TLS=verify é obrigatória em production (conexão com o banco sempre cifrada e com certificado conferido).");

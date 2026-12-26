@@ -225,7 +225,9 @@ privado**, pela API compatível com S3.
   limpeza periódica trata (P1.6.8, abaixo).
 - **Configuração** (`server/.env.example`): `R2_ENDPOINT`, `R2_BUCKET`,
   `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (tudo-ou-nada), `R2_REGION`
-  (`auto`) e `R2_TIMEOUT_MS`. Sem elas, as rotas de fotos respondem 503.
+  (`auto`) e `R2_TIMEOUT_MS`. Sem elas, as rotas de fotos respondem 503 em
+  development e test; em production, a API recusa iniciar. As duas credenciais
+  aceitam `_FILE` (`docs/backend-production-config.md`).
 - **Catálogo**: o oficial do frontend
   (`src/modules/torres-vistoria/domain/photos/photo-catalog.ts`,
   `PHOTO_CAPTURE_SECTIONS`) e a cópia mínima do backend
@@ -282,7 +284,8 @@ rota HTTP a dispara). Migration `20261224090000000_add-vistoria-photo-maintenanc
   produção `node dist/photo-maintenance.js` por um agendador externo (cron,
   systemd timer ou job do orquestrador), por exemplo a cada 15 minutos, com
   `MAINTENANCE_DATABASE_URL`, `MAINTENANCE_DATABASE_TLS=verify`, as `R2_*` e,
-  opcionalmente, as `PHOTO_CLEANUP_*`. Alertar se o código de saída for 1 ou 2
+  opcionalmente, as `PHOTO_CLEANUP_*`. Em production, segredos da API ou das
+  migrations no ambiente são recusados. Alertar se o código de saída for 1 ou 2
   repetidamente, ou se `exhaustedTotal` for maior que zero.
 - **Fora do escopo**: objeto no bucket sem nenhum registro (exigiria listar o
   bucket; pelo desenho da P1.6.7 isso não acontece) e fotos de vistorias

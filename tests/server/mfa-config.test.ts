@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, describeConfig, loadConfig } from "../../server/src/config/env.ts";
 import { fakeMfaKey, fakeMfaKeyEntry } from "./support/mfa-keys.ts";
+import { PRODUCTION_R2 } from "./support/production-env.ts";
 
 /**
  * P1.5.2.1 — configuração das chaves de MFA (decisão D4): duas famílias separadas e versionadas,
- * tudo-ou-nada, validadas com rigor. Obrigatoriedade em production adiada para a P1.5.2.4 (decisão
- * registrada na P1.5.2.1): este arquivo prova o comportamento ATUAL.
+ * tudo-ou-nada, validadas com rigor e obrigatórias em production.
  */
 
 const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@127.0.0.1:55432/torres_dev";
 const RATE_LIMIT_KEY = Buffer.from(Array.from({ length: 32 }, (_, index) => 200 - index)).toString("base64url");
 const PROD = {
   NODE_ENV: "production",
+  ...PRODUCTION_R2,
   DATABASE_TLS: "verify",
   DATABASE_URL: FAKE_DB_URL,
   AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
@@ -43,8 +44,18 @@ describe("sem variáveis de MFA", () => {
     expect(loadConfig(DEV).mfa).toEqual({ encryptionKeys: null, recoveryHmacKeys: null });
   });
 
-  it("production: ainda carrega nesta etapa (obrigatoriedade entra na P1.5.2.4); MFA indisponível", () => {
-    expect(loadConfig(PROD).mfa).toEqual({ encryptionKeys: null, recoveryHmacKeys: null });
+  it("test: MFA indisponível (null), a API carrega", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).mfa).toEqual({ encryptionKeys: null, recoveryHmacKeys: null });
+  });
+
+  it.each([["ausentes", {}], ["vazias", Object.fromEntries(Object.keys(MFA).map((name) => [name, " "]))]])("production: %s → a API não sobe", (_label, env) => {
+    expect(issues({ ...PROD, ...env })).toBe(
+      "MFA_ENCRYPTION_KEYS, MFA_ENCRYPTION_KEY_VERSION, MFA_RECOVERY_HMAC_KEYS e MFA_RECOVERY_HMAC_KEY_VERSION são obrigatórias em production.",
+    );
+  });
+
+  it.each(Object.keys(MFA))("production sem %s → a API não sobe", (name) => {
+    expect(issues({ ...PROD, ...MFA, [name]: undefined })).toContain("devem ser informadas juntas");
   });
 });
 
@@ -118,7 +129,7 @@ describe("configuração inválida (mensagens sem valores)", () => {
     expect(text).toContain("não podem repetir AUTH_RATE_LIMIT_HMAC_KEY");
   });
 
-  it("production também valida quando as variáveis são informadas", () => {
+  it("production também valida o conteúdo", () => {
     expect(issues({ ...PROD, ...MFA, MFA_ENCRYPTION_KEY_VERSION: "9" })).toContain("precisa ser uma das versões listadas");
   });
 });

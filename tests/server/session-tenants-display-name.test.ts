@@ -11,6 +11,7 @@ import { LIST_TENANTS_URL } from "../../server/src/modules/auth/session/active-t
 import type { SessionDb } from "../../server/src/modules/auth/session/session-repository.ts";
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service.ts";
 import { createFakeSessionDb } from "./support/fake-session-db.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /**
  * P1.4.3.1 — `displayName` (de `tenancy.tenants.display_name`) na listagem de
@@ -29,6 +30,7 @@ const PROFILES = {
   production: {
     env: {
       NODE_ENV: "production",
+      ...PRODUCTION_REQUIRED,
       DATABASE_TLS: "verify",
       DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
       AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

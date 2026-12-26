@@ -15,6 +15,7 @@ import { createFakeSessionDb } from "../server/support/fake-session-db";
 import { createTorresApiClient, type FetchLike } from "@/infra/torres-api/http-client";
 import { createTorresAuthApi, torresTenantListSchema } from "@/infra/torres-api/auth-api";
 import { TorresApiError } from "@/infra/torres-api/errors";
+import { PRODUCTION_REQUIRED } from "../server/support/production-env.ts";
 
 /**
  * P1.4.2 — contrato frontend × backend REAL, sem rede nem serviço externo.
@@ -295,6 +296,7 @@ describe("contrato da listagem de empresas (P1.4.3.2)", () => {
     const PROD_ORIGIN = "https://vistoria.exemplo.test";
     const config = loadConfig({
       NODE_ENV: "production",
+      ...PRODUCTION_REQUIRED,
       DATABASE_TLS: "verify",
       DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
       AUTH_VISTORIA_ORIGINS: PROD_ORIGIN,
@@ -323,6 +325,7 @@ describe("contrato da troca de empresa (P1.4.3.3)", () => {
     production: {
       env: {
         NODE_ENV: "production",
+      ...PRODUCTION_REQUIRED,
         DATABASE_TLS: "verify",
         DATABASE_URL: "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste",
         AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

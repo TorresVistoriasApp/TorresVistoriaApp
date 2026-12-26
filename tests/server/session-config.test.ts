@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, describeConfig, loadConfig } from "../../server/src/config/env.ts";
+import { ConfigError, describeConfig, isProductPublished, loadConfig } from "../../server/src/config/env.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /** P1.3.3B / P1.3.3B.2 — configuração de sessões, cookies e origens CSRF. */
 
 const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste";
-// Production exige a allowlist dos dois produtos (P1.3.3B.2).
+// Production exige a allowlist do Vistoria; a do Consulta só quando ele está publicado.
 const PROD = {
   NODE_ENV: "production",
+  ...PRODUCTION_REQUIRED,
   DATABASE_TLS: "verify",
   DATABASE_URL: FAKE_DB_URL,
   AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",
@@ -70,10 +72,21 @@ describe("padrões", () => {
   });
 });
 
-describe("production: allowlist obrigatória (P1.3.3B.2)", () => {
+describe("production: allowlist do Vistoria obrigatória, do Consulta opcional", () => {
+  it.each([[undefined], [""], ["  "]])("Consulta não publicado (AUTH_CONSULTA_ORIGINS=%j): a API sobe, sem nenhuma origem dele", (value) => {
+    const { products } = loadConfig({ ...PROD_WITHOUT_ORIGINS, AUTH_VISTORIA_ORIGINS: PROD.AUTH_VISTORIA_ORIGINS, AUTH_CONSULTA_ORIGINS: value }).session;
+    expect(products.consulta.allowedOrigins).toEqual([]);
+    expect(isProductPublished("production", products.consulta)).toBe(false);
+    expect(isProductPublished("production", products.vistoria)).toBe(true);
+    for (const env of ["development", "test"] as const) expect(isProductPublished(env, products.consulta)).toBe(true);
+  });
+
+  it("informada sem nenhuma origem não vira 'não publicado' em silêncio", () => {
+    expect(issuesOf({ ...PROD, AUTH_CONSULTA_ORIGINS: " , " }).join()).toContain("AUTH_CONSULTA_ORIGINS não contém nenhuma origem válida");
+  });
+
   it.each([
-    [{}, ["AUTH_VISTORIA_ORIGINS", "AUTH_CONSULTA_ORIGINS"]],
-    [{ AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test" }, ["AUTH_CONSULTA_ORIGINS"]],
+    [{}, ["AUTH_VISTORIA_ORIGINS"]],
     [{ AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" }, ["AUTH_VISTORIA_ORIGINS"]],
     [{ AUTH_VISTORIA_ORIGINS: " , ", AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test" }, ["AUTH_VISTORIA_ORIGINS"]],
   ])("%o → a API não sobe", (env, missing) => {
@@ -84,10 +97,10 @@ describe("production: allowlist obrigatória (P1.3.3B.2)", () => {
     expect(issues.filter((issue) => issue.includes("é obrigatória em production (origens"))).toHaveLength(missing.length);
   });
 
-  it("origem inválida não conta como preenchida (erro de formato + obrigatória)", () => {
+  it("origem inválida não conta como preenchida (erro de formato + lista sem origem)", () => {
     const issues = issuesOf({ ...PROD, AUTH_CONSULTA_ORIGINS: "http://www.exemplo.test" });
     expect(issues).toContain("AUTH_CONSULTA_ORIGINS deve usar apenas https em production.");
-    expect(issues).toContain("AUTH_CONSULTA_ORIGINS é obrigatória em production (origens https do produto, separadas por vírgula).");
+    expect(issues.join()).toContain("AUTH_CONSULTA_ORIGINS não contém nenhuma origem válida");
   });
 
   it("development e test continuam aceitando allowlist vazia (padrões preservados)", () => {

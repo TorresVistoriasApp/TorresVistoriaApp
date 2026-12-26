@@ -9,6 +9,7 @@ import {
   type SessionCookieProfile,
 } from "../../server/src/modules/auth/http/session-cookie.ts";
 import { generateSessionToken } from "../../server/src/modules/auth/session/session-token.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /** P1.3.3B — cookies de sessão próprios. */
 
@@ -16,6 +17,7 @@ const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432
 const prodConfig = () =>
   loadConfig({
     NODE_ENV: "production",
+    ...PRODUCTION_REQUIRED,
     DATABASE_TLS: "verify",
     DATABASE_URL: FAKE_DB_URL,
     AUTH_VISTORIA_ORIGINS: "https://vistoria.exemplo.test",

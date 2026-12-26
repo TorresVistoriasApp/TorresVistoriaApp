@@ -22,6 +22,7 @@ import {
   type TemporaryDatabase,
 } from "./support/test-database.ts";
 import { withoutDatabaseTls } from "./support/without-database-tls.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 /**
  * P1.4.1 — login, logout e sessão atual contra PostgreSQL REAL e LOCAL.
@@ -93,6 +94,7 @@ describe.skipIf(resolution.status === "absent")("login, logout e sessão atual n
       config: withoutDatabaseTls(loadConfig({
         ...env(),
         NODE_ENV: "production",
+        ...PRODUCTION_REQUIRED,
         DATABASE_TLS: "verify",
         AUTH_VISTORIA_ORIGINS: PROD_ORIGIN,
         AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",

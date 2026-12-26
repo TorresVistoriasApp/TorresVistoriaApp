@@ -163,7 +163,8 @@ sozinho: nem a API nem o deploy o chamam.
 ### Ambiente
 
 Todas são obrigatórias, exceto as duas últimas. Nenhuma tem alternativa. O comando não lê `.env`: as variáveis vêm do
-ambiente do processo. Não digite a URL na linha de comando (fica no histórico do shell).
+ambiente do processo. Não digite a URL na linha de comando (fica no histórico do shell); prefira
+`MIGRATION_DATABASE_URL_FILE` (`docs/backend-production-config.md`).
 
 | Variável | Valor |
 |---|---|
@@ -176,7 +177,7 @@ ambiente do processo. Não digite a URL na linha de comando (fica no histórico 
 | `MIGRATION_DATABASE_CONNECT_TIMEOUT_MS` | prazo de conexão |
 
 São recusados, antes de conectar: loopback, IP e nome sem domínio; destino diferente do declarado; `DATABASE_URL` ou
-`MAINTENANCE_DATABASE_URL` no ambiente, mesmo vazias; variáveis `PG*` e `NODE_PG_FORCE_NATIVE`, que o driver usaria
+`MAINTENANCE_DATABASE_URL` no ambiente, mesmo vazias ou por `_FILE`, e qualquer outro segredo da aplicação; variáveis `PG*` e `NODE_PG_FORCE_NATIVE`, que o driver usaria
 para completar ou trocar a conexão.
 
 ### Procedimento

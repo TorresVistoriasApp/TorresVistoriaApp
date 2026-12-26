@@ -4,6 +4,7 @@ import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { ConfigError, describeConfig, loadConfig } from "../../server/src/config/env.ts";
 import { Secret } from "../../server/src/config/secret.ts";
+import { PRODUCTION_REQUIRED } from "./support/production-env.ts";
 
 const FAKE_DB_URL = "postgresql://usuario_ficticio:senha_ficticia@localhost:5432/torres_teste";
 // Allowlists CSRF dos produtos: obrigatórias em production desde a P1.3.3B.2.
@@ -12,6 +13,7 @@ const PROD_AUTH_ORIGINS = {
   AUTH_CONSULTA_ORIGINS: "https://www.exemplo.test",
   // Obrigatória em production desde a P1.4.1 (chave fictícia de teste).
   AUTH_RATE_LIMIT_HMAC_KEY: "Y2hhdmUtZmljdGljaWEtZGUtdGVzdGUtaG1hYy1sb2dpbi1wMTQx",
+  ...PRODUCTION_REQUIRED,
 };
 const PROD = { NODE_ENV: "production", DATABASE_URL: FAKE_DB_URL, DATABASE_TLS: "verify", ...PROD_AUTH_ORIGINS };
 
