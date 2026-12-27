@@ -21,6 +21,8 @@ import { authRoutes } from "./modules/auth/login/auth.routes.ts";
 import { createLoginService, type LoginService } from "./modules/auth/login/login-service.ts";
 import { createPasswordReauthenticator } from "./modules/auth/login/password-reauth.ts";
 import { createBootstrapRevocationService, type BootstrapRevocationService } from "./modules/auth/mfa/mfa-bootstrap-revocation-service.ts";
+import { createBootstrapEnrollmentService, type BootstrapEnrollmentService } from "./modules/auth/mfa/mfa-bootstrap-enrollment-service.ts";
+import { mfaBootstrapEnrollmentRoutes } from "./modules/auth/mfa/mfa-bootstrap-enrollment.routes.ts";
 import { mfaBootstrapRoutes } from "./modules/auth/mfa/mfa-bootstrap.routes.ts";
 import { createMfaElevationService, type MfaElevationService } from "./modules/auth/mfa/mfa-elevation-service.ts";
 import { createMfaLoginService, type MfaLoginService } from "./modules/auth/mfa/mfa-login-service.ts";
@@ -78,6 +80,8 @@ export interface BuildAppOptions {
   mfaElevation?: MfaElevationService | null;
   /** Autorizações de bootstrap do MFA injetadas (testes, P1.5.2.5.6). Ausente: criado sobre `app.db`. */
   bootstrapRevocation?: BootstrapRevocationService | null;
+  /** Primeiro acesso com autorização de bootstrap injetado (testes). Ausente: criado sobre `app.db`. */
+  bootstrapEnrollment?: BootstrapEnrollmentService | null;
   /** Dados da conta autenticada injetados (testes, P1.5.3.1). Ausente: criado sobre `app.db`. */
   sessionIdentity?: SessionIdentityService | null;
   /**
@@ -116,6 +120,7 @@ export async function buildApp({
   sessionManagement,
   mfaElevation,
   bootstrapRevocation,
+  bootstrapEnrollment,
   sessionIdentity,
   localDataKeys = null,
   photoStorage,
@@ -214,7 +219,7 @@ export async function buildApp({
 
   // Login, logout e sessão atual do Vistoria (P1.4.1); segundo fator do login (P1.5.2.4); gerenciamento de
   // sessões e elevação MFA (P1.5.2.5.3).
-  const needsDefaults = [login, mfaLogin, sessionManagement, mfaElevation, bootstrapRevocation].some((service) => service === undefined);
+  const needsDefaults = [login, mfaLogin, sessionManagement, mfaElevation, bootstrapRevocation, bootstrapEnrollment].some((service) => service === undefined);
   const defaults = app.db && needsDefaults ? createDefaultAuthServices(app, config) : null;
   const loginService = login !== undefined ? login : (defaults?.login ?? null);
   const mfaLoginService = mfaLogin !== undefined ? mfaLogin : (defaults?.mfa ?? null);
@@ -248,6 +253,12 @@ export async function buildApp({
   // Autorizações de bootstrap do MFA (P1.5.2.5.6): administração da plataforma; a revogação é a primeira operação N5.
   void app.register(mfaBootstrapRoutes, {
     service: bootstrapRevocation !== undefined ? bootstrapRevocation : (defaults?.bootstrapRevocation ?? null),
+  });
+
+  // Primeiro acesso administrativo: cadastro obrigatório do MFA com senha + autorização de bootstrap. Não cria sessão.
+  void app.register(mfaBootstrapEnrollmentRoutes, {
+    service: bootstrapEnrollment !== undefined ? bootstrapEnrollment : (defaults?.bootstrapEnrollment ?? null),
+    sessionConfig: config.session,
   });
 
   // Catálogo de tipos de vistoria (P1.4.4.2): primeira rota de negócio, sempre no escopo da empresa da sessão.
@@ -340,6 +351,7 @@ function createDefaultAuthServices(
   sessionManagement: SessionManagementService;
   mfaElevation: MfaElevationService;
   bootstrapRevocation: BootstrapRevocationService;
+  bootstrapEnrollment: BootstrapEnrollmentService;
 } {
   if (!app.db) throw new Error("createDefaultAuthServices exige banco.");
   const key = config.login.rateLimitHmacKey;
@@ -368,5 +380,7 @@ function createDefaultAuthServices(
   const mfaElevation = createMfaElevationService({ db: app.db, keys: config.mfa, attemptKeys: keys, logger });
   // P1.5.2.5.6: operação N5, com os mesmos limites de falha do MFA.
   const bootstrapRevocation = createBootstrapRevocationService({ db: app.db, keys: config.mfa, attemptKeys: keys, logger });
-  return { login, mfa, sessionManagement, mfaElevation, bootstrapRevocation };
+  // Primeiro acesso: os mesmos limites do login (senha) e do MFA (código), e o mesmo hasher.
+  const bootstrapEnrollment = createBootstrapEnrollmentService({ db: app.db, hasher, keys: config.mfa, attemptKeys: keys, loginLimits: config.login, logger });
+  return { login, mfa, sessionManagement, mfaElevation, bootstrapRevocation, bootstrapEnrollment };
 }

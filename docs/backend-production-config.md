@@ -86,10 +86,15 @@ Sem build, na raiz do repositório: `npm run api:admin:remote -- status`.
 3. `create-platform-admin`: cria a conta e a concessão. Só funciona enquanto não houver nenhum administrador.
 4. `issue-mfa-bootstrap --email <administrador>`: emite a autorização emergencial.
 5. `create-tenant`: cria a empresa, a conta e o vínculo `SUPER_ADMIN`.
+6. Emita a autorização do `SUPER_ADMIN`: `issue-mfa-bootstrap --email <super-admin>`. Se o administrador da plataforma já
+   concluiu o cadastro dele, acrescente `--issued-by <administrador>`.
+7. Cada pessoa cadastra o próprio MFA com a senha e o código (`docs/backend-mfa.md`, "Primeiro acesso com
+   autorização de bootstrap") e depois entra normalmente.
 
-**O primeiro acesso ainda não se completa.** As rotas e telas que usam o código para cadastrar o MFA não existem
-(próxima etapa). Até lá, administrador da plataforma e `SUPER_ADMIN` não concluem o login em production. Emita a
-autorização só quando o cadastro estiver disponível: ela vence em pouco tempo.
+**Em produção ainda não há tela para o passo 7.** A API tem as rotas, mas a tela `/primeiro-acesso` existe só no modo
+Torres, que o build de produção recusa. O passo exige a migration `20261227090000003_audit-mfa-bootstrap-consumption`;
+sem ela, a confirmação falha sem gravar nada. Emita a autorização só quando a pessoa puder usá-la: ela vence em pouco
+tempo.
 
 ### Confirmação e senha
 
@@ -114,7 +119,8 @@ para o administrador da plataforma, e vice-versa.
 
 - Aparece uma única vez, depois de a gravação ser confirmada. O banco guarda só o SHA-256; se o código se perder, emita
   outro com `--replace`.
-- Vale para uma conta, uma vez, por 60 minutos (`--ttl-minutes`, de 5 a 1440).
+- Vale para uma conta, uma vez, por 60 minutos (`--ttl-minutes`, de 5 a 1440). É consumido só quando o cadastro do MFA
+  é confirmado; tentativas anteriores não o gastam.
 - Entregue por um canal seguro, fora do sistema, e limpe o histórico do terminal. Não redirecione a saída para arquivo.
 - `--replace` revoga a autorização em aberto e emite outra na mesma transação. É necessário também quando a anterior
   venceu: ela continua ocupando a vaga. Uma autorização emitida por administrador só pode ser substituída com
@@ -128,7 +134,8 @@ para o administrador da plataforma, e vice-versa.
   auditoria, desfaz tudo.
 - As escritas usam a trava das migrations: uma segunda execução, ou um `migrate:remote`, é recusado.
 - Eventos em `iam.auth_events`: `platform_admin_granted`, `tenant_provisioned` (com a empresa), `mfa_bootstrap_issued` e
-  `mfa_bootstrap_revoked`. A API não consegue gravar os dois primeiros. Senha, hash e código nunca entram na auditoria.
+  `mfa_bootstrap_revoked`. A API não consegue gravar os dois primeiros. O uso do código
+  gera `mfa_bootstrap_consumed`, gravado pelo próprio banco. Senha, hash e código nunca entram na auditoria.
 - O banco conhece só o papel `torres_owner`, não a pessoa: registre fora do sistema quem executou e por quê.
 
 | Código de saída | Significado | O que fazer |

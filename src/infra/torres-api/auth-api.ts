@@ -13,6 +13,11 @@ import { createTorresApiClient, type TorresApiClient } from "@/infra/torres-api/
  * - POST /api/v1/vistoria/auth/mfa/verify (P1.5.2.4) corpo `{ code }` OU
  *   `{ recoveryCode }` → 200 estado da sessão + cookie; 401 `MFA_INVALID` igual para
  *   código errado, desafio expirado, ausente ou esgotado; 429; 503.
+ * - POST /api/v1/vistoria/auth/mfa/bootstrap corpo `{ email, password, bootstrapCode }` →
+ *   200 `{ enrollment }` com o segredo do autenticador, exibido uma única vez; 401
+ *   `MFA_BOOTSTRAP_INVALID` para QUALQUER recusa; 429; 503. O desafio vem num cookie `HttpOnly`.
+ * - POST /api/v1/vistoria/auth/mfa/bootstrap/confirm corpo `{ code }` → 200
+ *   `{ recoveryCodes }`, uma única vez e SEM sessão; 401 `MFA_INVALID` para qualquer recusa; 429; 503.
  * - POST /api/v1/vistoria/session/mfa/elevation (P1.5.2.5.3), mesmo corpo → 200
  *   `{ elevation: { expiresAt, recoveryCodesRemaining } }`; 403 `MFA_INVALID`; 401; 429; 503.
  * - POST /api/v1/vistoria/auth/logout  corpo `{}` → 204 SEMPRE (idempotente).
@@ -37,6 +42,9 @@ export const VISTORIA_LOGOUT_PATH = "/vistoria/auth/logout";
 export const VISTORIA_MFA_VERIFY_PATH = "/vistoria/auth/mfa/verify";
 /** P1.5.2.5.3: segundo fator recente da sessão atual. */
 export const VISTORIA_MFA_ELEVATION_PATH = "/vistoria/session/mfa/elevation";
+/** Primeiro acesso administrativo: cadastro do segundo fator com senha e código de autorização. */
+export const VISTORIA_MFA_BOOTSTRAP_PATH = "/vistoria/auth/mfa/bootstrap";
+export const VISTORIA_MFA_BOOTSTRAP_CONFIRM_PATH = "/vistoria/auth/mfa/bootstrap/confirm";
 export const VISTORIA_SESSION_PATH = "/vistoria/session";
 /** P1.4.3.2: empresas que a sessão pode selecionar (lista decidida só pelo backend, a partir da sessão). */
 export const VISTORIA_SESSION_TENANTS_PATH = "/vistoria/session/tenants";
@@ -147,6 +155,24 @@ export interface TorresMfaElevation {
   recoveryCodesRemaining: number | null;
 }
 
+export interface TorresMfaBootstrapInput {
+  email: string;
+  password: string;
+  /** Código de autorização entregue por outro administrador ou pelo responsável pela instalação. */
+  bootstrapCode: string;
+}
+
+/** Segredo do autenticador: só em memória, enquanto a tela do cadastro estiver aberta. */
+export type TorresMfaEnrollment = z.infer<typeof enrollmentSchema>;
+
+/** Primeiro acesso administrativo. Nenhuma das operações cria sessão. */
+export interface TorresMfaBootstrapApi {
+  /** `unauthorized` não distingue conta, senha, MFA já ativo ou qualquer problema do código. */
+  startMfaBootstrap(input: TorresMfaBootstrapInput, options?: { signal?: AbortSignal }): Promise<TorresMfaEnrollment>;
+  /** Ativa o autenticador e devolve os códigos de recuperação, uma única vez. */
+  confirmMfaBootstrap(code: string, options?: { signal?: AbortSignal }): Promise<readonly string[]>;
+}
+
 export interface TorresAuthApi {
   /**
    * Cria a sessão (cookie definido pelo backend). Lança `TorresApiError`:
@@ -218,6 +244,15 @@ const elevationResponseSchema = z.object({
   }),
 });
 const parseElevation = (body: unknown): TorresMfaElevation => elevationResponseSchema.parse(body).elevation;
+
+const enrollmentSchema = z.object({
+  otpauthUri: z.string().startsWith("otpauth://totp/").max(600),
+  manualEntryKey: z.string().regex(/^[A-Z2-7]{16,128}$/),
+  expiresAt: z.iso.datetime({ offset: true }),
+  maxAttempts: z.number().int().min(1),
+});
+const bootstrapStartSchema = z.object({ enrollment: enrollmentSchema });
+const bootstrapConfirmSchema = z.object({ recoveryCodes: z.array(z.string().min(1).max(64)).min(1) });
 
 /** Corpo com exatamente o campo da prova (o backend recusa os dois juntos ou qualquer outro). */
 function proofBody(proof: TorresMfaProof): { code: string } | { recoveryCode: string } {
@@ -318,6 +353,31 @@ export function createTorresAuthApi(client: TorresApiClient = createTorresApiCli
         idleExpiresAt: session.idleExpiresAt,
         absoluteExpiresAt: session.absoluteExpiresAt,
       };
+    },
+  };
+}
+
+export function createTorresMfaBootstrapApi(client: TorresApiClient = createTorresApiClient()): TorresMfaBootstrapApi {
+  return {
+    async startMfaBootstrap(input, options = {}) {
+      const { enrollment } = await client.request("POST", VISTORIA_MFA_BOOTSTRAP_PATH, {
+        // Exatamente os três campos do contrato (o backend recusa qualquer outro).
+        body: { email: input.email, password: input.password, bootstrapCode: input.bootstrapCode },
+        parse: (body) => bootstrapStartSchema.parse(body),
+        session: "none",
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return enrollment;
+    },
+
+    async confirmMfaBootstrap(code, options = {}) {
+      const { recoveryCodes } = await client.request("POST", VISTORIA_MFA_BOOTSTRAP_CONFIRM_PATH, {
+        body: { code },
+        parse: (body) => bootstrapConfirmSchema.parse(body),
+        session: "none",
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return recoveryCodes;
     },
   };
 }

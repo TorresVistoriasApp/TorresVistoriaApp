@@ -12,8 +12,9 @@ import type { TorresAuthErrorKind, TorresAuthState, TorresSessionView } from "@/
  * Guards de interface não substituem a autorização do backend.
  */
 
-/** Seleção e troca de empresa: única rota que só existe no modo Torres. */
+/** Rotas que só existem no modo Torres: seleção e troca de empresa, e o primeiro acesso administrativo. */
 export const TORRES_TENANT_SELECTION_PATH = "/selecionar-empresa";
+export const TORRES_FIRST_ACCESS_PATH = "/primeiro-acesso";
 
 /** Erros exibidos na tela de erro recuperável (os do controlador + sessão fora do contrato). */
 export type TorresScreenError = Exclude<TorresAuthErrorKind, "cleanup_failed"> | "inconsistent_session";

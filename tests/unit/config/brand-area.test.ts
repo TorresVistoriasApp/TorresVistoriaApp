@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TORRES_FIRST_ACCESS_PATH } from "@/app/torres/torres-routes";
 import { getBrandArea } from "@/config/brand-area";
 import { ROUTES } from "@/config/routes";
 
@@ -35,6 +36,7 @@ describe("getBrandArea", () => {
     ROUTES.users,
     ROUTES.audit,
     ROUTES.adminCompanies,
+    TORRES_FIRST_ACCESS_PATH,
     ROUTES.validateReport("ABC"),
     // Consulta feita dentro do painel da empresa: o menu é o da Vistoria.
     ROUTES.consultaNew,

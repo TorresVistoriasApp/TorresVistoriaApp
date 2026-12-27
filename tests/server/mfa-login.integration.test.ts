@@ -685,6 +685,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
      * (allow-session-management-events) acrescentou mfa_elevated e liberou session_revoked e logout_all.
      * mfa_bootstrap_revoked (P1.5.2.5.5) é gravado só pelo gatilho da revogação: gravá-lo direto é recusado pelo
      * gatilho de iam.auth_events (23514), que roda ANTES da política e vale também para o dono.
+     * mfa_bootstrap_consumed (audit-mfa-bootstrap-consumption) segue a mesma regra, no consumo da autorização.
      * Os três últimos (add-admin-provisioning-audit) são da administração inicial: a API nunca os grava.
      */
     const MATRIX: Array<[event: string, runtime: "ok" | "42501" | "23514"]> = [
@@ -712,7 +713,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       ["mfa_disabled", "42501"],
       ["mfa_recovery_regenerated", "42501"],
       ["mfa_bootstrap_issued", "42501"],
-      ["mfa_bootstrap_consumed", "42501"],
+      ["mfa_bootstrap_consumed", "23514"],
       ["mfa_bootstrap_revoked", "23514"],
       ["platform_admin_granted", "42501"],
       ["platform_admin_revoked", "42501"],
@@ -753,7 +754,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
     it.each(MATRIX)("evento %s: torres_runtime → %s; o dono grava (RLS sem FORCE), menos o que só o banco grava", async (event, expected) => {
       const acc = await account();
       expect(await insertEvent(harness.runtime, event, acc.accountId)).toBe(expected);
-      expect(await insertEvent(harness.owner, event, acc.accountId)).toBe(event === "mfa_bootstrap_revoked" ? "23514" : "ok");
+      expect(await insertEvent(harness.owner, event, acc.accountId)).toBe(event === "mfa_bootstrap_revoked" || event === "mfa_bootstrap_consumed" ? "23514" : "ok");
     });
 
     it("CHECKs valem para todos: evento fora da lista, tenant_switched sem os campos, empresa em evento comum, IP malformado → 23514 (dono)", async () => {
@@ -773,7 +774,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       }
     });
 
-    it("RLS ligada sem FORCE; exatamente as três políticas, permissivas, só para torres_runtime", async () => {
+    it("RLS ligada sem FORCE; exatamente as quatro políticas, permissivas, só para torres_runtime", async () => {
       const table = await harness.owner.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
         "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'iam.auth_events'::regclass",
       );
@@ -782,6 +783,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
         "SELECT policyname, cmd, roles::text[] AS roles, permissive FROM pg_policies WHERE schemaname = 'iam' AND tablename = 'auth_events' ORDER BY policyname",
       );
       expect(policies.rows).toEqual([
+        { policyname: "auth_events_runtime_bootstrap_consumed", cmd: "INSERT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
         { policyname: "auth_events_runtime_bootstrap_revoked", cmd: "INSERT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
         { policyname: "auth_events_runtime_insert", cmd: "INSERT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
         { policyname: "auth_events_runtime_returning", cmd: "SELECT", roles: [RUNTIME_GROUP], permissive: "PERMISSIVE" },
@@ -830,7 +832,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       const policyRoles = await harness.owner.query<{ roles: string[] }>(
         "SELECT roles::text[] AS roles FROM pg_policies WHERE schemaname = 'iam' AND tablename = 'auth_events'",
       );
-      expect(policyRoles.rows.flatMap((r) => r.roles)).toEqual([RUNTIME_GROUP, RUNTIME_GROUP, RUNTIME_GROUP]);
+      expect(policyRoles.rows.flatMap((r) => r.roles)).toEqual([RUNTIME_GROUP, RUNTIME_GROUP, RUNTIME_GROUP, RUNTIME_GROUP]);
     });
   });
 
@@ -1167,6 +1169,12 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       await harness.owner.query("UPDATE iam.memberships SET status = 'active' WHERE account_id = $1", [acc.accountId]);
       expect(await consume()).toBe("ok");
       expect(await consume()).toBe("23514"); // uso único
+      // O banco gravou o consumo, uma vez e identificado; as recusas não deixaram evento.
+      const consumedEvents = await harness.owner.query(
+        "SELECT bootstrap_authorization_id, operation_proof_id, session_id FROM iam.auth_events WHERE account_id = $1 AND event = 'mfa_bootstrap_consumed'",
+        [acc.accountId],
+      );
+      expect(consumedEvents.rows).toEqual([{ bootstrap_authorization_id: bootstrapId, operation_proof_id: null, session_id: null }]);
       expect(
         await sqlState(harness.runtime, "INSERT INTO iam.mfa_challenges (account_id, purpose, token_hash, bootstrap_id) VALUES ($1, 'enroll', $2, $3)", [
           acc.accountId,

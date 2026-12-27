@@ -19,6 +19,8 @@ const VISTORIA_ROOTS: ReadonlySet<string> = new Set([
   ROUTE_SLUGS.users,
   ROUTE_SLUGS.audit,
   ROUTE_SLUGS.admin,
+  // Só no modo Torres (TORRES_FIRST_ACCESS_PATH).
+  "primeiro-acesso",
 ]);
 
 /** Telas do consumidor sob `/consulta`; as demais (`/consulta/nova`, `/consulta/:id`...) ficam no painel da empresa. */

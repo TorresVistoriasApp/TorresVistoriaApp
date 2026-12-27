@@ -27,10 +27,10 @@ export interface TorresBrowserApp {
   close(): Promise<void>;
 }
 
-export async function startTorresBrowserApp(): Promise<TorresBrowserApp> {
+export async function startTorresBrowserApp(options: Parameters<typeof createInspectionsServer>[1] = {}): Promise<TorresBrowserApp> {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const server = await createInspectionsServer(origin);
+  const server = await createInspectionsServer(origin, options);
   const dirs: string[] = [];
   let vite: ViteDevServer | undefined;
   let browser: Browser | undefined;

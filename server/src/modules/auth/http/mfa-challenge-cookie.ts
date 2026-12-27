@@ -15,6 +15,8 @@ import { readSessionCookie, type SessionCookieRead } from "./session-cookie.ts";
  */
 
 export const MFA_CHALLENGE_COOKIE_PATH = "/api/v1/vistoria/auth/mfa";
+/** Desafio de CADASTRO por autorização de bootstrap: cookie próprio, enviado só às rotas do primeiro acesso. */
+export const MFA_BOOTSTRAP_COOKIE_PATH = "/api/v1/vistoria/auth/mfa/bootstrap";
 
 export interface MfaChallengeCookieProfile {
   name: string;
@@ -24,6 +26,10 @@ export interface MfaChallengeCookieProfile {
 
 export function mfaChallengeCookieProfile(config: SessionConfig, product: AuthProduct): MfaChallengeCookieProfile {
   return { name: `torres_${product}_mfa`, path: MFA_CHALLENGE_COOKIE_PATH, secure: config.cookieSecure };
+}
+
+export function mfaBootstrapCookieProfile(config: SessionConfig, product: AuthProduct): MfaChallengeCookieProfile {
+  return { name: `torres_${product}_mfa_bootstrap`, path: MFA_BOOTSTRAP_COOKIE_PATH, secure: config.cookieSecure };
 }
 
 const attributes = (profile: MfaChallengeCookieProfile) => `Path=${profile.path}; HttpOnly; SameSite=Strict${profile.secure ? "; Secure" : ""}`;

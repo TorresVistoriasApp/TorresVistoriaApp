@@ -87,6 +87,10 @@ Legenda de compatibilidade: **Compatível** · **Compatível com ajuste**
   - no login, nenhuma sessão é criada;
   - no carregamento do principal, a sessão não vale como identidade.
 
+**Atualização:** o MFA próprio existe, e o primeiro fator é cadastrado sem sessão, com a senha da conta e uma
+autorização de bootstrap (`docs/backend-mfa.md`, "Primeiro acesso com autorização de bootstrap"). A regra não mudou: só o
+login com o autenticador cria a sessão.
+
 ---
 
 ## D3. Senhas bcrypt legadas
@@ -285,6 +289,9 @@ Ver D6. Recomendado: uma migration aditiva com eventos de concessão e
 revogação, e quem revogou, antes do primeiro administrador em produção.
 
 **Atualização:** resolvido pela migration `add-admin-provisioning-audit` (criada, ainda não aplicada).
+
+**Atualização:** o uso da autorização de MFA também é auditado (`mfa_bootstrap_consumed`), por gatilho, na migration
+`audit-mfa-bootstrap-consumption` (criada, ainda não aplicada).
 
 ---
 
@@ -646,6 +653,9 @@ Pontos que essa correção precisa cobrir:
   (o build de produção não ativa o modo Torres). Isso protege só o frontend:
   a API em si não deve ficar acessível em produção até a correção.
 
+**Atualização:** `SUPER_ADMIN` cadastra o primeiro MFA na Torres API pelo mesmo fluxo de bootstrap do administrador da
+plataforma. A tela existe só no modo Torres, que o build de produção continua recusando (B1.6).
+
 ### Pré-requisitos do corte definitivo
 
 O corte definitivo da autenticação do produto para a Torres API depende, no
@@ -684,6 +694,9 @@ está **corrigida no backend**.
 `iam.sessions.mfa_verified_at`; a rotação e a troca de empresa só copiam o
 valor. Em produção, portanto, nenhuma sessão criada pela aplicação pode usar
 vínculos `SUPER_ADMIN`, assim como já não podia ser `PLATFORM_ADMIN` (D2).
+
+**Atualização:** o login com MFA grava `mfa_verified_at` desde a P1.5.2.4, e o primeiro cadastro usa a autorização de
+bootstrap (`docs/backend-mfa.md`). A regra abaixo continua valendo.
 
 ### Regra única
 
@@ -803,5 +816,7 @@ ambiente para ligar a entrega. Contrato, envelope e proposta de migration em `do
 - P1.5.3.6: MFA no frontend Torres (TOTP e código de recuperação no login, e elevação); ver
   "Verificação em duas etapas" em `docs/frontend-torres-api.md`. As rotas HTTP de cadastro, consulta
   de situação e desativação ficam para uma etapa posterior.
+  **Atualização:** o primeiro cadastro, com autorização de bootstrap, já tem rotas e tela. Consulta de situação,
+  troca e desativação do autenticador continuam pendentes.
 
 Registros anteriores não foram renumerados.

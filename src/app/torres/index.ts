@@ -17,6 +17,7 @@ export type { TorresAuthActions, TorresAuthSnapshot } from "@/app/torres/torres-
 export { TorresApp } from "@/app/torres/torres-app";
 export {
   resolveTorresAccess,
+  TORRES_FIRST_ACCESS_PATH,
   TORRES_TENANT_SELECTION_PATH,
   torresAreaKey,
   type TorresAccess,

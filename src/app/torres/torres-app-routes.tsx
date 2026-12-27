@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { Navigate, Outlet, type RouteObject } from "react-router-dom";
 import { ROUTE_PATTERNS, ROUTES } from "@/config/routes";
-import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
+import { TORRES_FIRST_ACCESS_PATH, TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
 import { TorresDashboardPage } from "@/app/torres/torres-dashboard-page";
 import { TorresInspectionCreatePage } from "@/app/torres/torres-inspection-create-page";
 import { TorresInspectionChecklistPage } from "@/app/torres/torres-inspection-checklist-page";
@@ -63,6 +63,8 @@ const torresAuthRoutes: ModuleRoutes = {
             unavailable(ROUTES.vistoriaPendingApproval, "Cadastro em análise", LOGIN),
           ],
         },
+        // Fora do layout de login, que monta o conteúdo duas vezes: o segredo e os códigos existem numa tela só.
+        { path: TORRES_FIRST_ACCESS_PATH, element: lazyRoute(() => import("@/app/torres/torres-first-access-page"), "TorresFirstAccessPage") },
       ],
     },
   ],

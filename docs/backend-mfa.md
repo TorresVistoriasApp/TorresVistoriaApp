@@ -204,7 +204,7 @@ acesso ao banco. Nenhum id de fator ou de código vem do chamador: o serviço lo
 conta, e TODA instrução filtra por `account_id` (as de fator, por id **e** conta).
 
 O primeiro cadastro de administrador em production não passa por aqui: sem MFA não há principal validado
-(D2/B2). Ele segue o fluxo de autorização de bootstrap da P1.5.2.4.
+(D2/B2). Ele segue o fluxo próprio de "Primeiro acesso com autorização de bootstrap".
 
 ### Operações
 
@@ -495,8 +495,8 @@ Onde fica cada operação:
   da sessão. Ver "API da revogação de bootstrap". A emissão não tem rota.
 
 O token sai uma vez, em `Secret`, para entrega fora de banda. Emissões simultâneas são resolvidas pelo índice único. Tudo é auditado
-(`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem emitiu e quem revogou ficam na própria linha. O cadastro
-HTTP por bootstrap ainda não existe.
+(`mfa_bootstrap_issued`, `mfa_bootstrap_revoked`); quem emitiu e quem revogou ficam na própria linha. O uso da
+autorização está em "Primeiro acesso com autorização de bootstrap".
 
 Papel de execução (`torres_runtime`):
 - **emitir:** sempre 42501, por falta de privilégio;
@@ -538,7 +538,8 @@ bootstrap") e atende aos itens 1, 2, 3 e 5; o 6 continua pendente. A emissão n�
 6. aviso ao alvo (e-mail) a cada emissão e revogação;
 7. prazo curto por padrão (≤ 1 h) e entrega só fora de banda;
 8. cadastro por bootstrap vinculado à conta correta: exige o login do próprio alvo (senha), o token e a
-   conta da autorização; nunca cria fator em conta diferente da autorizada.
+   conta da autorização; nunca cria fator em conta diferente da autorizada. Atendido por
+   "Primeiro acesso com autorização de bootstrap".
 
 ### Limpeza dos desafios
 
@@ -589,6 +590,92 @@ Em ordem, logo depois de `20261214120000000_revoke-runtime-mfa-stamped-columns`,
   - rollback e reaplicação das cinco migrations, com estrutura, gatilhos, funções e privilégios.
 - `mfa-service.integration.test.ts`: os limites por falhas da sessão no PostgreSQL, inclusive 6
   tentativas erradas simultâneas.
+
+## Primeiro acesso com autorização de bootstrap
+
+Cadastro do primeiro fator por quem ainda não consegue entrar: administrador da plataforma ou `SUPER_ADMIN` sem MFA.
+Exige a senha da própria conta **e** o código de bootstrap dela. Não cria sessão em nenhum momento: ao final, a pessoa
+faz o login normal, com o autenticador.
+
+Código: `mfa-bootstrap-enrollment.routes.ts`, `-service.ts` e `-repository.ts` (`server/src/modules/auth/mfa/`). A
+conferência da senha está em `login/credential-check.ts`. A tela existe só no modo Torres
+(`docs/frontend-torres-api.md`, "Primeiro acesso").
+
+### Rotas
+
+| Rota | Corpo | Sucesso |
+| --- | --- | --- |
+| `POST /api/v1/vistoria/auth/mfa/bootstrap` | `{ email, password, bootstrapCode }` | 200 `{ enrollment: { otpauthUri, manualEntryKey, expiresAt, maxAttempts } }` e o cookie do desafio |
+| `POST /api/v1/vistoria/auth/mfa/bootstrap/confirm` | `{ code }` | 200 `{ recoveryCodes }` e cookie apagado; nenhuma sessão |
+
+- Cookie `torres_vistoria_mfa_bootstrap`: `HttpOnly`, `SameSite=Strict`, `Path` restrito a essas rotas. Não é sessão e
+  não serve ao login com MFA.
+- Origem, CSRF e `Cache-Control: no-store` como no login. O QR não é gerado pela API.
+- No início, senha errada, conta inativa e código errado, vencido, usado, revogado ou de outra conta dão a mesma
+  resposta: `401 MFA_BOOTSTRAP_INVALID`. Na confirmação, toda recusa é `401 MFA_INVALID`. Limite: 429 com
+  `Retry-After`. Chaves de MFA ausentes ou hasher sobrecarregado: 503.
+- O motivo real vai só para o log, como código (`MFA_BOOTSTRAP_REFUSED`). Senha, código, segredo e códigos de recuperação
+  não entram em log, URL nem auditoria.
+
+### Transações
+
+**Início**, depois da senha: trava a conta, trava e confere a autorização, encerra um cadastro pendente
+anterior, cria o desafio `enroll` e o fator pendente e grava `mfa_enrollment_started`. O desafio vale 5 minutos, ou menos se a
+autorização vencer antes. Iniciar **não** consome a autorização.
+
+**Confirmação**, com código certo, numa única transação:
+
+1. trava a conta, o desafio, a autorização e o fator pendente, e confere o TOTP;
+2. conclui o desafio e consome a autorização; o banco grava `mfa_bootstrap_consumed`;
+3. ativa o fator, cria os 10 códigos de recuperação e grava `mfa_enrolled`;
+4. revoga todas as sessões da conta.
+
+Falha em qualquer passo, inclusive na auditoria, desfaz tudo: a autorização continua utilizável e o fator, pendente.
+Código errado grava só a falha. Na quinta, o desafio acaba e a conta fica bloqueada por 15 minutos, com aumento
+progressivo ("Contadores e bloqueio progressivo").
+
+- Dois inícios da mesma conta se serializam na trava da conta. Enquanto houver um desafio aberto, outro início é
+  recusado.
+- Duas confirmações: a segunda espera e encontra o desafio concluído; só uma recebe os códigos.
+- Revogação durante a confirmação: vence quem travar a autorização primeiro. O outro é recusado e não grava nada.
+
+### Auditoria do consumo
+
+Migration `20261227090000003_audit-mfa-bootstrap-consumption` (validada só em PostgreSQL 17 descartável;
+**não aplicada** em banco persistente):
+
+- um gatilho grava `mfa_bootstrap_consumed` na transação em que a autorização é consumida, com a conta dela;
+- a gravação direta desse evento é recusada (23514), inclusive para o dono;
+- a política `auth_events_runtime_bootstrap_consumed` aceita a linha do gatilho. `torres_runtime` não recebe nenhum
+  privilégio novo, e não há função `SECURITY DEFINER`.
+
+A API confere que o gatilho está ligado antes de concluir. Sem a migration, a confirmação falha e nada é gravado.
+
+### Limitações
+
+- Perder a página antes de confirmar obriga a esperar o desafio vencer (até 5 minutos) para recomeçar.
+- Se a resposta da confirmação se perder depois do COMMIT, o fator já está ativo e os códigos de recuperação não são
+  mostrados de novo. A pessoa entra com o autenticador; ainda não há geração de novo lote.
+- `SUPER_ADMIN` ou administrador sem código de bootstrap não tem outro caminho para cadastrar o MFA.
+
+### Testes do primeiro acesso
+
+| Arquivo (`tests/server/`) | Cobre | Banco |
+| --- | --- | --- |
+| `mfa-bootstrap-enrollment.test.ts` | serviço: recusas, limites, concorrência, falha em cada passo | nenhum |
+| `mfa-bootstrap-enrollment.routes.test.ts` | contratos, origem, CSRF, cookie, ausência de sessão e de segredos em logs | nenhum |
+| `mfa-bootstrap-consumption-migration.test.ts` | migration, pelo texto | nenhum |
+| `mfa-bootstrap-enrollment.integration.test.ts` | fluxo, gatilhos, privilégios e corridas reais | PostgreSQL real |
+
+**Homologação (2026-12-26), em PostgreSQL 17.12 descartável:** Up/Down/Up da migration com esquema e privilégios
+idênticos; Down recusado com consumos registrados; suíte de integração; e o fluxo completo por HTTP, com a API em modo
+production, `torres_app` e TLS conferido, para `PLATFORM_ADMIN` e `SUPER_ADMIN`. Incluiu inícios e confirmações
+simultâneos, disputa com a revogação pela API e falha da auditoria, sempre com o estado conferido no banco.
+Integração PostgreSQL: 754 de 755 testes, nenhum pulado. A falha é intermitente e anterior a este fluxo
+(`torres-inspections-homologation.integration.test.ts`, contagem feita antes de a lista carregar).
+
+Não coberto: a tela contra a API com banco real (o teste no Chrome usa um serviço simulado), a senha digitada num
+terminal de verdade em `admin:remote` e a queda de conexão durante o COMMIT da confirmação.
 
 ## Elevação MFA e sessões (P1.5.2.5)
 
@@ -875,6 +962,8 @@ Respostas:
 | Fluxo | Ordem |
 | --- | --- |
 | Login com MFA | desafio → fator → código → sessão → elevação |
+| Primeiro acesso, início | conta (FOR NO KEY UPDATE) → autorização → fator pendente anterior → desafio e fator novos |
+| Primeiro acesso, confirmação | conta (FOR NO KEY UPDATE) → desafio → autorização → fator → códigos → sessões |
 | Elevação posterior | fator → código → sessão (FOR SHARE, guarda do banco) → elevação |
 | Logout | sessão → elevações (gatilho) |
 | Troca de empresa, rotação | conta (FOR SHARE) → sessão → elevações (gatilho) |
@@ -1235,10 +1324,8 @@ Limites desta validação:
 ## Próximas etapas
 
 - Pendências da P1.5.2.4:
-  - rota HTTP de emissão do bootstrap (requisitos em "M6") e cadastro HTTP por autorização de
-    bootstrap;
+  - rota HTTP de emissão do bootstrap (requisitos em "M6");
   - aviso por e-mail no bloqueio;
-  - obrigatoriedade das chaves em production;
   - agendamento das limpezas.
 - Pendências da P1.5.2.5.3:
   - derivar `client_label` no login;

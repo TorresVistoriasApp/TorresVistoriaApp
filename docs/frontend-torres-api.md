@@ -698,13 +698,13 @@ então monta o roteador do aplicativo.
   vistoria (leitura; cadastro e edição para SUPER_ADMIN, P1.7.5), listagem (P1.6.2), detalhe (P1.6.3), criação (P1.6.4.3) e edição (P1.6.4.4) de vistorias,
   validação pública do laudo (P1.7.4, `/validar/:codigo`) e páginas institucionais. Checklist, fotos, relatório,
   laudo e Dashboard: seções próprias abaixo.
-- **`/selecionar-empresa`** é a única rota exclusiva do modo Torres.
+- **`/selecionar-empresa`** e **`/primeiro-acesso`** são as rotas exclusivas do modo Torres.
 - **Login:** a tela é a do aplicativo, com duas diferenças: aceita qualquer senha
   não vazia (o backend decide) e não usa Turnstile, que o backend Torres ainda
   não confere (requisito pendente, que exige contrato no backend).
 - **MFA:** login com segundo fator e confirmação de operações privilegiadas (ver
-  "Verificação em duas etapas"). Cadastro, situação e desativação do autenticador
-  ainda não existem no modo Torres.
+  "Verificação em duas etapas"). O primeiro cadastro usa um código de bootstrap (ver
+  "Primeiro acesso"). Situação, troca e desativação do autenticador ainda não existem.
 - **Três barreiras contra o Supabase:** o teste do grafo de imports de
   `main-torres.tsx` (inclui `import()`), os manifestos próprios e
   `src/infra/supabase/client.ts`, que recusa ser inicializado no modo Torres.
@@ -712,6 +712,26 @@ então monta o roteador do aplicativo.
   e `tests/server/session-identity.test.ts`. Sem jsdom no projeto, os testes
   automatizados não executam cliques; o fluxo no navegador foi conferido à mão
   com a API simulada.
+
+## Primeiro acesso
+
+Tela `/primeiro-acesso` (`torres-first-access-page.tsx`), com link no login. Cadastra o primeiro autenticador de
+administrador da plataforma ou `SUPER_ADMIN`. Contrato em `docs/backend-mfa.md`, "Primeiro acesso com autorização de bootstrap".
+
+1. E-mail, senha e código de bootstrap.
+2. QR e chave manual; a pessoa digita o código do autenticador.
+3. Códigos de recuperação, mostrados uma vez. Só continua depois de marcar que os guardou.
+4. Vai para o login: o cadastro não cria sessão.
+
+- O QR é gerado no navegador (`src/shared/lib/qr-code.ts`), sem serviço externo nem dependência nova.
+- Segredo e códigos ficam só na memória da tela: nada em armazenamento, URL ou cache. Recarregar a página os perde.
+- Sair da tela com o cadastro em andamento pede confirmação.
+- Se a confirmação ficar sem resposta, a tela avisa que o autenticador pode já estar ativo e orienta a tentar o login.
+- O build de produção continua recusando o modo Torres, então esta tela não existe em produção.
+
+Testes: `tests/unit/shared/qr-code.test.ts`, `tests/unit/app/torres/torres-first-access.test.ts`,
+`tests/integration/torres-first-access.test.ts` e, no Chrome (`TORRES_BROWSER_TESTS=1`),
+`tests/integration/torres-first-access.browser.test.ts`.
 
 ## Verificação em duas etapas (P1.5.3.6)
 

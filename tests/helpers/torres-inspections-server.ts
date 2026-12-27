@@ -127,7 +127,11 @@ const unescapeLike = (value: string) => value.replace(/\\(.)/g, "$1");
 
 export async function createInspectionsServer(
   origin: string,
-  options: { reportOptions?: BuildAppOptions["reportOptions"]; laudoOptions?: BuildAppOptions["laudoOptions"] } = {},
+  options: {
+    reportOptions?: BuildAppOptions["reportOptions"];
+    laudoOptions?: BuildAppOptions["laudoOptions"];
+    bootstrapEnrollment?: BuildAppOptions["bootstrapEnrollment"];
+  } = {},
 ) {
   const config = loadConfig({ NODE_ENV: "test", API_LOG_LEVEL: "info", AUTH_VISTORIA_ORIGINS: origin, AUTH_CONSULTA_ORIGINS: "http://localhost:3001" });
   const fake = createFakeSessionDb(Date.now());
@@ -514,6 +518,7 @@ export async function createInspectionsServer(
     photoStorage,
     ...(options.reportOptions ? { reportOptions: options.reportOptions } : {}),
     ...(options.laudoOptions ? { laudoOptions: options.laudoOptions } : {}),
+    ...(options.bootstrapEnrollment ? { bootstrapEnrollment: options.bootstrapEnrollment } : {}),
   });
   const tenants = { X: fake.addTenant("active"), Y: fake.addTenant("active") };
   return {

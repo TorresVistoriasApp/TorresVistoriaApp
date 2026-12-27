@@ -148,8 +148,8 @@ export interface MfaRepository {
     input: { accountId: string; factorId: string; lookups: readonly RecoveryCodeLookup[] },
   ): Promise<RecoveryCodeConsumption>;
   countUsableRecoveryCodes(q: MfaQuery, input: { accountId: string; factorId: string }): Promise<number>;
-  /** D13: revoga as OUTRAS sessões ativas da conta (`mfa_changed`). */
-  revokeOtherSessions(tx: MfaQuery, input: { accountId: string; exceptSessionId: string }): Promise<number>;
+  /** D13: revoga as OUTRAS sessões ativas da conta (`mfa_changed`); `null` = todas (primeiro acesso, sem sessão). */
+  revokeOtherSessions(tx: MfaQuery, input: { accountId: string; exceptSessionId: string | null }): Promise<number>;
   recordEvent(
     q: MfaQuery,
     input: { accountId: string; event: MfaAuditEvent; ipHash: Buffer | null; sessionId: string | null },

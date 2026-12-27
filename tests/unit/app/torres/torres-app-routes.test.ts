@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTorresAuthRuntime, TorresAuthProvider, type TorresAuthRuntime } from "@/app/torres";
 import { createTorresAppRoutes, TORRES_MODULES } from "@/app/torres/torres-app-routes";
 import { TorresAppSessionProviders } from "@/app/torres/torres-app-session";
-import { TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
+import { TORRES_FIRST_ACCESS_PATH, TORRES_TENANT_SELECTION_PATH } from "@/app/torres/torres-routes";
 import { ROUTES } from "@/config/routes";
 import { authRoutes } from "@/core/auth/routes";
 import type { TorresAuthPort, TorresSessionView } from "@/core/auth/torres";
@@ -54,14 +54,19 @@ describe("paridade com os manifestos do aplicativo", () => {
   const settingsRedirects: string[] = [ROUTES.settingsCompany, ROUTES.settingsProfile]; // na origem, a página só redireciona
 
   it.each(AREAS)("área %s: mesmos caminhos, permissões e redirecionamentos", (name) => {
-    const torres = area(TORRES_MODULES, name).filter((route) => route.path !== TORRES_TENANT_SELECTION_PATH);
+    const torres = area(TORRES_MODULES, name).filter((route) => !([TORRES_TENANT_SELECTION_PATH, TORRES_FIRST_ACCESS_PATH] as string[]).includes(route.path));
     const expected = area(original, name);
     expect(expected.length).toBeGreaterThan(0);
     expect(torres.map((route) => (settingsRedirects.includes(route.path) ? { ...route, redirectTo: null } : route))).toEqual(expected);
   });
 
-  it("a seleção de empresa é a única rota a mais, e exige sessão", () => {
+  it("só duas rotas a mais: a seleção de empresa, que exige sessão, e o primeiro acesso, na área de login", () => {
     expect(area(TORRES_MODULES, "standalone").map((route) => route.path)).toContain(TORRES_TENANT_SELECTION_PATH);
+    expect(area(TORRES_MODULES, "auth").map((route) => route.path)).toContain(TORRES_FIRST_ACCESS_PATH);
+    const originals = AREAS.flatMap((name) => area(original, name).map((route) => route.path));
+    expect(originals).not.toContain(TORRES_FIRST_ACCESS_PATH);
+    const extra = AREAS.flatMap((name) => area(TORRES_MODULES, name).map((route) => route.path)).filter((path) => !originals.includes(path));
+    expect(extra.sort()).toEqual([TORRES_FIRST_ACCESS_PATH, TORRES_TENANT_SELECTION_PATH].sort());
   });
 });
 

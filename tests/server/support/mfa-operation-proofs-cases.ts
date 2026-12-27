@@ -197,7 +197,7 @@ export async function proveWithoutRevocation(h: SessionDbHarness, f: ProofOwner)
 export const revocationEventsOf = async (owner: Client, authorizationId: string) =>
   (
     await owner.query<{ account_id: string | null; session_id: string | null; operation_proof_id: string | null; event: string }>(
-      "SELECT account_id, session_id, operation_proof_id, event FROM iam.auth_events WHERE bootstrap_authorization_id = $1",
+      "SELECT account_id, session_id, operation_proof_id, event FROM iam.auth_events WHERE bootstrap_authorization_id = $1 AND event = 'mfa_bootstrap_revoked'",
       [authorizationId],
     )
   ).rows;

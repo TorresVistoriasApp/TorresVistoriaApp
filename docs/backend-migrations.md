@@ -225,6 +225,7 @@ migration nova ou restaure um backup.
 | `tests/server/migration-manifest.test.ts` | Manifesto × arquivos, normalização de fim de linha, prefixo das migrations novas | Nenhum |
 | `tests/server/remote-migrations.test.ts` | `migrate:remote`: cada recusa sem nenhuma escrita, plano, trava, alterações durante a execução, `down`, ausência de credenciais na saída (runner real, cliente falso) | Nenhum |
 | `tests/server/admin-provisioning-migrations.test.ts` | Migrations da auditoria administrativa e do papel da limpeza, pelo texto | Nenhum |
+| `tests/server/mfa-bootstrap-consumption-migration.test.ts` | Migration da auditoria do consumo do bootstrap, pelo texto | Nenhum |
 | `tests/server/remote-admin.test.ts`, `tests/server/auth-cleanup.test.ts` | Administração inicial e limpeza da autenticação: recusas sem escrita, transação, trava, vazamentos | Nenhum |
 | `tests/server/remote-admin.integration.test.ts`, `tests/server/auth-cleanup.integration.test.ts` | Os mesmos fluxos no banco real (exigem o papel `torres_auth_maintenance`) | PostgreSQL local real |
 | `tests/server/runtime-grants-architecture.test.ts` | Privilégios de `torres_runtime` pelo texto das migrations: toda tabela nova precisa de decisão de GRANT; nada de `GRANT ALL`, `DELETE`, `TRUNCATE`, `OWNER TO`, `PUBLIC` ou criação de papel | Nenhum |

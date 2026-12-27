@@ -244,6 +244,9 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     ["ler tokens de uso único", "SELECT 1 FROM iam.one_time_tokens"],
     // Só `id` é legível (exigido pelo RETURNING id); o CONTEÚDO da trilha continua negado.
     ["ler o conteúdo da trilha de autenticação", "SELECT event, account_id, ip_hash FROM iam.auth_events"],
+    ["ler o autor da revogação de um bootstrap", "SELECT revoked_by_account_id FROM iam.mfa_bootstrap_authorizations"],
+    ["emitir autorização de bootstrap", "INSERT INTO iam.mfa_bootstrap_authorizations (account_id, token_hash, expires_at) VALUES (gen_random_uuid(), '\\x00', now())"],
+    ["apagar autorização de bootstrap", "DELETE FROM iam.mfa_bootstrap_authorizations"],
     ["ler o histórico de migrations", "SELECT 1 FROM public.pgmigrations"],
     ["ler a trilha de vistorias", "SELECT 1 FROM vistoria.inspection_events"],
     ["trocar e-mail de conta", "UPDATE iam.accounts SET email = email"],
@@ -266,6 +269,13 @@ describe.skipIf(resolution.status === "absent")("papel de execução da API no P
     for (const column of ["event", "account_id", "ip_hash", "session_id", "tenant_id", "created_at"]) {
       expect(await sqlState(runtimeClient, `SELECT ${column} FROM iam.auth_events`), column).toBe("42501");
     }
+  });
+
+  it("consumo do bootstrap: gravar o evento direto é recusado pelo banco (quem grava é o gatilho do consumo)", async () => {
+    expect(await sqlState(runtimeClient, "INSERT INTO iam.auth_events (event) VALUES ('mfa_bootstrap_consumed')")).toBe("23514");
+    expect(
+      await sqlState(runtimeClient, "INSERT INTO iam.auth_events (account_id, event, bootstrap_authorization_id) VALUES (gen_random_uuid(), 'mfa_bootstrap_consumed', gen_random_uuid())"),
+    ).toBe("23514");
   });
 
   // -------------------------------------------------------------------------

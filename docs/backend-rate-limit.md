@@ -16,6 +16,10 @@ falta antes de rodar mais de uma instância.
 | Login, por e-mail | Serviço de login (`POST /api/v1/vistoria/auth/login`), antes de verificar a senha | HMAC do e-mail normalizado, em `iam.auth_attempts` (escopo `login_email`) | `AUTH_LOGIN_EMAIL_MAX` por `AUTH_LOGIN_WINDOW_MS` (10 / 15 min) |
 | Login, por IP | Mesmo ponto | HMAC do IP (IPv6 agrupado em /64), em `iam.auth_attempts` (escopo `login_ip`) | `AUTH_LOGIN_IP_MAX` por `AUTH_LOGIN_WINDOW_MS` (50 / 15 min) |
 
+O início do primeiro acesso (`POST /api/v1/vistoria/auth/mfa/bootstrap`) confere a mesma senha e usa os **mesmos** contadores
+do login, por e-mail e por IP: não há uma segunda cota para adivinhar senhas. A confirmação usa os contadores do MFA
+(`docs/backend-mfa.md`, "Contadores e bloqueio progressivo").
+
 O limite geral roda antes de qualquer consulta de sessão ao banco: requisições
 sem cookie, com token forjado, com CSRF inválido ou para rota inexistente
 também são contadas e recebem 429. As respostas 429 têm sempre o formato

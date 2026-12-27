@@ -78,6 +78,18 @@ export function describeMfaLoginError(error: unknown): string | null {
   }
 }
 
+/** Erro ao iniciar o primeiro acesso administrativo: o servidor não diz qual dado está errado, nem a tela. */
+export function describeMfaBootstrapStartError(error: unknown): string | null {
+  switch (torresErrorKind(error)) {
+    case "unauthorized":
+      return "Não foi possível iniciar o primeiro acesso com os dados informados. Confira o e-mail, a senha e o código de autorização.";
+    case "validation":
+      return "Verifique o e-mail, a senha e o código informados.";
+    default:
+      return describeLoginError(error);
+  }
+}
+
 /** Erro de `listTenants()`. */
 export function describeTenantsError(error: unknown): string {
   switch (torresErrorKind(error)) {

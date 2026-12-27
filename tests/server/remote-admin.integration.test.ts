@@ -202,7 +202,9 @@ describe.skipIf(resolution.status === "absent")("administração inicial no Post
     const subset = await migrationsUpTo("add-admin-provisioning-audit");
     try {
       const down = (dir?: string) => runMigrations({ config: h.config.database, direction: "down", count: 1, logger: migrationsLogger, ...(dir ? { dir } : {}) });
-      await down(); // só a do papel da limpeza, a mais recente do conjunto completo na data deste teste
+      // As duas posteriores à da auditoria, as mais recentes na data deste teste: consumo do bootstrap e papel da limpeza.
+      await down();
+      await down();
       await expect(down(subset.dir)).rejects.toThrow();
       expect(await count("iam.auth_events WHERE event = 'platform_admin_granted'")).toBe(1);
     } finally {

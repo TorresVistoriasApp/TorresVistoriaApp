@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
 import { describeMfaLoginError } from "@/app/torres/torres-forms";
 import { torresLoginSchema } from "@/app/torres/torres-login-schema";
 import { TorresMfaForm } from "@/app/torres/torres-mfa-form";
+import { TORRES_FIRST_ACCESS_PATH } from "@/app/torres/torres-routes";
 import { TenantAuthPanel } from "@/core/auth/components/tenant-auth-panel";
 import { LoginPage } from "@/core/auth/pages/login-page";
 import type { TorresMfaChallenge, TorresMfaProof } from "@/core/auth/torres";
@@ -19,7 +21,17 @@ export function TorresLoginPage() {
   const [failure, setFailure] = useState<{ challenge: TorresMfaChallenge; message: string | null } | null>(null);
 
   if (!mfaChallenge) {
-    return <LoginPage schema={torresLoginSchema} captcha={false} notice={failure?.message ?? null} />;
+    return (
+      <>
+        <LoginPage schema={torresLoginSchema} captcha={false} notice={failure?.message ?? null} />
+        <p className="mt-5 text-center text-sm text-muted-foreground">
+          Recebeu um código de autorização de administrador?{" "}
+          <Link to={TORRES_FIRST_ACCESS_PATH} className="font-semibold text-foreground underline underline-offset-2">
+            Fazer o primeiro acesso
+          </Link>
+        </p>
+      </>
+    );
   }
 
   const submit = async (proof: TorresMfaProof) => {

@@ -129,6 +129,10 @@
     {
       "name": "20261227090000002_grant-auth-maintenance-cleanup",
       "sha256": "f7505224da3c1e804c1f937e10a06ededd53869eb72d3451002c6b3c7d72c866"
+    },
+    {
+      "name": "20261227090000003_audit-mfa-bootstrap-consumption",
+      "sha256": "c8aff856fcad2f5f061d62e898e0b09de164aed23323c0c50292ceaa9ed9aeaa"
     }
   ]
 }
