@@ -679,12 +679,13 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
   // M5: RLS de iam.auth_events
   // -------------------------------------------------------------------------
 
-  describe("M5 — matriz dos eventos de iam.auth_events (26 desde a P1.5.2.5.2)", () => {
+  describe("M5 — matriz dos eventos de iam.auth_events (29 desde add-admin-provisioning-audit)", () => {
     /**
      * Os eventos do CHECK e o resultado esperado para o papel de execução ("ok" = a API grava). A P1.5.2.5.2
      * (allow-session-management-events) acrescentou mfa_elevated e liberou session_revoked e logout_all.
      * mfa_bootstrap_revoked (P1.5.2.5.5) é gravado só pelo gatilho da revogação: gravá-lo direto é recusado pelo
      * gatilho de iam.auth_events (23514), que roda ANTES da política e vale também para o dono.
+     * Os três últimos (add-admin-provisioning-audit) são da administração inicial: a API nunca os grava.
      */
     const MATRIX: Array<[event: string, runtime: "ok" | "42501" | "23514"]> = [
       ["login_succeeded", "ok"],
@@ -713,9 +714,12 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       ["mfa_bootstrap_issued", "42501"],
       ["mfa_bootstrap_consumed", "42501"],
       ["mfa_bootstrap_revoked", "23514"],
+      ["platform_admin_granted", "42501"],
+      ["platform_admin_revoked", "42501"],
+      ["tenant_provisioned", "42501"],
     ];
 
-    /** Linha válida pelos CHECKs: `tenant_switched` exige sessão, sessão anterior e empresa; os demais, sem empresa. */
+    /** Linha válida pelos CHECKs: `tenant_switched` exige sessão, sessão anterior e empresa; `tenant_provisioned`, empresa e nenhuma sessão; os demais, sem empresa. */
     const insertEvent = async (client: pg.Client, event: string, accountId: string) =>
       event === "tenant_switched"
         ? sqlState(
@@ -723,15 +727,16 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
             "INSERT INTO iam.auth_events (account_id, event, session_id, previous_session_id, tenant_id, previous_tenant_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
             [accountId, event, randomUUID(), randomUUID(), randomUUID(), null],
           )
-        : sqlState(client, "INSERT INTO iam.auth_events (account_id, event, ip_hash, session_id) VALUES ($1, $2, $3, $4) RETURNING id", [
+        : sqlState(client, "INSERT INTO iam.auth_events (account_id, event, ip_hash, session_id, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", [
             accountId,
             event,
             randomBytes(32),
-            randomUUID(),
+            event === "tenant_provisioned" ? null : randomUUID(),
+            event === "tenant_provisioned" ? randomUUID() : null,
           ]);
     const priv = async (text: string) => (await harness.owner.query<{ ok: boolean }>(`SELECT ${text} AS ok`)).rows[0]!.ok;
 
-    it("a matriz cobre exatamente os 26 eventos do CHECK; os 14 permitidos são exatamente os da política de INSERT", async () => {
+    it("a matriz cobre exatamente os 29 eventos do CHECK; os 14 permitidos são exatamente os da política de INSERT", async () => {
       const check = await harness.owner.query<{ def: string }>(
         "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'auth_events_event_check' AND conrelid = 'iam.auth_events'::regclass",
       );
