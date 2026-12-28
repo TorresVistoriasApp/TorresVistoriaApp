@@ -1,9 +1,11 @@
 /**
- * R2 simulado da homologação: S3 mínimo em https (PUT com If-None-Match, GET, DELETE), objetos só na memória. Confere a
+ * R2 simulado da homologação: S3 mínimo em https (PUT com If-None-Match, GET, DELETE, listagem em páginas curtas), objetos só na memória. Confere a
  * assinatura SigV4, o bucket e o hash do corpo, como o R2. O controle (`/__control`) só responde no loopback do container:
  *   hold=laudos | none   grava o PDF e segura a resposta, para interromper a emissão no meio
  *   status=503 | none    responde erro a tudo
  *   missing=NoSuchBucket | NoSuchKey | none    404 a tudo: bucket inexistente, ou bucket errado que existe
+ *   remove=<chave> | copy=<de>,<para> | corrupt=<chave>    altera os objetos por fora da API
+ * A credencial `backup` é só de leitura.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -12,7 +14,7 @@ import https from "node:https";
 import { signRequest } from "/app/server/dist/infra/storage/s3-signer.js";
 
 const secret = (name) => readFileSync(`/homologation/secrets/${name}`, "utf8").trim();
-const credentials = new Map(["api", "maintenance"].map((who) => [secret(`r2_${who}_access_key_id`), secret(`r2_${who}_secret_access_key`)]));
+const credentials = new Map(["api", "maintenance", "backup"].map((who) => [secret(`r2_${who}_access_key_id`), secret(`r2_${who}_secret_access_key`)]));
 const prefix = `/${process.env.R2_BUCKET}/`;
 const objects = new Map();
 const log = [];
@@ -47,6 +49,14 @@ https.createServer({ cert: secret("r2_tls_cert"), key: secret("r2_tls_key") }, a
   // Corpo de erro como o do S3: a API só aceita "objeto inexistente" com NoSuchKey.
   const missing = (code) => reply(404, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code></Error>`);
   if (absent !== "none") return missing(absent);
+  if (request.method !== "GET" && request.headers.authorization.includes(secret("r2_backup_access_key_id"))) return reply(403);
+  if (`${key}/` === prefix && request.method === "GET" && url.searchParams.get("list-type") === "2") {
+    const from = url.searchParams.get("continuation-token") ?? "";
+    const matching = [...objects.keys()].map((name) => name.slice(prefix.length)).filter((name) => name.startsWith(url.searchParams.get("prefix") ?? "") && name > from).sort();
+    const page = matching.slice(0, 5);
+    const more = matching.length > page.length;
+    return reply(200, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>${more}</IsTruncated>${page.map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(prefix + name).length}</Size></Contents>`).join("")}${more ? `<NextContinuationToken>${page.at(-1)}</NextContinuationToken>` : ""}</ListBucketResult>`);
+  }
   if (!key.startsWith(prefix)) return missing("NoSuchBucket");
   if (request.method === "GET") return objects.has(key) ? reply(200, objects.get(key)) : missing("NoSuchKey");
   if (request.method === "DELETE") { objects.delete(key); return reply(204); }
@@ -63,5 +73,7 @@ http.createServer((request, response) => {
   if (url.searchParams.has("status")) failure = Number(url.searchParams.get("status")) || 0;
   if (url.searchParams.has("missing")) absent = url.searchParams.get("missing");
   if (url.searchParams.has("remove")) objects.delete(url.searchParams.get("remove"));
+  if (url.searchParams.has("copy")) { const [from, to] = url.searchParams.get("copy").split(","); objects.set(to, objects.get(from)); }
+  if (url.searchParams.has("corrupt")) { const key = url.searchParams.get("corrupt"); const body = Buffer.from(objects.get(key)); body[body.length >> 1] ^= 255; objects.set(key, body); }
   response.end(JSON.stringify({ hold, waiting: waiting.length, refused: log.filter((line) => line.endsWith("403")).length, objects: [...objects].map(([key, value]) => ({ key, size: value.length, sha256: createHash("sha256").update(value).digest("hex") })) }));
 }).listen(9444, "127.0.0.1");

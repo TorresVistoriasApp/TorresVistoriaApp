@@ -1,4 +1,4 @@
-# Registra a falha com prioridade de erro. O aviso a uma pessoa entra aqui quando o monitoramento existir (Pacote 3).
+# Registra a falha com prioridade de erro. O aviso a uma pessoa sai do torres-monitor, na execução seguinte.
 [Unit]
 Description=Torres Vistoria: falha em %i
 

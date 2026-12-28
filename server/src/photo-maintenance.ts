@@ -2,7 +2,8 @@ import { ConfigError, loadPhotoMaintenanceConfig, SERVICE_NAME, type PhotoMainte
 import { MaintenanceRoleRejectedError, verifyMaintenanceDatabaseRole } from "./infra/database/maintenance-role-guard.ts";
 import { createPostgresDatabase, tlsOptions } from "./infra/database/postgres.ts";
 import { createSessionAdvisoryLock } from "./infra/database/session-advisory-lock.ts";
-import { sanitizeLogObject, serializeError } from "./infra/logging/sanitize.ts";
+import { createJobLogger } from "./infra/logging/job-logger.ts";
+import { serializeError } from "./infra/logging/sanitize.ts";
 import { installJobStop } from "./infra/process/job-stop.ts";
 import { createR2PhotoStorage } from "./infra/storage/r2-photo-storage.ts";
 import { LAUDO_RECONCILIATION_LOCK_KEY, laudoReconciliationExitCode, runLaudoReconciliation } from "./modules/vistoria/laudos/laudo-reconciliation.ts";
@@ -37,16 +38,7 @@ import {
 /** Cada PDF íntegro é conferido de novo a cada 30 dias. */
 const LAUDO_FILE_RECHECK_SECONDS = 30 * 86_400;
 
-function write(level: "info" | "warn" | "error", object: Record<string, unknown>, message: string): void {
-  const entry = { level, time: new Date().toISOString(), service: `${SERVICE_NAME}-photo-maintenance`, msg: message, ...(sanitizeLogObject(object) as Record<string, unknown>) };
-  (level === "info" ? process.stdout : process.stderr).write(`${JSON.stringify(entry)}\n`);
-}
-
-const logger: PhotoMaintenanceLogger = {
-  info: (object, message) => write("info", object, message),
-  warn: (object, message) => write("warn", object, message),
-  error: (object, message) => write("error", object, message),
-};
+const logger: PhotoMaintenanceLogger = createJobLogger(`${SERVICE_NAME}-photo-maintenance`);
 
 async function run(config: PhotoMaintenanceConfig): Promise<number> {
   const stop = installJobStop({ onStop: (reason) => logger.warn({ code: "PHOTO_CLEANUP_STOP_REQUESTED", reason }, "parada da manutenção pedida") });

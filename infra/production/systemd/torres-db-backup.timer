@@ -1,0 +1,11 @@
+[Unit]
+Description=Torres Vistoria: backup do banco, uma vez por dia
+
+[Timer]
+# 03:15 em Brasília. Completo a cada 7 dias, diferencial nos outros.
+OnCalendar=*-*-* 03:15:00 America/Sao_Paulo
+Persistent=true
+Unit=torres-job@db-backup.service
+
+[Install]
+WantedBy=timers.target

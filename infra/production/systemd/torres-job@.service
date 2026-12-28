@@ -1,8 +1,9 @@
-# Processo periódico da Torres Vistoria: torres-job@auth-cleanup e torres-job@photo-maintenance.
-# Instalação e recuperação: docs/backend-production-infra.md, "Processos periódicos".
+# Processo periódico da Torres Vistoria: torres-job@auth-cleanup, @photo-maintenance, @db-backup, @file-backup,
+# @file-backup-verify e @db-restore-test. Instalação: docs/backend-production-infra.md, "Processos periódicos".
 #
-# Sem sobreposição em três níveis: o systemd não inicia de novo uma unidade em execução; o container tem nome fixo; e o
-# próprio processo tem uma trava no banco. Saídas 1 e 2 marcam a unidade como falha e acionam torres-job-failure@.
+# Sem sobreposição em três níveis: o systemd não inicia de novo uma unidade em execução; o container tem nome fixo
+# (run-job.sh); e o próprio processo tem uma trava ou tolera repetição. Saídas 1 e 2 marcam a unidade como falha e acionam
+# torres-job-failure@; 75 significa "já em execução".
 [Unit]
 Description=Torres Vistoria: %i
 Requires=docker.service
@@ -13,10 +14,12 @@ OnFailure=torres-job-failure@%i.service
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/torres
-# Sobra de uma execução interrompida à força; o traço ignora "não existe".
-ExecStartPre=-/usr/bin/docker rm --force torres-job-%i
-ExecStart=/usr/bin/docker compose --env-file /etc/torres/production.env -f infra/production/compose.yaml run --rm --no-deps -T --name torres-job-%i %i
+StateDirectory=torres
+StateDirectoryMode=0700
+ExecStart=/bin/bash infra/production/scripts/run-job.sh %i
+SuccessExitStatus=75
 # O processo se encerra sozinho em 15 min; o systemd só entra se isso falhar. `stop` manda SIGTERM ao container.
+# db-backup e db-restore-test têm prazo maior: torres-job@<nome>.service.d/timeout.conf.
 TimeoutStartSec=20min
 ExecStopPost=-/usr/bin/docker stop --time 45 torres-job-%i
 TimeoutStopSec=60

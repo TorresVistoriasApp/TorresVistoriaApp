@@ -149,9 +149,10 @@ export default tseslint.config(
     // server/src/migrate-remote.ts (migrations em production),
     // server/src/admin-remote.ts (administração inicial em production),
     // server/src/photo-maintenance.ts (manutenção das fotos, P1.6.8) e
-    // server/src/auth-cleanup.ts (limpeza da autenticação).
+    // server/src/auth-cleanup.ts (limpeza da autenticação), server/src/file-backup.ts (cópia dos arquivos) e
+    // server/src/recovery.ts (recuperação).
     files: ["server/src/**/*.ts"],
-    ignores: ["server/src/config/**", "server/src/main.ts", "server/src/migrate.ts", "server/src/migrate-remote.ts", "server/src/admin-remote.ts", "server/src/photo-maintenance.ts", "server/src/auth-cleanup.ts"],
+    ignores: ["server/src/config/**", "server/src/main.ts", "server/src/migrate.ts", "server/src/migrate-remote.ts", "server/src/admin-remote.ts", "server/src/photo-maintenance.ts", "server/src/auth-cleanup.ts", "server/src/file-backup.ts", "server/src/recovery.ts"],
     rules: {
       "no-restricted-properties": [
         "error",

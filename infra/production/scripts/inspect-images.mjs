@@ -18,10 +18,10 @@ const docker = (...args) => {
 const FORBIDDEN_FILE = /(^|\/)(\.env(\..*)?|\.git|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519)|.*\.(test|spec)\.[jt]sx?|vitest.*)$/;
 const SECRET = String.raw`-----BEGIN [A-Z ]*PRIVATE KEY-----|postgres(ql)?://[^ ]+:[^ @]{12,}@[a-z0-9.-]+|eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}|sb_secret_[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{16}`;
 const EXPECT = {
-  api: { user: "10001:10001", own: "/app/server /app/healthcheck.mjs", present: ["/app/server/dist/main.js", "/app/server/dist/auth-cleanup.js", "/app/server/dist/photo-maintenance.js"], absent: ["/app/server/migrations", "/app/server/dist/admin-remote.js", "/app/server/dist/migrate-remote.js", "/app/server/src"] },
-  operations: { user: "10001:10001", own: "/app/server", present: ["/app/server/dist/migrate-remote.js", "/app/server/dist/admin-remote.js", "/app/server/migrations.manifest.json"], absent: ["/app/server/dist/main.js", "/app/server/src"] },
+  api: { user: "10001:10001", own: "/app/server /app/healthcheck.mjs", present: ["/app/server/dist/main.js", "/app/server/dist/auth-cleanup.js", "/app/server/dist/photo-maintenance.js", "/app/server/dist/file-backup.js"], absent: ["/app/server/migrations", "/app/server/dist/recovery.js", "/app/server/dist/admin-remote.js", "/app/server/dist/migrate-remote.js", "/app/server/src"] },
+  operations: { user: "10001:10001", own: "/app/server", present: ["/app/server/dist/migrate-remote.js", "/app/server/dist/admin-remote.js", "/app/server/dist/recovery.js", "/app/server/migrations.manifest.json"], absent: ["/app/server/dist/main.js", "/app/server/dist/file-backup.js", "/app/server/src"] },
   proxy: { user: "10002:10002", own: "/srv/app /etc/caddy", present: ["/srv/app/index.html", "/srv/app/sw.js", "/etc/caddy/Caddyfile"], absent: ["/srv/app/server", "/srv/app/migrations"] },
-  postgres: { user: "999:999", own: "/etc/torres", present: ["/etc/torres/pg_hba.conf", "/usr/local/bin/provision-roles.sh"], absent: [] },
+  postgres: { user: "999:999", own: "/etc/torres", present: ["/etc/torres/pg_hba.conf", "/usr/local/bin/provision-roles.sh", "/usr/local/bin/db-backup.sh", "/usr/bin/pgbackrest"], absent: [] },
 };
 
 let failures = 0;

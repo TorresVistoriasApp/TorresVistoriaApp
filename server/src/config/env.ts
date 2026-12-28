@@ -1068,7 +1068,7 @@ export function loadRemoteMigrationConfig(source: Record<string, string | undefi
   return loadRemoteTarget(source, "migrations").remote;
 }
 
-function loadRemoteTarget(source: Record<string, string | undefined>, process: "migrations" | "adminRemote") {
+function loadRemoteTarget(source: Record<string, string | undefined>, process: "migrations" | "adminRemote" | "recovery") {
   // `strict`: a simples presença de credencial de outro processo (mesmo vazia ou por arquivo) recusa o comando.
   const { values, issues } = resolveSource(source, process, "strict");
   const parsed = remoteMigrationRawSchema.safeParse(values);
@@ -1403,6 +1403,88 @@ export function loadAuthCleanupConfig(source: Record<string, string | undefined>
     },
     batchSize: raw.AUTH_CLEANUP_BATCH_SIZE,
   };
+}
+
+/** Cópia dos arquivos: bucket principal (só leitura), destino em outro provedor e as chaves da cifra. */
+export interface FileBackupConfig {
+  source: PhotoStorageConfig;
+  destination: PhotoStorageConfig;
+  keys: MfaKeyRing;
+}
+export interface RecoveryConfig {
+  database: RemoteMigrationConfig;
+  storage: PhotoStorageConfig;
+  destination: PhotoStorageConfig;
+  keys: MfaKeyRing;
+}
+
+const fileBackupRawSchema = z.object({
+  NODE_ENV: rawSchema.shape.NODE_ENV,
+  R2_ENDPOINT: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_REGION: z.string().optional(),
+  R2_TIMEOUT_MS: milliseconds("R2_TIMEOUT_MS", 1_000, 60_000, 60_000),
+  FILE_BACKUP_ENDPOINT: z.string().optional(),
+  FILE_BACKUP_BUCKET: z.string().optional(),
+  FILE_BACKUP_ACCESS_KEY_ID: z.string().optional(),
+  FILE_BACKUP_SECRET_ACCESS_KEY: z.string().optional(),
+  FILE_BACKUP_REGION: z.string().optional(),
+  FILE_BACKUP_TIMEOUT_MS: milliseconds("FILE_BACKUP_TIMEOUT_MS", 1_000, 60_000, 60_000),
+  FILE_BACKUP_KEYS: z.string().optional(),
+  FILE_BACKUP_KEY_VERSION: z.string().optional(),
+});
+
+function parseFileBackup(values: Record<string, string | undefined>, issues: string[]): FileBackupConfig | null {
+  const parsed = fileBackupRawSchema.safeParse(values);
+  if (!parsed.success) {
+    issues.push(...parsed.error.issues.map((issue) => issue.message));
+    return null;
+  }
+  const raw = parsed.data;
+  const isProduction = raw.NODE_ENV === "production";
+  const required = (storage: PhotoStorageConfig | null, found: string[], prefix: string) => {
+    if (!storage && found.length === 0) found.push(`${prefix}ENDPOINT, ${prefix}BUCKET, ${prefix}ACCESS_KEY_ID e ${prefix}SECRET_ACCESS_KEY são obrigatórias.`);
+    issues.push(...found);
+  };
+  const sourceIssues: string[] = [];
+  const source = parsePhotoStorageConfig(raw, isProduction, sourceIssues);
+  required(source, sourceIssues, "R2_");
+  const destinationIssues: string[] = [];
+  const destination = parsePhotoStorageConfig(
+    {
+      R2_ENDPOINT: raw.FILE_BACKUP_ENDPOINT, R2_BUCKET: raw.FILE_BACKUP_BUCKET, R2_ACCESS_KEY_ID: raw.FILE_BACKUP_ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY: raw.FILE_BACKUP_SECRET_ACCESS_KEY, R2_REGION: raw.FILE_BACKUP_REGION, R2_TIMEOUT_MS: raw.FILE_BACKUP_TIMEOUT_MS,
+    },
+    isProduction,
+    destinationIssues,
+  );
+  required(destination, destinationIssues.map((issue) => issue.replace(/\bR2_/g, "FILE_BACKUP_")), "FILE_BACKUP_");
+  if (source && destination) {
+    if (source.endpoint === destination.endpoint && source.bucket === destination.bucket) issues.push("FILE_BACKUP_BUCKET deve ser um bucket diferente do principal.");
+    if (source.accessKeyId.reveal() === destination.accessKeyId.reveal()) issues.push("FILE_BACKUP_ACCESS_KEY_ID deve ser uma credencial diferente da do bucket principal.");
+  }
+  let keys: MfaKeyRing | null = null;
+  if (raw.FILE_BACKUP_KEYS === undefined || raw.FILE_BACKUP_KEY_VERSION === undefined) issues.push("FILE_BACKUP_KEYS e FILE_BACKUP_KEY_VERSION são obrigatórias: a cópia sai sempre cifrada.");
+  else keys = parseMfaKeyRing("FILE_BACKUP_KEYS", "FILE_BACKUP_KEY_VERSION", raw.FILE_BACKUP_KEYS, raw.FILE_BACKUP_KEY_VERSION, issues);
+  return source && destination && keys ? { source, destination, keys } : null;
+}
+
+export function loadFileBackupConfig(source: Record<string, string | undefined>): FileBackupConfig {
+  const { values, issues } = resolveSource(source, "fileBackup");
+  const config = parseFileBackup(values, issues);
+  if (issues.length > 0 || !config) throw new ConfigError(issues);
+  return config;
+}
+
+/** Recuperação: o destino do banco é conferido como nas migrations remotas (TLS, host, porta e banco esperados). */
+export function loadRecoveryConfig(source: Record<string, string | undefined>): RecoveryConfig {
+  const { remote, values } = loadRemoteTarget(source, "recovery");
+  const issues: string[] = [];
+  const files = parseFileBackup(values, issues);
+  if (issues.length > 0 || !files) throw new ConfigError(issues);
+  return { database: remote, storage: files.source, destination: files.destination, keys: files.keys };
 }
 
 /** Resumo seguro para logs de inicialização: nunca inclui a URL do banco nem a lista de proxies. */

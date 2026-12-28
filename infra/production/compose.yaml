@@ -4,7 +4,8 @@
 #
 #   docker compose --env-file /etc/torres/production.env -f infra/production/compose.yaml <comando>
 #
-# Só o proxy publica portas. `web` e `data` não têm saída para a internet.
+# Só o proxy publica portas. `web` e `data` não têm saída para a internet. `egress` leva ao R2 e `backup`, aos destinos do
+# backup (docs/backup-recovery.md).
 name: ${TORRES_PROJECT:-torres-production}
 
 x-hardening: &hardening
@@ -21,6 +22,13 @@ x-server-env: &server-env
   NODE_ENV: production
   # Só arquivos temporários do processo; o container é somente leitura.
   TMPDIR: /tmp
+
+# Destino do backup do banco: outro provedor, com credencial e cifra próprias.
+x-backup-db-env: &backup-db-env
+  BACKUP_DB_ENDPOINT: ${TORRES_BACKUP_DB_ENDPOINT:?defina TORRES_BACKUP_DB_ENDPOINT}
+  BACKUP_DB_BUCKET: ${TORRES_BACKUP_DB_BUCKET:?defina TORRES_BACKUP_DB_BUCKET}
+  BACKUP_DB_REGION: ${TORRES_BACKUP_DB_REGION:?defina TORRES_BACKUP_DB_REGION}
+  BACKUP_DB_RETENTION_DAYS: ${TORRES_BACKUP_RETENTION_DAYS:-30}
 
 services:
   proxy:
@@ -109,18 +117,22 @@ services:
     restart: unless-stopped
     stop_grace_period: 120s
     environment:
+      <<: *backup-db-env
+      TORRES_PG_ARCHIVE_TIMEOUT: ${TORRES_PG_ARCHIVE_TIMEOUT:-300}
       TORRES_PG_SHARED_BUFFERS: ${TORRES_PG_SHARED_BUFFERS:-256MB}
       TORRES_PG_EFFECTIVE_CACHE: ${TORRES_PG_EFFECTIVE_CACHE:-768MB}
     networks:
       data:
         aliases: ["${TORRES_DB_HOST:-db.torres.internal}"]
+      backup:
     volumes:
       - pg_data:/var/lib/postgresql/data
       - pg_socket:/var/run/postgresql
-    tmpfs: ["/run/torres-tls:uid=999,gid=999,mode=0700,size=1m", "/tmp:uid=999,gid=999,mode=0700,size=64m"]
-    secrets: [db_server_cert, db_server_key]
+    tmpfs: ["/run/torres-tls:uid=999,gid=999,mode=0700,size=1m", "/run/torres-backup:uid=999,gid=999,mode=0700,size=1m", "/tmp:uid=999,gid=999,mode=0700,size=64m"]
+    secrets: [db_server_cert, db_server_key, backup_db_cipher_pass, backup_db_s3_key_id, backup_db_s3_secret]
     healthcheck:
-      test: [CMD, psql, -XAtq, -U, postgres, -d, torres, -c, "SELECT 1"]
+      # Durante uma restauração o banco já responde, mas ainda aplica WAL: falha (divisão por zero) até aceitar escrita.
+      test: [CMD, psql, -XAtq, -U, postgres, -d, torres, -c, "SELECT 1 / (NOT pg_is_in_recovery())::int"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -145,6 +157,39 @@ services:
     secrets: [migration_database_url, database_url, maintenance_database_url, auth_cleanup_database_url]
     mem_limit: 128m
     pids_limit: 50
+
+  # Backup do banco: `run --rm db-backup [db-backup.sh full|verify]`. Lê os arquivos do banco e fala com ele pelo socket.
+  db-backup: &db-backup
+    <<: *hardening
+    image: torres/postgres:${TORRES_RELEASE}
+    profiles: [jobs]
+    entrypoint: []
+    command: [db-backup.sh, auto]
+    stop_grace_period: 45s
+    environment: *backup-db-env
+    networks: [backup]
+    volumes: ["pg_data:/var/lib/postgresql/data:ro", "pg_socket:/var/run/postgresql"]
+    tmpfs: ["/run/torres-backup:uid=999,gid=999,mode=0700,size=1m", "/tmp:uid=999,gid=999,mode=0700,size=64m"]
+    secrets: [backup_db_cipher_pass, backup_db_s3_key_id, backup_db_s3_secret]
+    cpus: 1
+    mem_limit: 512m
+    pids_limit: 50
+
+  # Restauração, com o postgres parado e o volume vazio: use scripts/recover.sh.
+  db-restore:
+    <<: *db-backup
+    profiles: [ops]
+    command: [db-restore.sh]
+    volumes: ["pg_data:/var/lib/postgresql/data"]
+
+  # Teste mensal: restaura num volume anônimo, que o `--rm` apaga.
+  db-restore-test:
+    <<: *db-backup
+    command: [db-restore-test.sh]
+    volumes: ["pg_socket:/var/run/postgresql", "/restore"]
+    shm_size: 128m
+    mem_limit: 768m
+    pids_limit: 100
 
   # Migrations: `run --rm migrations` (status) ou `run --rm migrations node dist/migrate-remote.js up --plan <id>`.
   migrations: &operations
@@ -194,6 +239,48 @@ services:
     mem_limit: 256m
     pids_limit: 50
 
+  # Cópia das fotos e dos PDFs. Credencial só de leitura no principal; no destino, sem permissão de excluir.
+  file-backup: &file-backup
+    <<: *hardening
+    image: torres/api:${TORRES_RELEASE}
+    profiles: [jobs]
+    command: [node, dist/file-backup.js, run]
+    stop_grace_period: 45s
+    environment: &file-backup-env
+      <<: *server-env
+      R2_ENDPOINT: ${R2_ENDPOINT}
+      R2_BUCKET: ${R2_BUCKET}
+      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2_backup_access_key_id
+      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2_backup_secret_access_key
+      FILE_BACKUP_ENDPOINT: ${TORRES_BACKUP_FILES_ENDPOINT:?defina TORRES_BACKUP_FILES_ENDPOINT}
+      FILE_BACKUP_BUCKET: ${TORRES_BACKUP_FILES_BUCKET:?defina TORRES_BACKUP_FILES_BUCKET}
+      FILE_BACKUP_REGION: ${TORRES_BACKUP_FILES_REGION:?defina TORRES_BACKUP_FILES_REGION}
+      FILE_BACKUP_ACCESS_KEY_ID_FILE: /run/secrets/backup_files_s3_key_id
+      FILE_BACKUP_SECRET_ACCESS_KEY_FILE: /run/secrets/backup_files_s3_secret
+      FILE_BACKUP_KEYS_FILE: /run/secrets/backup_files_keys
+      FILE_BACKUP_KEY_VERSION: ${TORRES_BACKUP_FILES_KEY_VERSION:-1}
+    networks: [egress, backup]
+    secrets: [r2_backup_access_key_id, r2_backup_secret_access_key, backup_files_s3_key_id, backup_files_s3_secret, backup_files_keys]
+    cpus: 0.5
+    mem_limit: 384m
+    pids_limit: 50
+
+  file-backup-verify:
+    <<: *file-backup
+    command: [node, dist/file-backup.js, verify]
+
+  # Depois de restaurar o banco: `run --rm recovery node dist/recovery.js check | restore-files`. Grava no R2 com a
+  # credencial da API.
+  recovery:
+    <<: *operations
+    environment:
+      <<: [*operations-env, *file-backup-env]
+      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2_api_access_key_id
+      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2_api_secret_access_key
+    command: [node, dist/recovery.js, check]
+    networks: [data, egress, backup]
+    secrets: [migration_database_url, db_ca_cert, r2_api_access_key_id, r2_api_secret_access_key, backup_files_s3_key_id, backup_files_s3_secret, backup_files_keys]
+
   photo-maintenance:
     <<: *hardening
     image: torres/api:${TORRES_RELEASE}
@@ -231,6 +318,8 @@ networks:
     internal: true
   # Saída para o R2.
   egress:
+  # Saída para os destinos do backup.
+  backup:
 
 volumes:
   pg_data:
@@ -254,3 +343,11 @@ secrets:
   r2_api_secret_access_key: { file: "${TORRES_SECRETS_DIR}/r2_api_secret_access_key" }
   r2_maintenance_access_key_id: { file: "${TORRES_SECRETS_DIR}/r2_maintenance_access_key_id" }
   r2_maintenance_secret_access_key: { file: "${TORRES_SECRETS_DIR}/r2_maintenance_secret_access_key" }
+  r2_backup_access_key_id: { file: "${TORRES_SECRETS_DIR}/r2_backup_access_key_id" }
+  r2_backup_secret_access_key: { file: "${TORRES_SECRETS_DIR}/r2_backup_secret_access_key" }
+  backup_db_cipher_pass: { file: "${TORRES_SECRETS_DIR}/backup_db_cipher_pass" }
+  backup_db_s3_key_id: { file: "${TORRES_SECRETS_DIR}/backup_db_s3_key_id" }
+  backup_db_s3_secret: { file: "${TORRES_SECRETS_DIR}/backup_db_s3_secret" }
+  backup_files_keys: { file: "${TORRES_SECRETS_DIR}/backup_files_keys" }
+  backup_files_s3_key_id: { file: "${TORRES_SECRETS_DIR}/backup_files_s3_key_id" }
+  backup_files_s3_secret: { file: "${TORRES_SECRETS_DIR}/backup_files_s3_secret" }

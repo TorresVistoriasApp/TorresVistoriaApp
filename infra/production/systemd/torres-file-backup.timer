@@ -1,0 +1,10 @@
+[Unit]
+Description=Torres Vistoria: cópia das fotos e dos PDFs, a cada 5 minutos
+
+[Timer]
+OnCalendar=*:02/5
+Persistent=true
+Unit=torres-job@file-backup.service
+
+[Install]
+WantedBy=timers.target

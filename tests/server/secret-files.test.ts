@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigError, describeConfig, loadAuthCleanupConfig, loadConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteAdminConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
+import { ConfigError, describeConfig, loadAuthCleanupConfig, loadConfig, loadFileBackupConfig, loadRecoveryConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteAdminConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
 import { PROCESS_SECRETS, resolveSecrets, SECRET_FILE_MAX_BYTES, SECRET_NAMES, type SecretName } from "../../server/src/config/secrets.ts";
 import { assertDevSeedTarget } from "../../server/scripts/seed-dev-account-core.ts";
 import { fakeMfaKey } from "./support/mfa-keys.ts";
@@ -34,9 +34,13 @@ const VALUES: Record<SecretName, string> = {
   AUTH_RATE_LIMIT_HMAC_KEY: fakeMfaKey(103).toString("base64url"),
   MFA_ENCRYPTION_KEYS: PRODUCTION_MFA.MFA_ENCRYPTION_KEYS,
   MFA_RECOVERY_HMAC_KEYS: PRODUCTION_MFA.MFA_RECOVERY_HMAC_KEYS,
+  FILE_BACKUP_ACCESS_KEY_ID: "fedcba9876543210fedcba9876543210",
+  FILE_BACKUP_SECRET_ACCESS_KEY: "senha-ficticia-do-destino-do-backup-0123456789",
+  FILE_BACKUP_KEYS: `1:${fakeMfaKey(104).toString("base64url")}`,
 };
 
 type Env = Record<string, string | undefined>;
+const BACKUP_PUBLIC = { FILE_BACKUP_ENDPOINT: "https://s3.exemplo.test", FILE_BACKUP_BUCKET: "torres-copia", FILE_BACKUP_REGION: "eu-central-1", FILE_BACKUP_KEY_VERSION: "1" };
 const R2_PUBLIC = { R2_ENDPOINT: PRODUCTION_R2.R2_ENDPOINT, R2_BUCKET: PRODUCTION_R2.R2_BUCKET };
 
 let root: string;
@@ -95,8 +99,22 @@ const PROCESSES = {
     load: (env: Env): unknown => loadRemoteAdminConfig(env),
   },
   authCleanup: { plain: { NODE_ENV: "production", AUTH_CLEANUP_DATABASE_TLS: "verify" }, load: (env: Env): unknown => loadAuthCleanupConfig(env) },
+  fileBackup: { plain: { NODE_ENV: "production", ...R2_PUBLIC, ...BACKUP_PUBLIC }, load: (env: Env): unknown => loadFileBackupConfig(env) },
+  recovery: {
+    plain: {
+      NODE_ENV: "production",
+      MIGRATION_DATABASE_TLS: "verify",
+      MIGRATION_DATABASE_TLS_CA_FILE: path.resolve("/ca-ficticia.pem"),
+      MIGRATION_EXPECTED_HOST: "db.exemplo.test",
+      MIGRATION_EXPECTED_PORT: "5432",
+      MIGRATION_EXPECTED_DATABASE: "torres_exemplo",
+      ...R2_PUBLIC,
+      ...BACKUP_PUBLIC,
+    },
+    load: (env: Env): unknown => loadRecoveryConfig(env),
+  },
 } as const;
-const PROCESS_NAMES = ["api", "maintenance", "migrations", "adminRemote", "authCleanup"] as const;
+const PROCESS_NAMES = ["api", "maintenance", "migrations", "adminRemote", "authCleanup", "fileBackup", "recovery"] as const;
 
 function issuesOf(load: () => unknown): string {
   try {
@@ -315,9 +333,11 @@ describe("processos reais: a recusa sai sem conteúdo nem caminho", () => {
     ["migrate-remote.ts", "migrations"],
     ["admin-remote.ts", "adminRemote"],
     ["auth-cleanup.ts", "authCleanup"],
+    ["file-backup.ts", "fileBackup"],
+    ["recovery.ts", "recovery"],
   ] as const)("%s → código 1", (entry, name) => {
     const own = PROCESS_SECRETS[name][0];
-    const args = name === "migrations" || name === "adminRemote" ? ["status"] : [];
+    const args = { api: [], maintenance: [], authCleanup: [], migrations: ["status"], adminRemote: ["status"], fileBackup: ["run"], recovery: ["check"] }[name];
     const result = spawnSync(process.execPath, [path.resolve("server/src", entry), ...args], {
       encoding: "utf8",
       env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...PROCESSES[name].plain, [`${own}_FILE`]: path.join(root, "caminho-sigiloso-ausente") },

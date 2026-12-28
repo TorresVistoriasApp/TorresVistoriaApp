@@ -48,18 +48,18 @@ ARG RELEASE
 ARG REVISION=unknown
 LABEL org.opencontainers.image.version=${RELEASE} org.opencontainers.image.revision=${REVISION} br.com.torres.component=server
 
-# API e processos periódicos (auth-cleanup, photo-maintenance). Sem os comandos administrativos e sem as migrations.
+# API e processos periódicos (auth-cleanup, photo-maintenance, file-backup). Sem os comandos administrativos e sem as migrations.
 FROM runtime AS api
-RUN rm -f dist/migrate.js dist/migrate-remote.js dist/admin-remote.js
+RUN rm -f dist/migrate.js dist/migrate-remote.js dist/admin-remote.js dist/recovery.js
 COPY infra/production/images/api-healthcheck.mjs /app/healthcheck.mjs
 ARG RELEASE
 ENV API_VERSION=${RELEASE} API_HOST=0.0.0.0 API_PORT=3333
 USER 10001:10001
 CMD ["node", "dist/main.js"]
 
-# Operações: migrations remotas e administração. Executada sob demanda, nunca fica no ar.
+# Operações: migrations remotas, administração e recuperação dos arquivos. Executada sob demanda, nunca fica no ar.
 FROM runtime AS operations
-RUN rm -f dist/main.js dist/migrate.js dist/auth-cleanup.js dist/photo-maintenance.js
+RUN rm -f dist/main.js dist/migrate.js dist/auth-cleanup.js dist/photo-maintenance.js dist/file-backup.js
 COPY server/migrations ./migrations
 COPY server/migrations.manifest.json ./
 USER 10001:10001

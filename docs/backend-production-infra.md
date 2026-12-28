@@ -3,15 +3,17 @@
 Como a Torres Vistoria roda em produção, num único servidor com Docker. Os arquivos ficam em `infra/production/`.
 Variáveis e segredos por processo: `docs/backend-production-config.md`. Papéis do banco: `docs/backend-database-roles.md`.
 
-**Situação:** implementado e homologado só localmente, com certificados temporários e R2 simulado. Nenhum servidor real,
-domínio, certificado público, backup ou bucket foi usado. Ver "O que ainda falta".
+**Situação:** implementado e homologado só localmente, com certificados temporários, R2 e destino de backup simulados. Nenhum servidor
+real, domínio, certificado público ou bucket foi usado. Ver "O que ainda falta".
 
 ## Visão geral
 
 ```
 internet ── 80/443 ── proxy (Caddy + frontend) ── rede web ── api ── rede data ── postgres
                                                                └── rede egress ── R2
-sob demanda: db-provision, migrations, admin        periódicos: auth-cleanup, photo-maintenance
+                                             postgres, cópias ──── rede backup ── destinos do backup
+sob demanda: db-provision, migrations, admin, db-restore, recovery
+periódicos: auth-cleanup, photo-maintenance, db-backup, file-backup, file-backup-verify, db-restore-test
 ```
 
 | Rede | Quem | Saída para a internet |
@@ -19,7 +21,8 @@ sob demanda: db-provision, migrations, admin        periódicos: auth-cleanup, p
 | `edge` | proxy | sim (portas publicadas) |
 | `web` | proxy, api | não |
 | `data` | api, postgres, operações, periódicos | não |
-| `egress` | api, photo-maintenance | sim, para o R2. O Docker não limita o destino: isso é do firewall do servidor |
+| `backup` | postgres, processos do backup | sim, para os destinos (`docs/backup-recovery.md`). O PostgreSQL continua sem porta publicada |
+| `egress` | api, photo-maintenance, file-backup, recovery | sim, para o R2. O Docker não limita o destino: isso é do firewall do servidor |
 
 Só o proxy publica portas. Todos os containers rodam sem root, com sistema de arquivos somente leitura, sem capabilities,
 com `no-new-privileges`, limites de CPU, memória e processos, e logs com rotação (5 arquivos de 10 MB por container).
@@ -31,9 +34,9 @@ A API tem **uma instância**: parte dos limites de requisição fica na memória
 | Imagem | Conteúdo | Usuário |
 |---|---|---|
 | `torres/api` | API e processos periódicos. Sem migrations nem comandos administrativos | 10001 |
-| `torres/operations` | `migrate-remote`, `admin-remote`, SQL e manifesto | 10001 |
+| `torres/operations` | `migrate-remote`, `admin-remote`, `recovery`, SQL e manifesto | 10001 |
 | `torres/proxy` | Caddy, configuração e o frontend do build Torres | 10002 |
-| `torres/postgres` | PostgreSQL 17, configuração, `pg_hba` e provisionamento dos papéis | 999 |
+| `torres/postgres` | PostgreSQL 17, configuração, `pg_hba`, provisionamento dos papéis e pgBackRest | 999 |
 
 ```bash
 bash infra/production/scripts/build-images.sh <versão>            # gera as quatro; não publica
@@ -66,13 +69,14 @@ Preparação dos segredos:
 ```bash
 bash infra/production/scripts/init-db-certs.sh <pasta da CA, fora do servidor> <pasta dos segredos>
 bash infra/production/scripts/init-secrets.sh <pasta dos segredos>
-# acrescente: proxy_tls_cert, proxy_tls_key, r2_api_* e r2_maintenance_* (um token do R2 por processo)
+# acrescente: proxy_tls_cert, proxy_tls_key, r2_api_*, r2_maintenance_* e r2_backup_* (um token do R2 por processo; o do
+# backup, só de leitura), backup_db_s3_*, backup_files_s3_* e alert_* (docs/backup-recovery.md)
 sudo bash infra/production/scripts/secure-secrets.sh /etc/torres/secrets
 ```
 
 `secure-secrets.sh` acusa segredo que falta e dá cada arquivo ao usuário do container que o lê. Os scripts não imprimem
-valores nem sobrescrevem segredos existentes. **Guarde uma cópia segura das chaves de MFA e da CA:** sem as primeiras, os
-cadastros de MFA se perdem.
+valores nem sobrescrevem segredos existentes. **Guarde fora do servidor uma cópia das chaves do backup, das de MFA e da
+CA:** sem as primeiras, nenhum backup abre (`docs/backup-recovery.md`, "Chaves").
 
 ## Primeira subida
 
@@ -93,7 +97,7 @@ dc() { docker compose --env-file /etc/torres/production.env -f infra/production/
 
 A API recusa subir antes dos passos 3 a 5, e também se faltar uma migration que a versão exige (`DATABASE_SCHEMA_REJECTED` no log).
 
-**Atualização:** gere as imagens, troque `TORRES_RELEASE`, faça backup, passos 4 e 5 se houver migration, e
+**Atualização:** gere as imagens, troque `TORRES_RELEASE`, faça backup (`run-job.sh db-backup`), passos 4 e 5 se houver migration, e
 `dc up -d --wait`. A API é trocada com alguns segundos de interrupção: há uma instância só. As migrations vêm **sempre antes** da
 API nova. Se houver laudos no banco, rode antes a conferência de `docs/laudo-oficial.md`, "Migrations das emissões em banco com
 laudos". Entre as migrations e a troca, a versão antiga não conclui vistorias: faça a atualização fora do horário de uso.
@@ -143,36 +147,43 @@ emissão interrompida à força é tratada pela conciliação (`docs/laudo-ofici
 |---|---|---|
 | `auth-cleanup` | todo dia às 04:30 (Brasília) | `torres-auth-cleanup.timer` |
 | `photo-maintenance` (fotos e conciliação dos laudos) | a cada 30 min | `torres-photo-maintenance.timer` |
+| `db-backup`, `file-backup`, `file-backup-verify`, `db-restore-test` | `docs/backup-recovery.md`, "Arquitetura" | `torres-<processo>.timer` |
+| `monitor.sh` | a cada 5 min | `torres-monitor.timer` |
 
 Instalação, no servidor:
 
 ```bash
-sudo install -m 0644 infra/production/systemd/* /etc/systemd/system/
+sudo install -m 0644 infra/production/systemd/*.{service,timer} /etc/systemd/system/
+sudo cp -r infra/production/systemd/*.service.d /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now torres-auth-cleanup.timer torres-photo-maintenance.timer
+sudo systemctl enable --now torres-{auth-cleanup,photo-maintenance,db-backup,file-backup,file-backup-verify,db-restore-test,monitor}.timer
 systemctl list-timers 'torres-*'
 ```
 
 - **Sem sobreposição:** o systemd não inicia de novo uma unidade em execução, o container tem nome fixo e o processo tem uma
-  trava no banco.
+  trava ou tolera repetição.
 - **Execução perdida:** roda quando o servidor volta (`Persistent=true`).
-- **Duração:** o processo para sozinho em 15 min, terminando o item em andamento. O systemd corta em 20.
-- **Repetir é seguro.** Manual: `sudo systemctl start torres-job@photo-maintenance`.
+- **Duração:** o processo para sozinho em 15 min, terminando o item em andamento. O systemd corta em 20 (4 h
+  no backup e no teste de restauração do banco, que não têm prazo próprio).
+- **Repetir é seguro.** Manual: `sudo systemctl start torres-job@photo-maintenance`, ou
+  `sudo bash infra/production/scripts/run-job.sh photo-maintenance`. Os dois registram o resultado para o monitoramento.
 
 | Código | Significado | O que fazer |
 |---|---|---|
 | 0 | Concluído, ou outra execução em andamento | — |
 | 1 | Não executou: configuração, papel ou banco | Ver `journalctl -u torres-job@<processo>` e corrigir |
 | 2 | Incompleto, laudo sem o PDF íntegro ou laudo sem emissão | Se repetir, ver o log. Laudo: `docs/laudo-oficial.md` |
+| 75 | Já estava em execução (`run-job.sh`) | — |
 
-Códigos 1 e 2 marcam a unidade como falha e gravam uma linha de erro no journal (`journalctl -t torres-job`). **Ninguém é
-avisado ainda:** o aviso depende do monitoramento.
+Códigos 1 e 2 marcam a unidade como falha e gravam uma linha de erro no journal (`journalctl -t torres-job`). O aviso
+a uma pessoa sai do `monitor.sh`, em até 5 minutos (`docs/backup-recovery.md`, "Monitoramento").
 
 ## Homologação local
 
 ```bash
 bash infra/production/scripts/build-images.sh <versão>
 node infra/production/homologation/homologate.mjs <versão> --browser
+node infra/production/homologation/homologate-recovery.mjs <versão>     # backup, perda total e recuperação
 ```
 
 Sobe a stack com o `compose.yaml` real, num projeto próprio, com certificados temporários, R2 simulado e portas só em
@@ -180,6 +191,6 @@ Sobe a stack com o `compose.yaml` real, num projeto próprio, com certificados t
 
 ## O que ainda falta
 
-- Backup e restauração testados (o volume `pg_data` e o bucket), antes de qualquer dado real.
 - Servidor, firewall, DNS, certificado público e o R2 real.
-- Monitoramento externo e aviso de falha dos processos periódicos.
+- Destinos do backup, webhook e sinal externo (`docs/backup-recovery.md`, "O que depende de configuração externa"), e um teste
+  de perda total com eles, antes de qualquer dado real.

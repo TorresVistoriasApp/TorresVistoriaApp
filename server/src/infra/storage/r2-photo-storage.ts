@@ -25,6 +25,8 @@ export interface R2StorageOptions {
   now?: () => Date;
 }
 
+type RequestParts = { body?: Buffer; payloadHash?: string; headers?: Record<string, string> };
+
 const ERROR_BODY_MAX_BYTES = 16 * 1024;
 const S3_ERROR_PATTERN = /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?<Error\b[^>]*>[\s\S]*?<Code>\s*([A-Za-z0-9]+)\s*<\/Code>/;
 /** Os objetos são imagens e PDFs: texto, XML ou JSON é resposta de outro serviço. */
@@ -52,12 +54,43 @@ async function s3ErrorCode(response: Response): Promise<string | null> {
   return S3_ERROR_PATTERN.exec(Buffer.concat(chunks).subarray(0, ERROR_BODY_MAX_BYTES).toString("utf8"))?.[1] ?? null;
 }
 
-export function createR2PhotoStorage({ config, fetch = (input, init) => globalThis.fetch(input, init), now = () => new Date() }: R2StorageOptions): PhotoStorage {
-  const credentials = () => ({ accessKeyId: config.accessKeyId.reveal(), secretAccessKey: config.secretAccessKey.reveal(), region: config.region });
-  const urlOf = (key: string) => new URL(`${config.endpoint.replace(/\/+$/, "")}/${encodeRfc3986(config.bucket)}/${encodeRfc3986(key, true)}`);
+export interface ListedObject {
+  key: string;
+  size: number;
+}
 
-  async function send(method: "GET" | "PUT" | "DELETE", key: string, init: { body?: Buffer; payloadHash?: string; headers?: Record<string, string> } = {}) {
-    const url = urlOf(key);
+/** O mesmo cliente com listagem, para o backup e a recuperação. A API não lista. */
+export interface ObjectStore extends PhotoStorage {
+  /** Todos os objetos com o prefixo. Resposta incompleta ou fora do formato é erro, nunca lista parcial. */
+  list(prefix: string): Promise<ListedObject[]>;
+}
+
+const xmlText = (value: string) => value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+
+function parseListing(xml: string): { objects: ListedObject[]; next: string | null } | null {
+  const truncated = /<IsTruncated>(true|false)<\/IsTruncated>/.exec(xml)?.[1];
+  if (!/<ListBucketResult\b/.test(xml) || !/<\/ListBucketResult>\s*$/.test(xml) || truncated === undefined) return null;
+  const objects: ListedObject[] = [];
+  for (const [, block] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+    const key = /<Key>([^<]+)<\/Key>/.exec(block!)?.[1];
+    const size = /<Size>(\d+)<\/Size>/.exec(block!)?.[1];
+    if (key === undefined || size === undefined) return null;
+    objects.push({ key: xmlText(key), size: Number(size) });
+  }
+  const token = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
+  if (truncated === "true" && token === undefined) return null;
+  return { objects, next: truncated === "true" ? xmlText(token!) : null };
+}
+
+export const createR2PhotoStorage = (options: R2StorageOptions): PhotoStorage => createObjectStore(options);
+
+export function createObjectStore({ config, fetch = (input, init) => globalThis.fetch(input, init), now = () => new Date() }: R2StorageOptions): ObjectStore {
+  const credentials = () => ({ accessKeyId: config.accessKeyId.reveal(), secretAccessKey: config.secretAccessKey.reveal(), region: config.region });
+  const bucketUrl = `${config.endpoint.replace(/\/+$/, "")}/${encodeRfc3986(config.bucket)}`;
+  const urlOf = (key: string) => new URL(`${bucketUrl}/${encodeRfc3986(key, true)}`);
+
+  const send = (method: "GET" | "PUT" | "DELETE", key: string, init: RequestParts = {}) => sendTo(method, urlOf(key), init);
+  async function sendTo(method: "GET" | "PUT" | "DELETE", url: URL, init: RequestParts = {}) {
     const signed = signRequest({ method, url, headers: init.headers, payloadHash: init.payloadHash ?? EMPTY_PAYLOAD_HASH }, credentials(), now());
     // `host` vem da URL; não é enviado à parte.
     const { host: _host, ...headers } = signed;
@@ -81,6 +114,27 @@ export function createR2PhotoStorage({ config, fetch = (input, init) => globalTh
     (await s3ErrorCode(response)) === "NoSuchKey" ? new PhotoStorageError("not_found", 404) : new PhotoStorageError("rejected", 404);
 
   return {
+    async list(prefix) {
+      const objects: ListedObject[] = [];
+      let token: string | null = null;
+      do {
+        const query: Array<[string, string]> = [["list-type", "2"], ["max-keys", "1000"], ["prefix", prefix], ...(token === null ? [] : [["continuation-token", token] as [string, string]])];
+        const response = await sendTo("GET", new URL(`${bucketUrl}?${query.map(([name, value]) => `${name}=${encodeRfc3986(value)}`).join("&")}`));
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          throw failure(response.status);
+        }
+        const text = await response.text().catch(() => {
+          throw new PhotoStorageError("unavailable");
+        });
+        const page = parseListing(text);
+        if (!page) throw new PhotoStorageError("rejected", 200);
+        objects.push(...page.objects);
+        token = page.next;
+      } while (token !== null);
+      return objects;
+    },
+
     async put(key, body, contentType, sha256Hex) {
       const response = await send("PUT", key, {
         body,

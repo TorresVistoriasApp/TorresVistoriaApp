@@ -1,0 +1,11 @@
+[Unit]
+Description=Torres Vistoria: teste de restauração do banco, uma vez por mês
+
+[Timer]
+# Dia 2, longe do backup diário.
+OnCalendar=*-*-02 06:00:00 America/Sao_Paulo
+Persistent=true
+Unit=torres-job@db-restore-test.service
+
+[Install]
+WantedBy=timers.target

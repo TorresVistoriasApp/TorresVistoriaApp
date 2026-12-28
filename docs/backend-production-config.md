@@ -12,12 +12,14 @@ variável ou por arquivo, em `server/src/config/secrets.ts`. Este documento não
 | `DATABASE_URL` | API | URL `postgres://`, sem parâmetros de TLS |
 | `MAINTENANCE_DATABASE_URL` | manutenção de fotos | idem |
 | `AUTH_CLEANUP_DATABASE_URL` | limpeza da autenticação | idem |
-| `MIGRATION_DATABASE_URL` | migrations e administração inicial | idem; nos comandos remotos, também destino, papel e nenhum parâmetro |
-| `R2_ACCESS_KEY_ID` | API e manutenção | 16 a 128 letras ou dígitos |
-| `R2_SECRET_ACCESS_KEY` | API e manutenção | 16 a 256 caracteres, sem espaços |
+| `MIGRATION_DATABASE_URL` | migrations, administração inicial e recuperação | idem; nos comandos remotos, também destino, papel e nenhum parâmetro |
+| `R2_ACCESS_KEY_ID` | API, manutenção, cópia dos arquivos e recuperação | 16 a 128 letras ou dígitos |
+| `R2_SECRET_ACCESS_KEY` | API, manutenção, cópia dos arquivos e recuperação | 16 a 256 caracteres, sem espaços |
 | `AUTH_RATE_LIMIT_HMAC_KEY` | API; administração, só com `--issued-by` | base64 ou base64url, ao menos 32 bytes |
 | `MFA_ENCRYPTION_KEYS` | API; administração, só com `--issued-by` | conjunto versionado, 32 bytes por chave (`docs/backend-mfa.md`) |
 | `MFA_RECOVERY_HMAC_KEYS` | API | idem; sem chave em comum com a anterior |
+| `FILE_BACKUP_ACCESS_KEY_ID`, `FILE_BACKUP_SECRET_ACCESS_KEY` | cópia dos arquivos e recuperação | como as do R2; credencial diferente da principal |
+| `FILE_BACKUP_KEYS` | cópia dos arquivos e recuperação | conjunto versionado, 32 bytes por chave (`docs/backup-recovery.md`) |
 
 ### Por arquivo: `NOME_FILE`
 
@@ -55,6 +57,13 @@ certificado público, não variantes `_FILE` de um segredo.
 | Opcionais | as das migrations remotas; `PASSWORD_ARGON2_*` e `PASSWORD_HASH_*` (use os valores da API). Exigidas juntas com `--issued-by`, com os valores da API: `MFA_ENCRYPTION_KEYS` **[F]**, `MFA_ENCRYPTION_KEY_VERSION` e `AUTH_RATE_LIMIT_HMAC_KEY` **[F]** | `AUTH_CLEANUP_DATABASE_TLS_CA_FILE`; `AUTH_CLEANUP_DATABASE_CONNECT_TIMEOUT_MS`; `AUTH_CLEANUP_DATABASE_STATEMENT_TIMEOUT_MS`; `AUTH_CLEANUP_BATCH_SIZE` (1 a 1000, padrão 500) |
 | Proibidas | as das migrations remotas, exceto as três acima; qualquer outra variável com `PASSWORD`, `PASSWD`, `PASSPHRASE` ou `SENHA` no nome | todos os outros segredos da tabela acima e as variantes `_FILE` |
 | Também confere antes de trabalhar | manifesto, destino e papel, como `migrate:remote`; nenhuma migration pendente | papel do banco (`auth-cleanup-role-guard`) |
+
+| | Cópia dos arquivos | Recuperação dos arquivos |
+|---|---|---|
+| Comando | `node dist/file-backup.js run`, `verify` ou `verify --all` | `node dist/recovery.js check` ou `restore-files` |
+| Obrigatórias | `NODE_ENV=production`; `R2_ENDPOINT`; `R2_BUCKET`; `R2_ACCESS_KEY_ID` **[F]**; `R2_SECRET_ACCESS_KEY` **[F]** (só leitura); `FILE_BACKUP_ENDPOINT`; `FILE_BACKUP_BUCKET`; `FILE_BACKUP_ACCESS_KEY_ID` **[F]**; `FILE_BACKUP_SECRET_ACCESS_KEY` **[F]**; `FILE_BACKUP_KEYS` **[F]** e `FILE_BACKUP_KEY_VERSION` | as da cópia (com a credencial de gravação do R2) e as das migrations remotas |
+| Opcionais | `R2_REGION`; `R2_TIMEOUT_MS`; `FILE_BACKUP_REGION`; `FILE_BACKUP_TIMEOUT_MS` | idem |
+| Proibidas | todos os outros segredos da tabela acima e as variantes `_FILE` | idem |
 
 ### Comandos administrativos locais
 

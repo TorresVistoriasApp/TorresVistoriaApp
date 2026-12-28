@@ -1,0 +1,10 @@
+[Unit]
+Description=Torres Vistoria: monitoramento, a cada 5 minutos
+
+[Timer]
+OnCalendar=*:00/5
+Persistent=true
+Unit=torres-monitor.service
+
+[Install]
+WantedBy=timers.target

@@ -16,10 +16,12 @@ export const SECRET_FILE_MAX_BYTES = 16 * 1024;
 
 const DATABASE_SECRETS = ["DATABASE_URL", "MAINTENANCE_DATABASE_URL", "MIGRATION_DATABASE_URL", "AUTH_CLEANUP_DATABASE_URL"] as const;
 const R2_SECRETS = ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
+/** Destino da cópia dos arquivos e as chaves que os cifram (docs/backup-recovery.md). */
+const FILE_BACKUP_SECRETS = ["FILE_BACKUP_ACCESS_KEY_ID", "FILE_BACKUP_SECRET_ACCESS_KEY", "FILE_BACKUP_KEYS"] as const;
 const API_SECRETS = ["AUTH_RATE_LIMIT_HMAC_KEY", "MFA_ENCRYPTION_KEYS", "MFA_RECOVERY_HMAC_KEYS"] as const;
 
 /** Todos os segredos da aplicação. Um segredo novo entra aqui e em `PROCESS_SECRETS`. */
-export const SECRET_NAMES = [...DATABASE_SECRETS, ...R2_SECRETS, ...API_SECRETS] as const;
+export const SECRET_NAMES = [...DATABASE_SECRETS, ...R2_SECRETS, ...API_SECRETS, ...FILE_BACKUP_SECRETS] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 
 /** O que cada processo usa. O resto pertence a outro processo. */
@@ -30,6 +32,9 @@ export const PROCESS_SECRETS = Object.freeze({
   // As duas chaves servem só para conferir o MFA de quem autoriza; os comandos sem emissor funcionam sem elas.
   adminRemote: ["MIGRATION_DATABASE_URL", "MFA_ENCRYPTION_KEYS", "AUTH_RATE_LIMIT_HMAC_KEY"],
   authCleanup: ["AUTH_CLEANUP_DATABASE_URL"],
+  // R2_* aqui é uma credencial só de leitura do bucket principal.
+  fileBackup: [...R2_SECRETS, ...FILE_BACKUP_SECRETS],
+  recovery: ["MIGRATION_DATABASE_URL", ...R2_SECRETS, ...FILE_BACKUP_SECRETS],
 }) satisfies Readonly<Record<string, readonly SecretName[]>>;
 export type SecretProcess = keyof typeof PROCESS_SECRETS;
 
@@ -39,6 +44,8 @@ const PROCESS_LABEL: Record<SecretProcess, string> = {
   migrations: "das migrations remotas",
   adminRemote: "da administração remota",
   authCleanup: "da limpeza de autenticação em production",
+  fileBackup: "da cópia dos arquivos em production",
+  recovery: "da recuperação",
 };
 
 /**

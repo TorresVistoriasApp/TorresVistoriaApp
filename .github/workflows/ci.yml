@@ -94,7 +94,7 @@ jobs:
   images:
     name: Imagens de produção
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RELEASE: ci
     steps:
@@ -124,3 +124,6 @@ jobs:
 
       - name: Homologação da stack
         run: node infra/production/homologation/homologate.mjs "$RELEASE" --browser
+
+      - name: Homologação do backup e da recuperação
+        run: node infra/production/homologation/homologate-recovery.mjs "$RELEASE" --quick

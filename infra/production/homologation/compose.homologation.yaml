@@ -1,4 +1,5 @@
-# Somente homologação local (homologate.mjs). Acrescenta um R2 simulado e fecha a saída para a internet.
+# Somente homologação local (homologate.mjs e homologate-recovery.mjs). Acrescenta um R2 e um destino de backup simulados e
+# fecha a saída para a internet.
 services:
   r2:
     image: torres/operations:${TORRES_RELEASE}
@@ -15,11 +16,44 @@ services:
     networks:
       egress:
         aliases: [r2.torres.test]
+      backup:
     mem_limit: 256m
-  api: &trust-fake-r2
+  # S3 de verdade, com versionamento, no lugar do provedor do backup.
+  s3:
+    image: ghcr.io/versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    init: true
+    entrypoint: [sh, -c]
+    command:
+      - mkdir -p /data/b/torres-db /data/b/torres-arquivos /data/v && exec versitygw --port :9000 --access "$$(cat /secrets/backup_db_s3_key_id)" --secret "$$(cat /secrets/backup_db_s3_secret)" --region eu-central-1 --cert /secrets/s3_tls_cert --key /secrets/s3_tls_key posix --versioning-dir /data/v /data/b
+    volumes:
+      - s3_data:/data
+      - ${TORRES_SECRETS_DIR}:/secrets:ro
+    networks:
+      backup:
+        aliases: [s3.torres.test]
+    cpus: 1
+    mem_limit: 384m
+  api: &trust-test-ca
     environment:
       NODE_EXTRA_CA_CERTS: /run/secrets/db_ca_cert
-  photo-maintenance: *trust-fake-r2
+  photo-maintenance: *trust-test-ca
+  recovery: *trust-test-ca
+  file-backup: &file-backup
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/secrets/db_ca_cert
+    secrets: [db_ca_cert]
+  file-backup-verify: *file-backup
+  postgres: &pgbackrest
+    environment:
+      BACKUP_DB_CA_FILE: /run/secrets/db_ca_cert
+    secrets: [db_ca_cert]
+  db-backup: *pgbackrest
+  db-restore: *pgbackrest
+  db-restore-test: *pgbackrest
 networks:
   egress:
     internal: true
+  backup:
+    internal: true
+volumes:
+  s3_data:

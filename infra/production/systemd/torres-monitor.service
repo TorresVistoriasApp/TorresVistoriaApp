@@ -1,0 +1,14 @@
+[Unit]
+Description=Torres Vistoria: monitoramento essencial
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/torres
+StateDirectory=torres
+StateDirectoryMode=0700
+ExecStart=/bin/bash infra/production/scripts/monitor.sh
+# 2 = há problemas, já avisados: não é falha do monitor.
+SuccessExitStatus=2
+TimeoutStartSec=4min
