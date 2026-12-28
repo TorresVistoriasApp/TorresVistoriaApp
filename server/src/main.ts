@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { ConfigError, describeConfig, loadConfig, type ApiConfig } from "./config/env.ts";
+import { RequiredSchemaRejectedError } from "./infra/database/required-schema-guard.ts";
 import { RuntimeRoleRejectedError } from "./infra/database/runtime-role-guard.ts";
 import { serializeError } from "./infra/logging/sanitize.ts";
 import { createShutdownController, installProcessHandlers } from "./infra/process/lifecycle.ts";
@@ -24,7 +25,7 @@ async function main(): Promise<void> {
   try {
     app = await prepareApi(config);
   } catch (error) {
-    if (error instanceof RuntimeRoleRejectedError) {
+    if (error instanceof RuntimeRoleRejectedError || error instanceof RequiredSchemaRejectedError) {
       // Mensagem só com as categorias; o log estruturado já foi emitido por prepareApi.
       console.error(error.message);
       process.exit(1);

@@ -3,6 +3,7 @@
  * assinatura SigV4, o bucket e o hash do corpo, como o R2. O controle (`/__control`) só responde no loopback do container:
  *   hold=laudos | none   grava o PDF e segura a resposta, para interromper a emissão no meio
  *   status=503 | none    responde erro a tudo
+ *   missing=NoSuchBucket | NoSuchKey | none    404 a tudo: bucket inexistente, ou bucket errado que existe
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -17,6 +18,7 @@ const objects = new Map();
 const log = [];
 let hold = "none";
 let failure = 0;
+let absent = "none";
 let waiting = [];
 const release = () => { for (const done of waiting) done(); waiting = []; };
 
@@ -42,8 +44,11 @@ https.createServer({ cert: secret("r2_tls_cert"), key: secret("r2_tls_key") }, a
   const reply = (status, content) => { log.push(`${request.method} ${status}`); response.writeHead(status).end(content); };
   if (failure) return reply(failure);
   if (!authorized(request, url, createHash("sha256").update(body).digest("hex"))) return reply(403);
-  if (!key.startsWith(prefix)) return reply(404);
-  if (request.method === "GET") return objects.has(key) ? reply(200, objects.get(key)) : reply(404);
+  // Corpo de erro como o do S3: a API só aceita "objeto inexistente" com NoSuchKey.
+  const missing = (code) => reply(404, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code></Error>`);
+  if (absent !== "none") return missing(absent);
+  if (!key.startsWith(prefix)) return missing("NoSuchBucket");
+  if (request.method === "GET") return objects.has(key) ? reply(200, objects.get(key)) : missing("NoSuchKey");
   if (request.method === "DELETE") { objects.delete(key); return reply(204); }
   if (request.method !== "PUT") return reply(405);
   if (request.headers["if-none-match"] === "*" && objects.has(key)) return reply(412);
@@ -56,6 +61,7 @@ http.createServer((request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (url.searchParams.has("hold")) { hold = url.searchParams.get("hold"); if (hold === "none") release(); }
   if (url.searchParams.has("status")) failure = Number(url.searchParams.get("status")) || 0;
+  if (url.searchParams.has("missing")) absent = url.searchParams.get("missing");
   if (url.searchParams.has("remove")) objects.delete(url.searchParams.get("remove"));
   response.end(JSON.stringify({ hold, waiting: waiting.length, refused: log.filter((line) => line.endsWith("403")).length, objects: [...objects].map(([key, value]) => ({ key, size: value.length, sha256: createHash("sha256").update(value).digest("hex") })) }));
 }).listen(9444, "127.0.0.1");

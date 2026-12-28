@@ -145,6 +145,10 @@
     {
       "name": "20261228120000000_create-vistoria-laudo-emissions",
       "sha256": "67220020f42c09c2e518eab74477d0a1ebc4875b35f3ea84fe12cad11c52f6e0"
+    },
+    {
+      "name": "20261228120000001_require-vistoria-laudo-emission",
+      "sha256": "e08ad5c117ce98471be113f1707f27b070476b4de1b894449e3e6f4848c4c5b5"
     }
   ]
 }

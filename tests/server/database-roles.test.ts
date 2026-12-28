@@ -14,6 +14,7 @@ import {
   evaluateRuntimeRole,
   verifyRuntimeDatabaseRole,
 } from "../../server/src/infra/database/runtime-role-guard.ts";
+import { REQUIRED_SCHEMA_SQL, RequiredSchemaRejectedError, verifyRequiredSchema } from "../../server/src/infra/database/required-schema-guard.ts";
 import { inspectStatement } from "../../server/src/infra/database/sql-guard.ts";
 import { prepareApi } from "../../server/src/startup.ts";
 
@@ -356,6 +357,36 @@ describe("prepareApi — verificação na inicialização, falha fechada", () =>
     const { config, dependencies } = setup(database);
     await expect(prepareApi(config, dependencies)).rejects.toMatchObject({ reasons: ["verification_failed"] });
     expect(database.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["migrations aplicadas", async () => ({ rows: [{ emissions: true, emission_required: true }], rowCount: 1 }), null],
+    ["tabela das emissões ausente", async () => ({ rows: [{ emissions: false, emission_required: false }], rowCount: 1 }), "migration_missing"],
+    ["gatilho ausente ou desligado", async () => ({ rows: [{ emissions: true, emission_required: false }], rowCount: 1 }), "migration_missing"],
+    ["resultado vazio", async () => ({ rows: [], rowCount: 0 }), "verification_failed"],
+    ["formato inesperado", async () => ({ rows: [{ emissions: "t", emission_required: true }], rowCount: 1 }), "verification_failed"],
+    ["banco cai na verificação", async () => Promise.reject(new Error(`falha com ${API_SECRET}`)), "verification_failed"],
+  ])("migrations obrigatórias: %s", async (_label, answer, reason) => {
+    const schemaAnswer = answer as unknown as () => Promise<QueryResult>;
+    const database = fakeDatabase(async () => ({ rows: [{ ...SAFE_ROW }], rowCount: 1 }));
+    database.query = vi.fn(async (text: string) => (text === REQUIRED_SCHEMA_SQL ? schemaAnswer() : { rows: [{ ...SAFE_ROW }], rowCount: 1 })) as never;
+    const { config, dependencies, log } = setup(database);
+    const outcome = await prepareApi(config, { ...dependencies, verifySchema: verifyRequiredSchema }).catch((caught: unknown) => caught);
+    if (reason === null) {
+      expect(outcome).not.toBeInstanceOf(Error);
+      expect(database.close).not.toHaveBeenCalled();
+      return;
+    }
+    expect(outcome).toBeInstanceOf(RequiredSchemaRejectedError);
+    expect(outcome).toMatchObject({ reason });
+    expect(database.close).toHaveBeenCalledTimes(1);
+    expect(apps[0]!.server.listening).toBe(false);
+    expect(log()).toContain('"code":"DATABASE_SCHEMA_REJECTED"');
+    expect(log() + (outcome as Error).message).not.toContain(API_SECRET);
+  });
+
+  it("a API real verifica as migrations obrigatórias (dependências padrão)", () => {
+    expect(readFileSync(path.join(ROOT, "server/src/startup.ts"), "utf8")).toMatch(/DEFAULT_DEPENDENCIES[^}]+verifySchema: verifyRequiredSchema/);
   });
 
   it("DATABASE_URL configurada mas sem banco na aplicação → não inicia (nada a provar)", async () => {

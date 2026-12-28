@@ -19,8 +19,16 @@ import { laudoObjectKey } from "./laudo-requirements.ts";
  *    muda e o PDF não é refeito (não seria idêntico): a recuperação é restaurar o arquivo original do backup, e a
  *    execução seguinte volta a marcar `ok`.
  *
+ * 3. Laudos sem emissão correspondente (gravados por uma versão antiga da API, ou restauração parcial): contados e
+ *    registrados no log, com código de saída 2. O laudo e o PDF não são tocados e nenhuma emissão é criada aqui
+ *    (docs/laudo-oficial.md, "Laudo sem emissão").
+ *
  * Armazenamento fora do ar não prova nada: a linha fica como está, com nova tentativa em intervalo crescente. O
  * gatilho do banco recusa qualquer estado que contradiga o laudo registrado.
+ *
+ * "Objeto inexistente" também não basta: num bucket errado, mas existente, TODO objeto é inexistente. Só vale depois
+ * de o bucket ser comprovado, com a leitura de uma foto registrada ou de um laudo íntegro nesta execução. Sem essa
+ * prova, nada vira `discarded` nem `missing`.
  *
  * Logs: só códigos, contagens e o id do laudo (aleatório). Nunca chave, empresa ou conteúdo.
  */
@@ -33,6 +41,11 @@ const RETRY_BASE_SECONDS = 900;
 const RETRY_MAX_SECONDS = 86_400;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const LIST_TENANTS_SQL = "SELECT id FROM tenancy.tenants ORDER BY id";
+
+/** Fotos registradas que podem comprovar o bucket. Uma ou outra pode ter se perdido. */
+const MAX_BUCKET_WITNESSES = 5;
+/** Ids de laudos sem emissão citados no log, por empresa. O total é sempre contado. */
+const MAX_UNTRACKED_LOGGED = 20;
 
 const NEXT_CHECK = "now() + make_interval(secs => LEAST($4::double precision, $3::double precision * power(2::double precision, LEAST(check_attempts, 20))))";
 
@@ -79,6 +92,18 @@ export const COUNT_EMISSIONS_SQL = `SELECT
    count(*) FILTER (WHERE file_status = 'corrupt')::int AS corrupt
   FROM vistoria.inspection_laudo_emissions WHERE tenant_id = $1`;
 
+/** Fotos gravadas e vigentes, as mais recentes. $1 empresa · $2 quantas. */
+export const BUCKET_WITNESSES_SQL = `SELECT object_key FROM vistoria.inspection_photos
+ WHERE tenant_id = $1 AND stored_at IS NOT NULL AND deleted_at IS NULL
+ ORDER BY created_at DESC, id LIMIT $2`;
+
+/** Laudos sem emissão pendente ou confirmada, com o total em cada linha. $1 empresa · $2 quantos ids. */
+export const UNTRACKED_LAUDOS_SQL = `SELECT l.id, count(*) OVER ()::int AS total FROM vistoria.inspection_laudos l
+ WHERE tenant_id = $1 AND NOT EXISTS (
+   SELECT 1 FROM vistoria.inspection_laudo_emissions e
+    WHERE e.tenant_id = l.tenant_id AND e.id = l.id AND e.state IN ('pending', 'confirmed'))
+ ORDER BY l.id LIMIT $2`;
+
 export const LAUDO_RECONCILIATION_SQL: readonly string[] = Object.freeze([
   CLAIM_PENDING_EMISSION_SQL,
   LAUDO_EXISTS_SQL,
@@ -88,6 +113,8 @@ export const LAUDO_RECONCILIATION_SQL: readonly string[] = Object.freeze([
   RECORD_EMISSION_FAILURE_SQL,
   RECORD_LAUDO_FILE_SQL,
   COUNT_EMISSIONS_SQL,
+  BUCKET_WITNESSES_SQL,
+  UNTRACKED_LAUDOS_SQL,
 ]);
 
 export interface LaudoReconciliationSettings {
@@ -97,7 +124,7 @@ export interface LaudoReconciliationSettings {
   recheckSeconds: number;
 }
 
-export type LaudoReconciliationAbortReason = "storage_rejected" | "storage_unavailable" | "database_error" | "lock_lost" | "interrupted";
+export type LaudoReconciliationAbortReason = "storage_rejected" | "storage_unavailable" | "storage_unverified" | "database_error" | "lock_lost" | "interrupted";
 
 export interface LaudoReconciliationSummary {
   status: "completed" | "skipped" | "aborted";
@@ -109,7 +136,7 @@ export interface LaudoReconciliationSummary {
   filesOk: number;
   failures: number;
   /** Totais de todas as empresas (monitoramento); `null` se não apurados. */
-  totals: { pending: number; orphaned: number; missing: number; corrupt: number } | null;
+  totals: { pending: number; orphaned: number; missing: number; corrupt: number; untracked: number } | null;
 }
 
 interface LaudoReconciliationLogger {
@@ -172,7 +199,33 @@ export async function runLaudoReconciliation(deps: LaudoReconciliationDeps, sett
     if (deps.stopRequested?.()) throw new Abort("interrupted");
   };
 
+  const tenants: string[] = [];
   let consecutiveFailures = 0;
+  let bucketProven = false;
+  /**
+   * O bucket configurado é o que guarda os arquivos? Lê fotos registradas, primeiro da mesma empresa. `true` com a
+   * primeira que existir; `false` se nenhuma existir ou não houver foto. Falha do armazenamento é lançada.
+   */
+  async function proveBucket(tenantId: string): Promise<boolean> {
+    let left = MAX_BUCKET_WITNESSES;
+    for (const candidate of [tenantId, ...tenants.filter((id) => id !== tenantId)]) {
+      if (bucketProven || left <= 0) break;
+      const photos = (await inTenant(candidate, (tx) => tx.query<{ object_key: string }>(BUCKET_WITNESSES_SQL, [candidate, left]))).rows;
+      for (const photo of photos) {
+        left -= 1;
+        try {
+          if ((await storage.get(photo.object_key)).length > 0) {
+            bucketProven = true;
+            break;
+          }
+        } catch (error) {
+          if (!(error instanceof PhotoStorageError && error.code === "not_found")) throw error;
+        }
+      }
+    }
+    return bucketProven;
+  }
+
   /** O PDF, `null` se comprovadamente não existe, ou `undefined` se não deu para saber (falha já registrada). */
   async function fetchFile(tenantId: string, row: EmissionRow): Promise<Buffer | null | undefined> {
     // O banco já garante a chave; uma chave diferente aqui não é consultada.
@@ -185,14 +238,25 @@ export async function runLaudoReconciliation(deps: LaudoReconciliationDeps, sett
     } catch (error) {
       failure = error instanceof PhotoStorageError ? error.code : "unexpected";
     }
+    let unproven = false;
     if (failure === "not_found") {
-      consecutiveFailures = 0;
-      return null;
+      try {
+        if (await proveBucket(tenantId)) {
+          consecutiveFailures = 0;
+          return null;
+        }
+        unproven = true;
+        failure = "unexpected";
+      } catch (error) {
+        if (!(error instanceof PhotoStorageError)) throw error;
+        failure = error.code;
+      }
     }
     summary.failures += 1;
     consecutiveFailures += 1;
     await inTenant(tenantId, (tx) => tx.query(RECORD_EMISSION_FAILURE_SQL, [tenantId, row.id, failure]));
     logger.warn({ code: "LAUDO_RECONCILIATION_RETRY", laudoId: row.id, failure }, "arquivo do laudo não conferido; nova tentativa agendada");
+    if (unproven) throw new Abort("storage_unverified");
     if (failure === "rejected") throw new Abort("storage_rejected");
     if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) throw new Abort("storage_unavailable");
     return undefined;
@@ -236,13 +300,16 @@ export async function runLaudoReconciliation(deps: LaudoReconciliationDeps, sett
     if (file === undefined) return true;
     const status = file === null ? "missing" : file.length === Number(row.size_bytes) && createHash("sha256").update(file).digest("hex") === row.sha256 ? "ok" : "corrupt";
     await inTenant(tenantId, (tx) => tx.query(RECORD_LAUDO_FILE_SQL, [tenantId, row.id, status]));
-    if (status === "ok") summary.filesOk += 1;
+    if (status === "ok") {
+      bucketProven = true;
+      summary.filesOk += 1;
+    }
     else logger.error({ code: status === "missing" ? "LAUDO_FILE_MISSING" : "LAUDO_FILE_CORRUPT", laudoId: row.id }, "laudo emitido sem o PDF original; restaurar do backup");
     return true;
   }
 
   try {
-    const tenants = (await db.query<{ id: string }>(LIST_TENANTS_SQL)).rows.map((row) => String(row.id));
+    tenants.push(...(await db.query<{ id: string }>(LIST_TENANTS_SQL)).rows.map((row) => String(row.id)));
     let budget = settings.batchSize;
     // Pendências de todas as empresas primeiro; a conferência periódica usa o que sobrar.
     for (const step of ["pending", "files"] as const) {
@@ -255,10 +322,15 @@ export async function runLaudoReconciliation(deps: LaudoReconciliationDeps, sett
         }
       }
     }
-    const totals = { pending: 0, orphaned: 0, missing: 0, corrupt: 0 };
+    const totals = { pending: 0, orphaned: 0, missing: 0, corrupt: 0, untracked: 0 };
     for (const tenantId of tenants) {
-      const row = (await inTenant(tenantId, (tx) => tx.query<Record<keyof typeof totals, number>>(COUNT_EMISSIONS_SQL, [tenantId, LAUDO_PENDING_MIN_AGE_SECONDS]))).rows[0];
-      for (const key of Object.keys(totals) as Array<keyof typeof totals>) totals[key] += Number(row?.[key] ?? 0);
+      const { counts, untracked } = await inTenant(tenantId, async (tx) => ({
+        counts: (await tx.query<Record<string, number>>(COUNT_EMISSIONS_SQL, [tenantId, LAUDO_PENDING_MIN_AGE_SECONDS])).rows[0],
+        untracked: (await tx.query<{ id: string; total: number }>(UNTRACKED_LAUDOS_SQL, [tenantId, MAX_UNTRACKED_LOGGED])).rows,
+      }));
+      for (const key of ["pending", "orphaned", "missing", "corrupt"] as const) totals[key] += Number(counts?.[key] ?? 0);
+      totals.untracked += Number(untracked[0]?.total ?? 0);
+      for (const row of untracked) logger.error({ code: "LAUDO_WITHOUT_EMISSION", laudoId: row.id }, "laudo sem registro de emissão; laudo e PDF preservados");
     }
     summary.totals = totals;
   } catch (error) {
@@ -275,7 +347,8 @@ export async function runLaudoReconciliation(deps: LaudoReconciliationDeps, sett
   return summary;
 }
 
-/** 2 = interrompida ou laudo emitido sem o PDF íntegro (repete até ser resolvido). Órfão só avisa no log. */
+/** 2 = interrompida, laudo emitido sem o PDF íntegro ou laudo sem emissão (repete até ser resolvido). Órfão só avisa no log. */
 export function laudoReconciliationExitCode(summary: Pick<LaudoReconciliationSummary, "status" | "totals">): 0 | 2 {
-  return summary.status === "aborted" || (summary.totals?.missing ?? 0) + (summary.totals?.corrupt ?? 0) > 0 ? 2 : 0;
+  const { missing = 0, corrupt = 0, untracked = 0 } = summary.totals ?? {};
+  return summary.status === "aborted" || missing + corrupt + untracked > 0 ? 2 : 0;
 }

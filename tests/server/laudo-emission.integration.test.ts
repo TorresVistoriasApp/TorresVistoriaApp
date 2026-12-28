@@ -15,7 +15,10 @@ import { INSPECTIONS_URL } from "../../server/src/modules/vistoria/inspections/i
 import { buildSeedPlan, executeSeedPlan, parseSeedArgs } from "../../server/scripts/seed-dev-account-core.ts";
 import { createPostgresDatabase, type Database } from "../../server/src/infra/database/postgres.ts";
 import { createSessionAdvisoryLock } from "../../server/src/infra/database/session-advisory-lock.ts";
-import { LAUDO_RECONCILIATION_LOCK_KEY, runLaudoReconciliation, type LaudoReconciliationSummary } from "../../server/src/modules/vistoria/laudos/laudo-reconciliation.ts";
+import { LAUDO_RECONCILIATION_LOCK_KEY, laudoReconciliationExitCode, runLaudoReconciliation, type LaudoReconciliationSummary } from "../../server/src/modules/vistoria/laudos/laudo-reconciliation.ts";
+import { buildVerificationCode } from "../../server/src/modules/vistoria/laudos/laudo-requirements.ts";
+import { createR2PhotoStorage } from "../../server/src/infra/storage/r2-photo-storage.ts";
+import type { PhotoStorage } from "../../server/src/infra/storage/photo-storage.ts";
 import { createMemoryPhotoStorage } from "../helpers/memory-photo-storage.ts";
 import { startPostgresFaultProxy } from "../helpers/postgres-fault-proxy.ts";
 import { createTemporaryDatabase, requireTestTarget, resolveTestDatabaseUrl, type TemporaryDatabase } from "./support/test-database.ts";
@@ -52,6 +55,10 @@ describe.skipIf(resolution.status === "absent")("emissão interrompida e concili
   let passwordHash: string;
   const storage = createMemoryPhotoStorage();
   const logs: string[] = [];
+  /** Código já usado: o INSERT do laudo falha DEPOIS de o PDF ser gravado, com o banco no ar. */
+  let forcedCode: string | null = null;
+  const reconciliationLogs: Record<string, unknown>[] = [];
+  const recorder = (object: Record<string, unknown>) => void reconciliationLogs.push(object);
   const tag = Date.now();
   const ids = { tenantA: "", tenantB: "", adminA: "", inspector1: "", inspector2: "", adminB: "", type: "" };
   const emails = {
@@ -161,7 +168,14 @@ describe.skipIf(resolution.status === "absent")("emissão interrompida e concili
       config,
       logDestination: { write: (chunk: string) => void logs.push(chunk) },
       photoStorage: storage,
-      laudoOptions: { outcomeCheckDelaysMs: [50, 100, 200] },
+      laudoOptions: {
+        outcomeCheckDelaysMs: [50, 100, 200],
+        verificationCode: () => {
+          const code = forcedCode ?? buildVerificationCode();
+          forcedCode = null;
+          return code;
+        },
+      },
     });
     for (const key of Object.keys(emails) as (keyof typeof emails)[]) cookies[key] = await login(emails[key]);
   }, 300_000);
@@ -196,8 +210,34 @@ describe.skipIf(resolution.status === "absent")("emissão interrompida e concili
     await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions ENABLE TRIGGER inspection_laudo_emissions_before_write");
   }
   const lock = () => createSessionAdvisoryLock({ key: LAUDO_RECONCILIATION_LOCK_KEY, clientConfig: { ...temp.clientConfig, options: MAINTENANCE_OPTION } });
-  const reconcile = (stopRequested?: () => boolean): Promise<LaudoReconciliationSummary> =>
-    runLaudoReconciliation({ db: maintenanceDb, storage, lock: lock(), logger: silent, ...(stopRequested ? { stopRequested } : {}) }, { batchSize: 500, recheckSeconds: 86_400 });
+  const reconcile = (stopRequested?: () => boolean, source: Pick<PhotoStorage, "get"> = storage): Promise<LaudoReconciliationSummary> =>
+    runLaudoReconciliation(
+      { db: maintenanceDb, storage: source, lock: lock(), logger: { info: recorder, warn: recorder, error: recorder }, ...(stopRequested ? { stopRequested } : {}) },
+      { batchSize: 500, recheckSeconds: 86_400 },
+    );
+  /** Cliente R2 real, com o serviço simulado: `answer` decide a resposta; `undefined` = o objeto guardado, ou NoSuchKey. */
+  const s3Error = (code: string, status: number) => new Response(`<?xml version="1.0"?><Error><Code>${code}</Code></Error>`, { status });
+  const r2 = (answer: (key: string) => Response | undefined) =>
+    createR2PhotoStorage({
+      config: loadConfig({ NODE_ENV: "test", R2_ENDPOINT: "https://conta-exemplo.r2.cloudflarestorage.com", R2_BUCKET: "bucket-de-teste", R2_ACCESS_KEY_ID: "0123456789abcdef0123456789abcdef", R2_SECRET_ACCESS_KEY: "segredo-ficticio-de-teste-0123456789" }).photoStorage!,
+      fetch: async (url) => {
+        const key = decodeURIComponent(new URL(url).pathname.split("/").slice(2).join("/"));
+        const stored = storage.objects.get(key);
+        return answer(key) ?? (stored ? new Response(new Uint8Array(stored.body), { headers: { "content-type": stored.contentType } }) : s3Error("NoSuchKey", 404));
+      },
+    });
+  /** Emissão que falha depois de gravar o PDF, com o banco no ar. */
+  async function failAfterStore(inspection: { id: string; rowVersion: number }) {
+    const [used] = await asTenant(ids.tenantA, () => admin.query<{ verification_code: string }>("SELECT verification_code FROM vistoria.inspection_laudos LIMIT 1")).then((result) => result.rows);
+    forcedCode = used!.verification_code;
+    return complete(cookies.inspector1, inspection.id, inspection.rowVersion);
+  }
+  const interrupted = async (inspectionId: string) => {
+    const id = randomUUID();
+    const key = `tenants/${ids.tenantA}/inspections/${inspectionId}/laudos/${id}.pdf`;
+    await asTenant(ids.tenantA, () => admin.query("INSERT INTO vistoria.inspection_laudo_emissions (tenant_id, id, inspection_id, object_key, requested_by_account_id) VALUES ($1, $2, $3, $4, $5)", [ids.tenantA, id, inspectionId, key, ids.inspector1]));
+    return { id, key };
+  };
 
   /** COMMITs de uma emissão: sessão (se houver), registro da emissão e laudo. O do laudo é o que falha. */
   async function completeWithFault(kind: "loseCommit" | "loseCommitReply", inspection: { id: string; rowVersion: number }, alsoDown = false) {
@@ -338,6 +378,148 @@ describe.skipIf(resolution.status === "absent")("emissão interrompida e concili
     expect((await reconcile()).status).toBe("completed");
   });
 
+  it("R2 mal configurado ou instável: nada vira discarded nem missing; corrigido, a mesma pendência é apurada", async () => {
+    const issued = await draft();
+    expect((await complete(cookies.inspector1, issued.id, issued.rowVersion)).statusCode).toBe(200);
+    const inspection = await draft();
+    await interrupted(inspection.id);
+    const states = async () => [(await emissions(inspection.id))[0]!.state, (await emissions(issued.id))[0]!.file_status];
+    const cases: Array<[string, (key: string) => Response | undefined, Record<string, unknown>]> = [
+      ["bucket inexistente", () => s3Error("NoSuchBucket", 404), { status: "aborted", abortReason: "storage_rejected" }],
+      ["bucket errado, mas existente", () => s3Error("NoSuchKey", 404), { status: "aborted", abortReason: "storage_unverified" }],
+      ["endpoint errado: 404 de outro serviço", () => new Response("<html>not found</html>", { status: 404 }), { status: "aborted", abortReason: "storage_rejected" }],
+      ["endpoint errado: página com 200", () => new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }), { status: "aborted", abortReason: "storage_rejected" }],
+      ["credencial recusada", () => s3Error("SignatureDoesNotMatch", 403), { status: "aborted", abortReason: "storage_rejected" }],
+      ["erro temporário", () => s3Error("InternalError", 500), { discarded: 0, orphaned: 0 }],
+      ["falha ao comprovar o bucket", (key) => (key.includes("/photos/") ? s3Error("SlowDown", 503) : undefined), { discarded: 0, orphaned: 0 }],
+    ];
+    for (const [label, answer, expected] of cases) {
+      await age();
+      const summary = await reconcile(undefined, r2(answer));
+      expect(summary, label).toMatchObject({ ...expected, discarded: 0, orphaned: 0 });
+      expect(summary.failures, label).toBeGreaterThan(0);
+      const [pending, fileStatus] = await states();
+      expect(pending, label).toBe("pending");
+      expect(fileStatus, label).not.toBe("missing");
+      expect(fileStatus, label).not.toBe("corrupt");
+    }
+    await age();
+    expect(await reconcile(undefined, r2(() => undefined)), "corrigido").toMatchObject({ status: "completed", discarded: 1, failures: 0 });
+    expect(await states()).toEqual(["discarded", "ok"]);
+  });
+
+  it("falha depois de gravar o PDF: o banco confirma que não há laudo e só então o arquivo sai; a conciliação simultânea não interfere", async () => {
+    const inspection = await draft();
+    const hold = storage.holdNext("delete");
+    const failing = failAfterStore(inspection);
+    await hold.reached;
+    // A remoção está em andamento, com a emissão bloqueada: outra conexão não a reserva, e a conciliação passa adiante.
+    const [locked] = await asTenant(ids.tenantA, () => admin.query("SELECT id FROM vistoria.inspection_laudo_emissions WHERE inspection_id = $1 FOR UPDATE SKIP LOCKED", [inspection.id])).then((result) => [result.rows]);
+    expect(locked).toEqual([]);
+    expect(await reconcile()).toMatchObject({ status: "completed", orphaned: 0, discarded: 0 });
+    hold.release();
+    expect((await failing).statusCode).toBe(500);
+    expect((await emissions(inspection.id)).map((row) => row.state)).toEqual(["discarded"]);
+    expect(files(inspection.id)).toEqual([]);
+    // Idempotente: repetir emite um só laudo.
+    expect((await complete(cookies.inspector1, inspection.id, inspection.rowVersion)).statusCode).toBe(200);
+    expect([await laudos(inspection.id), files(inspection.id)].map((list) => list.length)).toEqual([1, 1]);
+  });
+
+  it("banco fora do ar depois de gravar o PDF: nada é removido; a pendência fica e depois é apurada", async () => {
+    const inspection = await draft();
+    const hold = storage.holdNext("put");
+    const completing = complete(cookies.inspector1, inspection.id, inspection.rowVersion);
+    await hold.reached;
+    proxy.setDown(true);
+    hold.release();
+    const response = await completing;
+    proxy.setDown(false);
+    expect(response.statusCode).toBeGreaterThanOrEqual(500);
+    expect(files(inspection.id)).toHaveLength(1);
+    expect((await emissions(inspection.id)).map((row) => row.state)).toEqual(["pending"]);
+    expect(storage.calls.filter((call) => call.op === "delete" && call.key.includes(`/inspections/${inspection.id}/laudos/`))).toEqual([]);
+    await age();
+    expect(await reconcile()).toMatchObject({ status: "completed", orphaned: 1 });
+    expect(files(inspection.id)).toHaveLength(1);
+  });
+
+  it("corrida: outra transação confirma o laudo entre a falha e a remoção → o PDF é preservado", async () => {
+    const inspection = await draft();
+    const hold = storage.holdNext("put");
+    const failing = failAfterStore(inspection);
+    await hold.reached;
+    const [emission] = await emissions(inspection.id);
+    const rival = new pg.Client(temp.clientConfig);
+    await rival.connect();
+    try {
+      await rival.query("BEGIN");
+      await rival.query(SET_TENANT_CONTEXT_SQL, [ids.tenantA]);
+      // Na fila da mesma linha ANTES do descarte: recebe o bloqueio assim que a emissão que falhou é desfeita.
+      const queued = rival.query("SELECT 1 FROM vistoria.inspection_laudo_emissions WHERE id = $1 FOR UPDATE", [emission!.id]);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      hold.release();
+      await queued;
+      await rival.query(
+        `INSERT INTO vistoria.inspection_laudos (tenant_id, id, inspection_id, laudo_number, verification_code, content_digest, object_key, size_bytes, sha256, issued_by_account_id)
+         VALUES ($1, $2, $3, 'TV-2026-000998', $4, $5, $6, 10, $5, $7)`,
+        [ids.tenantA, emission!.id, inspection.id, buildVerificationCode(), "d".repeat(64), emission!.object_key, ids.inspector1],
+      );
+      await rival.query("UPDATE vistoria.inspection_laudo_emissions SET state = 'confirmed' WHERE id = $1", [emission!.id]);
+      await rival.query("COMMIT");
+    } finally {
+      await rival.end();
+    }
+    expect((await failing).statusCode).toBe(500);
+    expect(files(inspection.id)).toEqual([emission!.object_key]);
+    expect((await emissions(inspection.id)).map((row) => row.state)).toEqual(["confirmed"]);
+    expect(logs.join("")).toContain("LAUDO_FILE_PRESERVED");
+    storage.objects.delete(emission!.object_key);
+    await reconcile();
+    expect((await emissions(inspection.id))[0]!.file_status).toBe("missing");
+    // Deixa o laudo fictício desta corrida fora da contagem dos testes seguintes.
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions DISABLE TRIGGER USER");
+    await asTenant(ids.tenantA, () => admin.query("UPDATE vistoria.inspection_laudo_emissions SET file_status = 'ok', file_checked_at = now(), next_check_at = NULL WHERE id = $1", [emission!.id]));
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions ENABLE TRIGGER USER");
+  });
+
+  it("armazenamento recusa a remoção: o descarte é desfeito e a emissão continua pendente", async () => {
+    const inspection = await draft();
+    storage.failNext("delete", "unavailable");
+    expect((await failAfterStore(inspection)).statusCode).toBe(500);
+    expect((await emissions(inspection.id)).map((row) => row.state)).toEqual(["pending"]);
+    expect(files(inspection.id)).toHaveLength(1);
+    await age();
+    expect(await reconcile()).toMatchObject({ orphaned: 1 });
+  });
+
+  it("laudo histórico sem emissão: apontado em toda execução, código 2; laudo e PDF intactos, nenhuma emissão criada", async () => {
+    const inspection = await draft();
+    expect((await complete(cookies.inspector1, inspection.id, inspection.rowVersion)).statusCode).toBe(200);
+    const [laudo] = await laudos(inspection.id);
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions NO FORCE ROW LEVEL SECURITY");
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions DISABLE TRIGGER USER");
+    const [removed] = (await admin.query<Record<string, unknown>>("DELETE FROM vistoria.inspection_laudo_emissions WHERE id = $1 RETURNING *", [laudo!.id])).rows;
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions ENABLE TRIGGER USER");
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions FORCE ROW LEVEL SECURITY");
+    for (let run = 0; run < 2; run += 1) {
+      reconciliationLogs.length = 0;
+      const summary = await reconcile();
+      expect(summary).toMatchObject({ status: "completed", totals: { untracked: 1 } });
+      expect(laudoReconciliationExitCode(summary)).toBe(2);
+      expect(reconciliationLogs).toContainEqual({ code: "LAUDO_WITHOUT_EMISSION", laudoId: laudo!.id });
+    }
+    expect(await laudos(inspection.id)).toEqual([laudo]);
+    expect(files(inspection.id)).toEqual([laudo!.object_key]);
+    expect(await emissions(inspection.id)).toEqual([]);
+    expect((await content(cookies.inspector1, inspection.id)).statusCode).toBe(200);
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions DISABLE TRIGGER USER");
+    const columns = Object.keys(removed!);
+    await asTenant(ids.tenantA, () => admin.query(`INSERT INTO vistoria.inspection_laudo_emissions (${columns.join(", ")}) VALUES (${columns.map((_, index) => `$${index + 1}`).join(", ")})`, Object.values(removed!)));
+    await admin.query("ALTER TABLE vistoria.inspection_laudo_emissions ENABLE TRIGGER USER");
+    expect((await reconcile()).totals).toMatchObject({ untracked: 0 });
+  });
+
   it("banco recusa contradição, volta de estado e exclusão; a conciliação nunca apagou arquivo; papéis só com o mínimo", async () => {
     const attempt = (text: string, values: unknown[]) =>
       maintenanceDb
@@ -352,7 +534,9 @@ describe.skipIf(resolution.status === "absent")("emissão interrompida e concili
     expect(await attempt(set, [await one("orphaned"), "confirmed"])).toBe("PG_23514");
     expect(await attempt("DELETE FROM vistoria.inspection_laudo_emissions WHERE id = $1", [await one("orphaned")])).toBe("PG_42501");
     expect(await attempt("SELECT verification_code FROM vistoria.inspection_laudos WHERE id = $1", [await one("confirmed")])).toBe("PG_42501");
-    expect(storage.calls.filter((call) => call.op === "delete" && call.key.includes("/laudos/"))).toEqual([]);
+    // As únicas remoções de PDF foram as da própria emissão, de laudos que não existem.
+    const deleted = storage.calls.filter((call) => call.op === "delete" && call.key.includes("/laudos/")).map((call) => call.key);
+    expect(await asTenant(ids.tenantA, () => admin.query("SELECT id FROM vistoria.inspection_laudos WHERE object_key = ANY ($1::text[])", [deleted])).then((result) => result.rows)).toEqual([]);
     const probe = new pg.Client({ ...temp.clientConfig, options: RUNTIME_OPTION });
     await probe.connect();
     try {

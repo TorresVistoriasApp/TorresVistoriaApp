@@ -61,6 +61,9 @@ function storageWith(responder: (url: string, init: RequestInit) => Response | P
   return { storage: createR2PhotoStorage({ config: CONFIG, fetch, now: () => new Date("2026-12-23T12:00:00Z") }), fetch };
 }
 
+/** Corpo de erro no formato do S3 e do R2. */
+const s3Error = (code: string) => `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>x</Message></Error>`;
+
 describe("cliente R2", () => {
   it("PUT: caminho com bucket e chave, hash real do corpo, sem sobrescrever, credenciais só no Authorization", async () => {
     const { storage, fetch } = storageWith(() => new Response(null, { status: 200 }));
@@ -83,14 +86,52 @@ describe("cliente R2", () => {
     const objects = new Map([[KEY, Buffer.from("abc")]]);
     const { storage } = storageWith((url, init) => {
       const key = decodeURIComponent(new URL(url).pathname.split("/").slice(2).join("/"));
-      if (init.method === "GET") return objects.has(key) ? new Response(new Uint8Array(objects.get(key)!)) : new Response("<Error/>", { status: 404 });
-      if (init.method === "DELETE") return new Response(null, { status: objects.delete(key) ? 204 : 404 });
+      if (init.method === "GET") return objects.has(key) ? new Response(new Uint8Array(objects.get(key)!)) : new Response(s3Error("NoSuchKey"), { status: 404 });
+      if (init.method === "DELETE") return objects.delete(key) ? new Response(null, { status: 204 }) : new Response(s3Error("NoSuchKey"), { status: 404 });
       return new Response(null, { status: 500 });
     });
     expect((await storage.get(KEY)).toString()).toBe("abc");
     await storage.delete(KEY);
     await storage.delete(KEY);
     await expect(storage.get(KEY)).rejects.toMatchObject({ code: "not_found", status: 404 });
+  });
+
+  it.each([
+    ["bucket inexistente", 404, s3Error("NoSuchBucket"), "rejected"],
+    ["404 sem corpo", 404, null, "rejected"],
+    ["404 de outro serviço (HTML)", 404, "<html><body>NoSuchKey</body></html>", "rejected"],
+    ["404 com código só na mensagem", 404, "<Error><Code>AccessDenied</Code><Message><Code>NoSuchKey</Code></Message></Error>", "rejected"],
+    ["404 com o código além do limite de leitura", 404, `<Error>${" ".repeat(20_000)}<Code>NoSuchKey</Code></Error>`, "rejected"],
+    ["credencial inválida", 403, s3Error("InvalidAccessKeyId"), "rejected"],
+    ["sem autorização", 401, s3Error("Unauthorized"), "rejected"],
+    ["NoSuchKey fora de um 404", 400, s3Error("NoSuchKey"), "rejected"],
+    ["prazo no servidor", 408, null, "unavailable"],
+    ["limite de requisições", 429, s3Error("SlowDown"), "unavailable"],
+    ["erro interno", 500, s3Error("InternalError"), "unavailable"],
+  ] as const)("GET e DELETE: %s nunca é objeto inexistente nem removido", async (_label, status, body, code) => {
+    const { storage } = storageWith(() => new Response(body, { status }));
+    await expect(storage.get(KEY)).rejects.toMatchObject({ code, status });
+    await expect(storage.delete(KEY)).rejects.toMatchObject({ code, status });
+  });
+
+  it("404 cuja resposta cai no meio → unavailable (pode tentar de novo)", async () => {
+    const broken = () => new Response(new ReadableStream({ pull: (controller) => controller.error(new Error("conexão caiu")) }), { status: 404 });
+    await expect(storageWith(broken).storage.get(KEY)).rejects.toMatchObject({ code: "unavailable", status: 404 });
+  });
+
+  it.each([
+    [200, "text/html; charset=utf-8"],
+    [200, "application/xml"],
+    [200, "application/problem+json"],
+    [206, "application/pdf"],
+  ])("GET: resposta %i %s não é o objeto → rejected", async (status, type) => {
+    const { storage } = storageWith(() => new Response("conteúdo", { status, headers: { "content-type": type } }));
+    await expect(storage.get(KEY)).rejects.toMatchObject({ code: "rejected", status });
+  });
+
+  it.each(["image/webp", "application/pdf", "application/octet-stream"])("GET: 200 %s é entregue", async (type) => {
+    const { storage } = storageWith(() => new Response("conteúdo", { headers: { "content-type": type } }));
+    expect((await storage.get(KEY)).toString()).toBe("conteúdo");
   });
 
   it.each([

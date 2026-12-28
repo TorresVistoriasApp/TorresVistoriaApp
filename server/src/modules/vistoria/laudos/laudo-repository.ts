@@ -60,6 +60,13 @@ export const READ_LAUDO_EMISSION_SQL =
 export const SETTLE_LAUDO_EMISSION_SQL =
   "UPDATE vistoria.inspection_laudo_emissions SET state = $3 WHERE tenant_id = $1 AND id = $2 AND state = 'pending' RETURNING id";
 
+/**
+ * Existe laudo com este id ou com este arquivo? Consultado com a emissão bloqueada, antes de remover o PDF.
+ * $1 empresa · $2 laudo · $3 chave.
+ */
+export const LAUDO_RECORDED_SQL =
+  "SELECT EXISTS (SELECT 1 FROM vistoria.inspection_laudos WHERE tenant_id = $1 AND (id = $2 OR object_key = $3)) AS found";
+
 export const LAUDO_REPOSITORY_SQL: readonly string[] = Object.freeze([
   GET_ASSESSMENT_SQL,
   INSERT_ASSESSMENT_SQL,
@@ -71,6 +78,7 @@ export const LAUDO_REPOSITORY_SQL: readonly string[] = Object.freeze([
   LOCK_LAUDO_EMISSION_SQL,
   READ_LAUDO_EMISSION_SQL,
   SETTLE_LAUDO_EMISSION_SQL,
+  LAUDO_RECORDED_SQL,
 ]);
 
 export interface StoredAssessment {
@@ -216,6 +224,12 @@ export async function insertLaudoEmission(tx: TenantTransaction, emission: { id:
 export async function lockLaudoEmission(tx: TenantTransaction, laudoId: string): Promise<boolean> {
   assertTenantTransaction(tx);
   return (await tx.query(LOCK_LAUDO_EMISSION_SQL, [tx.scope.tenantId, laudoId])).rows.length === 1;
+}
+
+/** Só `false` explícito do banco prova que não há laudo com este id nem com este arquivo. */
+export async function isLaudoRecorded(tx: TenantTransaction, laudoId: string, objectKey: string): Promise<boolean> {
+  assertTenantTransaction(tx);
+  return (await tx.query<{ found: boolean }>(LAUDO_RECORDED_SQL, [tx.scope.tenantId, laudoId, objectKey])).rows[0]?.found !== false;
 }
 
 /** `null` se a transação da emissão ainda pode estar em andamento no servidor. */

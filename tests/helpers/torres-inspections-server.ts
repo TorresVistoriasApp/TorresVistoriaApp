@@ -45,6 +45,7 @@ import {
   INSERT_ASSESSMENT_SQL,
   INSERT_LAUDO_EMISSION_SQL,
   INSERT_LAUDO_SQL,
+  LAUDO_RECORDED_SQL,
   LOCK_LAUDO_EMISSION_SQL,
   READ_LAUDO_EMISSION_SQL,
   SETTLE_LAUDO_EMISSION_SQL,
@@ -318,6 +319,7 @@ export async function createInspectionsServer(
           if (text === LOCK_LAUDO_EMISSION_SQL || text === READ_LAUDO_EMISSION_SQL) {
             return result(emissions.filter((entry) => entry.tenant_id === values[0] && entry.id === values[1] && (text === READ_LAUDO_EMISSION_SQL || entry.state === "pending")).map((entry) => ({ ...entry })));
           }
+          if (text === LAUDO_RECORDED_SQL) return result([{ found: laudos.some((entry) => entry.tenant_id === values[0] && (entry.id === values[1] || entry.object_key === values[2])) }]);
           if (text === SETTLE_LAUDO_EMISSION_SQL) {
             const emission = emissions.find((entry) => entry.tenant_id === values[0] && entry.id === values[1] && entry.state === "pending");
             if (!emission) return result([]);
@@ -330,6 +332,7 @@ export async function createInspectionsServer(
             const [tenantId, id, inspectionId, number, code, digest, key, size, sha256, account] = values as [string, string, string, string, string, string, string, number, string, string];
             const inspection = ownInspection(tenantId, inspectionId);
             if (!inspection || inspection.status !== "DRAFT" || inspection.deleted_at !== null) throw new DatabaseQueryError("23514");
+            if (!emissions.some((entry) => entry.tenant_id === tenantId && entry.id === id && entry.object_key === key && entry.state === "pending")) throw new DatabaseQueryError("23514");
             if (laudos.some((entry) => entry.tenant_id === tenantId && entry.inspection_id === inspectionId)) throw new DatabaseQueryError("23505");
             if (key !== `tenants/${tenantId}/inspections/${inspectionId}/laudos/${id}.pdf`) throw new DatabaseQueryError("23514");
             const entry = { tenant_id: tenantId, id, inspection_id: inspectionId, laudo_number: number, verification_code: code, content_digest: digest, object_key: key, size_bytes: size, sha256, issued_by_account_id: account, issued_at: new Date().toISOString() };

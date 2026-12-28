@@ -13,12 +13,18 @@
 export interface PhotoStorage {
   /** Grava o objeto (sobrescrever não acontece: cada chave é nova e aleatória). */
   put(key: string, body: Buffer, contentType: string, sha256Hex: string): Promise<void>;
-  /** Conteúdo do objeto. `PhotoStorageError("not_found")` se não existir. */
+  /** Conteúdo do objeto. `PhotoStorageError("not_found")` só se o armazenamento afirmar que o OBJETO não existe. */
   get(key: string): Promise<Buffer>;
   /** Remove o objeto. Remover o que não existe é sucesso (idempotente). */
   delete(key: string): Promise<void>;
 }
 
+/**
+ * - `not_found`: o armazenamento respondeu que o objeto não existe no bucket configurado;
+ * - `unavailable`: rede, prazo, limite ou erro do servidor: tentar de novo;
+ * - `rejected`: credencial, bucket, endpoint ou resposta inesperada: nada se sabe do objeto;
+ * - `integrity`: conteúdo diferente do esperado.
+ */
 export type PhotoStorageErrorCode = "not_found" | "unavailable" | "rejected" | "integrity";
 
 export class PhotoStorageError extends Error {

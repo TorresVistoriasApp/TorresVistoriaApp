@@ -407,8 +407,8 @@ async function main() {
   await must("docker", ["start", container("postgres")]);
   await apiReady();
   check("API reconecta sozinha, sem reiniciar o processo", (await inspect("api", "{{.State.StartedAt}}")) === startedAt);
-  // O COMMIT nem chegou a ser enviado: não emissão comprovada, e o PDF é removido na hora.
-  check("nenhum laudo pela metade; PDF comprovadamente não emitido não sobra", (await laudosOf(outage)) === 0 && (await statusOf(outage)) === "DRAFT" && (await pdfsOf(outage)).length === 0 && (await emissionsOf(outage)) === "pending");
+  // O banco não pôde confirmar que não há laudo: o PDF não é removido, e a conciliação apura.
+  check("nenhum laudo pela metade; sem confirmação do banco, o PDF é preservado", (await laudosOf(outage)) === 0 && (await statusOf(outage)) === "DRAFT" && (await pdfsOf(outage)).length === 1 && (await emissionsOf(outage)) === "pending");
   check("emissão refeita depois da queda", (await complete(client, outage)).status === 200);
 
   await r2("hold=laudos");
@@ -427,7 +427,7 @@ async function main() {
   check("pendência recente não é decidida", (await emissionsOf(killed)) === "pending,confirmed");
   await age();
   const settled = await job("photo-maintenance");
-  check("PDF sem laudo vira órfão e continua guardado", settled.code === 0 && settled.event("LAUDO_RECONCILIATION_FINISHED")?.orphaned === 1 && settled.event("LAUDO_RECONCILIATION_FINISHED").discarded === 1 && (await pdfsOf(killed)).length === 2 && (await emissionsOf(killed)) === "orphaned,confirmed", settled.output.slice(-600));
+  check("PDF sem laudo vira órfão e continua guardado", settled.code === 0 && settled.event("LAUDO_RECONCILIATION_FINISHED")?.orphaned === 2 && settled.event("LAUDO_RECONCILIATION_FINISHED").discarded === 0 && (await pdfsOf(killed)).length === 2 && (await pdfsOf(outage)).length === 2 && (await emissionsOf(killed)) === "orphaned,confirmed", settled.output.slice(-600));
   const again = await job("photo-maintenance");
   check("repetir não muda nada", again.code === 0 && again.event("LAUDO_RECONCILIATION_FINISHED")?.orphaned === 0);
   const twins = await Promise.all([job("photo-maintenance"), job("photo-maintenance"), job("auth-cleanup"), job("auth-cleanup")]);
@@ -438,6 +438,13 @@ async function main() {
   const offline = await job("photo-maintenance");
   await r2("status=none");
   check("armazenamento fora: código 2, nada decidido", offline.code === 2 && (await psql("SELECT count(*) FROM vistoria.inspection_laudo_emissions WHERE file_status IN ('missing','corrupt')")) === "0", `${offline.code} ${offline.output.slice(-400)}`);
+  for (const [code, reason] of [["NoSuchBucket", "storage_rejected"], ["NoSuchKey", "storage_unverified"]]) {
+    await age();
+    await r2(`missing=${code}`);
+    const wrong = await job("photo-maintenance");
+    await r2("missing=none");
+    check(`bucket errado (${code}): código 2, nenhum laudo dado como sem arquivo`, wrong.code === 2 && wrong.event("LAUDO_RECONCILIATION_FINISHED")?.abortReason === reason && (await psql("SELECT count(*) FROM vistoria.inspection_laudo_emissions WHERE file_status IN ('missing','corrupt') OR state = 'discarded'")) === "0", `${wrong.code} ${wrong.output.slice(-400)}`);
+  }
   const [lostPdf] = await pdfsOf(one);
   await r2(`remove=${encodeURIComponent(lostPdf.key)}`);
   await psql("BEGIN; SET LOCAL session_replication_role = replica; UPDATE vistoria.inspection_laudo_emissions SET next_check_at = NULL; COMMIT;");
@@ -456,6 +463,12 @@ async function main() {
     ["torres_maintenance", "SELECT * FROM iam.accounts"], ["torres_maintenance", "DELETE FROM vistoria.inspection_laudos"], ["torres_maintenance", "SELECT verification_code FROM vistoria.inspection_laudos"],
     ["torres_auth_maintenance", "SELECT email FROM iam.accounts"], ["torres_auth_maintenance", "SELECT * FROM vistoria.inspections"],
   ]) check(`${role} não pode: ${sql}`, await denied(role, sql));
+
+  stage("Migration obrigatória");
+  await psql("ALTER TABLE vistoria.inspection_laudos DISABLE TRIGGER inspection_laudos_require_emission;");
+  const outdated = await run("docker", compose("run", "--rm", "-T", "api"));
+  await psql("ALTER TABLE vistoria.inspection_laudos ENABLE TRIGGER inspection_laudos_require_emission;");
+  check("API recusa subir sem a proteção das emissões", outdated.code === 1 && outdated.output.includes("DATABASE_SCHEMA_REJECTED"), outdated.output.slice(-400));
 
   stage("Reinício completo e segredos nos logs");
   const fingerprint = () => must("docker", ["exec", container("postgres"), "openssl", "x509", "-in", "/run/torres-tls/server.crt", "-noout", "-fingerprint"]);

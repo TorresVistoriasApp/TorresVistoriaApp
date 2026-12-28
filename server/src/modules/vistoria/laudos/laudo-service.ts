@@ -21,6 +21,7 @@ import {
   insertAssessment,
   insertLaudo,
   insertLaudoEmission,
+  isLaudoRecorded,
   lockLaudoEmission,
   readLaudoEmission,
   settleLaudoEmission,
@@ -58,7 +59,8 @@ import {
  * 6. registro do laudo, DRAFT → COMPLETED (o gatilho do banco confere laudo, avaliação e foto), evento `completed` e
  *    emissão `confirmed`.
  * Sem armazenamento configurado, 503 antes de qualquer coisa. Falha depois do passo 5:
- * - antes do COMMIT, ou com ele recusado pelo servidor: comprovadamente não emitido; o arquivo é removido;
+ * - antes do COMMIT, ou com ele recusado pelo servidor: não emitido. O arquivo só é removido depois de o BANCO
+ *   confirmar que não há laudo (`discardEmission`); sem essa confirmação, fica para a conciliação;
  * - COMMIT sem resposta: resultado DESCONHECIDO. O arquivo nunca é removido aqui. A emissão é conferida: confirmada
  *   → a resposta normal; não confirmada ou ainda desconhecida → 503, e a conciliação (laudo-reconciliation.ts) apura.
  *
@@ -200,11 +202,26 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
     return "unknown";
   }
 
-  /** Comprovadamente não emitido: remove o arquivo e encerra a emissão. Se algo falhar, a conciliação apura. */
-  async function discardEmission(scope: TenantScope, storage: PhotoStorage, laudoId: string, storedKey: string | null): Promise<void> {
+  /**
+   * Emissão que falhou antes do COMMIT: remove o arquivo e encerra a emissão, numa transação só, com a emissão
+   * BLOQUEADA do começo ao fim (nenhuma emissão ou conciliação a altera entre a consulta e a remoção):
+   * 1. bloqueio, só se ainda pendente. Já apurada: nada é tocado;
+   * 2. o banco confirma que não há laudo com este id nem com este arquivo;
+   * 3. `discarded` gravado ANTES da remoção: o gatilho do banco confere o laudo mais uma vez;
+   * 4. arquivo removido, e só então o COMMIT.
+   * Qualquer falha até o passo 3 preserva o arquivo; dali em diante, desfaz o `discarded`. Em todas, a emissão
+   * continua pendente e a conciliação apura.
+   */
+  async function discardEmission(scope: TenantScope, storage: PhotoStorage, laudoId: string, objectKey: string, stored: boolean): Promise<void> {
     try {
-      if (storedKey) await storage.delete(storedKey);
-      await withTenantTransaction(db, scope, (tx) => settleLaudoEmission(tx, laudoId, "discarded"));
+      const outcome = await withTenantTransaction(db, scope, async (tx) => {
+        if (!(await lockLaudoEmission(tx, laudoId))) return "not_pending";
+        if (await isLaudoRecorded(tx, laudoId, objectKey)) return "laudo_recorded";
+        if (!(await settleLaudoEmission(tx, laudoId, "discarded"))) return "not_pending";
+        if (stored) await storage.delete(objectKey);
+        return "discarded";
+      });
+      if (outcome !== "discarded") logger.error({ code: "LAUDO_FILE_PRESERVED", laudoId, reason: outcome }, "PDF não removido: a emissão não está comprovadamente sem laudo");
     } catch {
       logger.warn({ code: "LAUDO_EMISSION_NOT_DISCARDED", laudoId }, "emissão interrompida não encerrada; fica para a conciliação");
     }
@@ -242,7 +259,7 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
       const laudoId = randomUUID();
       const objectKey = laudoObjectKey(scope.tenantId, inspectionId, laudoId);
       let registered = false;
-      let storedKey: string | null = null;
+      let stored = false;
       /** O PUT foi tentado e falhou: o arquivo pode ter sido gravado mesmo assim. */
       let storeUncertain = false;
       const issued: { value?: CompletedInspection } = {};
@@ -315,7 +332,7 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
             logger.warn({ code: "LAUDO_STORE_FAILED", laudoId, storage: error instanceof PhotoStorageError ? error.code : "unexpected" }, "PDF do laudo não gravado");
             throw laudoStorageUnavailable();
           }
-          storedKey = objectKey;
+          stored = true;
 
           const laudo = await insertLaudo(tx, { id: laudoId, inspectionId: inspection.id, laudoNumber, verificationCode: code, contentDigest, objectKey, sizeBytes: pdf.length, sha256 });
           const completed = await completeDraft(tx, inspection.id, rowVersion);
@@ -333,7 +350,7 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
           throw outcome === "not_confirmed" ? laudoGenerationFailed() : laudoOutcomeUnknown();
         }
         // Gravação do arquivo sem resposta: ele ainda pode aparecer. A emissão continua pendente para a conciliação.
-        if (registered && !storeUncertain) await discardEmission(scope, storage, laudoId, storedKey);
+        if (registered && !storeUncertain) await discardEmission(scope, storage, laudoId, objectKey, stored);
         throw error;
       } finally {
         gate.leave();

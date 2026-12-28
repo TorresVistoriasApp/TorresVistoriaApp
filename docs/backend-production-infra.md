@@ -49,7 +49,9 @@ bash infra/production/scripts/scan-images.sh <versão>             # vulnerabili
   dois builds do mesmo commit podem diferir.
 - **Contexto do build:** `.dockerignore` é uma lista de permissão. Nenhum `.env` entra.
 - **Voltar uma versão:** troque `TORRES_RELEASE` e suba de novo. Vale só se nenhuma migration incompatível foi aplicada
-  entre as duas: em produção não há `down`.
+  entre as duas: em produção não há `down`. **Versão anterior às emissões de laudo:** depois das migrations
+  `create-vistoria-laudo-emissions` e `require-vistoria-laudo-emission`, ela sobe e funciona, menos a conclusão de vistorias: o
+  banco recusa o laudo, a API responde 500 e nada é gravado. Use só como emergência e volte à versão nova.
 
 ## Arquivos do servidor
 
@@ -89,10 +91,12 @@ dc() { docker compose --env-file /etc/torres/production.env -f infra/production/
 7. `dc run --rm admin node dist/admin-remote.js <comando>`: administrador, empresa e autorizações de MFA, na ordem de
    `docs/backend-production-config.md`, "Ordem do primeiro acesso". Exige terminal interativo.
 
-A API recusa subir antes dos passos 3 a 5.
+A API recusa subir antes dos passos 3 a 5, e também se faltar uma migration que a versão exige (`DATABASE_SCHEMA_REJECTED` no log).
 
 **Atualização:** gere as imagens, troque `TORRES_RELEASE`, faça backup, passos 4 e 5 se houver migration, e
-`dc up -d --wait`. A API é trocada com alguns segundos de interrupção: há uma instância só.
+`dc up -d --wait`. A API é trocada com alguns segundos de interrupção: há uma instância só. As migrations vêm **sempre antes** da
+API nova. Se houver laudos no banco, rode antes a conferência de `docs/laudo-oficial.md`, "Migrations das emissões em banco com
+laudos". Entre as migrations e a troca, a versão antiga não conclui vistorias: faça a atualização fora do horário de uso.
 
 ## PostgreSQL
 
@@ -159,7 +163,7 @@ systemctl list-timers 'torres-*'
 |---|---|---|
 | 0 | Concluído, ou outra execução em andamento | — |
 | 1 | Não executou: configuração, papel ou banco | Ver `journalctl -u torres-job@<processo>` e corrigir |
-| 2 | Incompleto, ou laudo sem o PDF íntegro | Se repetir, ver o log. Laudo: `docs/laudo-oficial.md` |
+| 2 | Incompleto, laudo sem o PDF íntegro ou laudo sem emissão | Se repetir, ver o log. Laudo: `docs/laudo-oficial.md` |
 
 Códigos 1 e 2 marcam a unidade como falha e gravam uma linha de erro no journal (`journalctl -t torres-job`). **Ninguém é
 avisado ainda:** o aviso depende do monitoramento.

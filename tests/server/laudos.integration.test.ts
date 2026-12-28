@@ -278,6 +278,10 @@ describe.skipIf(resolution.status === "absent")("laudo e conclusão no PostgreSQ
     await admin.query("BEGIN");
     try {
       await admin.query(SET_TENANT_CONTEXT_SQL, [ids.tenantA]);
+      const refusedWithoutEmission = await admin.query("SAVEPOINT s").then(() => admin.query(insertLaudo, laudoValues)).then(() => "ok", (error: { message?: string }) => error.message);
+      expect(refusedWithoutEmission).toBe("Laudo exige a emissão registrada e pendente.");
+      await admin.query("ROLLBACK TO SAVEPOINT s");
+      await admin.query("INSERT INTO vistoria.inspection_laudo_emissions (tenant_id, id, inspection_id, object_key, requested_by_account_id) VALUES ($1, $2, $3, $4, $5)", [ids.tenantA, laudoId, draft.id, laudoValues[5], ids.inspector1]);
       await admin.query(insertLaudo, laudoValues);
       await admin.query("UPDATE vistoria.inspection_assessments SET technical_notes = 'curta' WHERE inspection_id = $1", [draft.id]);
       const refused = await admin.query("UPDATE vistoria.inspections SET status = 'COMPLETED' WHERE id = $1", [draft.id]).then(
@@ -288,7 +292,7 @@ describe.skipIf(resolution.status === "absent")("laudo e conclusão no PostgreSQ
     } finally {
       await admin.query("ROLLBACK");
     }
-    // Chave do laudo fora do formato: recusada pelo CHECK.
+    // Chave do laudo fora do formato: recusada (gatilho da emissão ou CHECK, o mesmo código).
     expect(await ownerState(ids.tenantA, insertLaudo, [...laudoValues.slice(0, 5), `tenants/${ids.tenantB}/inspections/${draft.id}/laudos/${laudoId}.pdf`, ids.inspector1])).toBe("23514");
   });
 
