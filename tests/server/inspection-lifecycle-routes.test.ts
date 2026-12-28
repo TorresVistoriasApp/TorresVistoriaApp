@@ -7,7 +7,7 @@ import { inspectStatement } from "../../server/src/infra/database/sql-guard.ts";
 import { HAS_ACTIVE_FACTOR_SQL } from "../../server/src/modules/auth/mfa/mfa-repository.ts";
 import type { PrincipalLoader, PrincipalResolution } from "../../server/src/modules/auth/principal/load-principal.ts";
 import type { RecentMfaService } from "../../server/src/modules/auth/session/recent-mfa.ts";
-import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, type RecentMfaState } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
+import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL, type RecentMfaState } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
 import { createSessionService, type IssuedSession, type SessionPrincipal } from "../../server/src/modules/auth/session/session-service.ts";
 import { SET_TENANT_CONTEXT_SQL } from "../../server/src/modules/auth/tenant-transaction.ts";
 import { parseUpdateInspection } from "../../server/src/modules/vistoria/inspections/inspection-input.ts";
@@ -129,6 +129,7 @@ function fakeDatabase(
           if (text === LOCK_RECENT_MFA_ELEVATION_SQL) {
             return result(options.elevation === false ? [] : [{ id: "00000000-0000-4000-8000-0000000000e1", expires_at: new Date(Date.now() + 60_000) }]);
           }
+          if (text === RECHECK_LOCKED_MFA_ELEVATION_SQL) return result([{ id: values?.[2] }]);
           if (text === LOCK_ACTIVE_SESSION_SQL) return result(options.sessionActive === false ? [] : [{ id: values?.[0] }]);
           if (text === HAS_ACTIVE_FACTOR_SQL) return result([{ has_active: !options.withoutFactor }]);
           if (text === LOCK_INSPECTION_SQL) return result(locked ? [locked] : []);
@@ -527,9 +528,9 @@ describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
     const { response, fake, accountId } = await remove("SUPER_ADMIN", "?rowVersion=1");
     expect(response.statusCode).toBe(204);
     expect(response.body).toBe("");
-    const [, session, recent, lock, update, event] = fake.transactions[0]!;
+    const [, session, recent, recheck, lock, update, event] = fake.transactions[0]!;
     // N4 reconferido NA transação, antes de travar a vistoria (P1.5.2.5.3).
-    expect([session!.text, recent!.text]).toEqual([LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL]);
+    expect([session!.text, recent!.text, recheck!.text]).toEqual([LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL]);
     expect(lock!.values).toEqual([TENANT_A, ID, null]);
     expect(update).toEqual({ text: SOFT_DELETE_INSPECTION_SQL, values: [TENANT_A, ID, 1, accountId, null] });
     expect(event).toEqual({ text: INSERT_INSPECTION_EVENT_SQL, values: [TENANT_A, ID, accountId, "deleted", "DRAFT", "DRAFT", [], 2] });
@@ -539,7 +540,7 @@ describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
   it("ARCHIVED vinda de DRAFT: 204, status continua ARCHIVED no evento", async () => {
     const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=2", { locked: row({ status: "ARCHIVED", status_before_archive: "DRAFT", row_version: 2 }) });
     expect(response.statusCode).toBe(204);
-    expect(fake.transactions[0]![5]!.values!.slice(3, 6)).toEqual(["deleted", "ARCHIVED", "ARCHIVED"]);
+    expect(fake.transactions[0]![6]!.values!.slice(3, 6)).toEqual(["deleted", "ARCHIVED", "ARCHIVED"]);
   });
 
   it.each([
@@ -549,7 +550,7 @@ describe("DELETE /api/v1/vistoria/inspections/:id?rowVersion=n", () => {
     const { response, fake } = await remove("SUPER_ADMIN", "?rowVersion=1", { locked: row({ status, status_before_archive: before }) });
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ error: { code: "INSPECTION_INVALID_STATE" } });
-    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, LOCK_INSPECTION_SQL]);
+    expect(fake.texts()).toEqual([SET_TENANT_CONTEXT_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL, LOCK_INSPECTION_SQL]);
   });
 
   // ---- N4 (P1.5.2.5.3) ----

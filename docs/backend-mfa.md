@@ -15,7 +15,7 @@ serão documentados aqui.
 | D2 | Primeiro cadastro de administrador em production só com **autorização de bootstrap** de uso único, expiração curta, hash no banco e auditoria (a senha sozinha não basta) |
 | D3 | MFA opcional para INSPECTOR; uma vez ativo, sempre exigido |
 | D4 | Chaves separadas, versionadas, fora do banco; obrigatórias em production (a partir da P1.5.2.4) |
-| D5 | Recuperação administrativa por procedimento auditado |
+| D5 | Recuperação administrativa por procedimento auditado (ver "Recuperação administrativa do MFA") |
 | D6 | TOTP HMAC-SHA-1, 6 dígitos, 30 s, ±1 passo |
 | D7 | 10 códigos de recuperação de 60 bits, uso único |
 | D8 | Verificação recente: 10 minutos |
@@ -226,8 +226,8 @@ ativo e conta mista, em qualquer ambiente. `disable` recusa ANTES de olhar a pro
 simples: não trava nada, não consome código, não grava passo, não conta tentativa e não muda nada (o
 código apresentado continua valendo). A recusa gera o log estruturado `MFA_SELF_DEACTIVATION_REFUSED`, sem
 dados. Sem fator ativo, o motivo diz por quê (`not_enrolled`, `enrollment_pending`, `factor_disabled`).
-A desativação só virá com a recuperação administrativa autorizada (D5, P1.5.2.7), com autorização própria;
-por isso o serviço não tem mais o caminho de desativação.
+A desativação só acontece na recuperação administrativa (D5, "Recuperação administrativa do MFA"), por comando do dono do
+banco: o serviço não tem esse caminho, e o banco recusa (42501) que a API desative um fator ativo.
 
 ### Transações e ordem de travas
 
@@ -545,13 +545,14 @@ bootstrap") e atende aos itens 1, 2, 3 e 5; o 6 continua pendente. A emissão n�
 
 `purgeExpiredChallenges` (`mfa-retention.ts`), com a conexão do papel de migrations:
 
-- exclui os desafios expirados há mais que a retenção (padrão 7 dias, mínimo 1);
+- exclui os desafios expirados há mais que a retenção (padrão 7 dias, mínimo 2);
 - trabalha em lotes de até 1000, uma transação por lote, com `FOR UPDATE SKIP LOCKED` (nunca espera
   um login em andamento);
 - uma falha desfaz só o lote atual.
 
 O gatilho `add-mfa-challenge-retention-guard` recusa (23514), para qualquer papel, a exclusão de desafio
-ainda válido; a cascata da conta passa. O papel de execução não tem DELETE (42501). O comando
+ainda válido. Depois de vencer, `enforce-mfa-reset-retention` ainda recusa (42501) por mais 48 horas, também para qualquer
+papel. A cascata da conta passa nos dois. A cada desafio novo, o banco elimina até 20 vencidos há mais de 7 dias. O papel de execução não tem DELETE (42501). O comando
 `auth-cleanup` executa também esta limpeza.
 
 ### Migrations da P1.5.2.4
@@ -676,6 +677,105 @@ Integração PostgreSQL: 754 de 755 testes, nenhum pulado. A falha é intermiten
 
 Não coberto: a tela contra a API com banco real (o teste no Chrome usa um serviço simulado), a senha digitada num
 terminal de verdade em `admin:remote` e a queda de conexão durante o COMMIT da confirmação.
+
+## Recuperação administrativa do MFA
+
+Para quem perdeu o autenticador **e** os códigos de recuperação. Só atende administrador da plataforma e `SUPER_ADMIN` com
+MFA ativo. Quem ainda tem um código de recuperação deve entrar com ele. Não há rota na API: o comando é
+`admin:remote reset-mfa`, com o papel dono do banco, na máquina de quem administra
+(`docs/backend-production-config.md`, "Administração inicial").
+
+| | Normal | Emergencial |
+| --- | --- | --- |
+| Quando | existe outro administrador da plataforma com MFA ativo | **nenhum** outro administrador da plataforma tem MFA ativo |
+| Comando | `reset-mfa --email <alvo> --issued-by <administrador>` | `reset-mfa --email <alvo> --emergency` |
+| Quem autoriza | o administrador indicado, digitando a senha e um código novo do autenticador | ninguém; o operador declara quem pediu e como verificou a identidade |
+| Confirmação | `reset-mfa <alvo> <banco>@<host>` | `reset-mfa EMERGENCIA <alvo> <banco>@<host>` |
+| Registro | `mode = standard`, com o emissor | `mode = emergency`, com solicitante e verificação de identidade |
+
+`--emergency` não autoriza nada sozinha: o comando e o banco conferem se existe outro administrador com MFA, no início e
+de novo dentro da transação, com os fatores travados. Se existir, a emergência é recusada.
+
+### Quem pode autorizar
+
+- Administrador **da plataforma**, com conta e concessão ativas e MFA ativo. `SUPER_ADMIN` de empresa não autoriza.
+- Nunca o próprio alvo.
+- O e-mail em `--issued-by` só diz quem precisa se autenticar. A prova é a senha e um código TOTP digitados naquele momento.
+  Código de recuperação não serve, nem código já usado.
+- As tentativas erradas contam nos mesmos limites da API: 10 tentativas de senha em 15 minutos (certas ou erradas) e o
+  bloqueio progressivo do MFA a partir de 5 códigos errados. O terminal não é outra via de adivinhação.
+- O banco exige que o código do emissor tenha sido consumido **na mesma transação** da operação. Gravar uma recuperação
+  como concluída só com o identificador do emissor é recusado (23514), até para o dono.
+
+### O que acontece
+
+Numa única transação: fator desativado; códigos de recuperação não usados revogados; desafios abertos encerrados; autorização
+de primeiro acesso pendente revogada; todas as sessões encerradas (`mfa_changed`); nova autorização de primeiro acesso
+emitida; auditoria gravada. No COMMIT, o banco confere esses efeitos: se faltar um, desfaz tudo.
+
+Depois, a pessoa refaz o primeiro acesso com a **senha atual**, o código mostrado uma única vez no terminal e um novo
+cadastro do autenticador ("Primeiro acesso com autorização de bootstrap"). A senha não muda. A recuperação não zera
+os contadores de tentativas: um bloqueio em curso continua valendo.
+
+Ordem de travas: contas (por id) → desafios do alvo → na emergência, a tabela de fatores → fator do emissor → autorização →
+fator do alvo → códigos → sessões. Um login em andamento ou termina antes (e a sessão dele é encerrada) ou espera e é recusado.
+
+### Procedimento emergencial
+
+**O sistema não verifica a identidade de ninguém.** Ele só registra o que o operador declara. Antes de executar:
+
+1. Confirme que não há outro administrador: `admin:remote status` mostra quantos têm MFA ativo.
+2. Não use o contato informado no próprio pedido. Ligue para um telefone já registrado (contrato ou cadastro da empresa) e,
+   de preferência, faça uma chamada de vídeo.
+3. Confirme dados que só a pessoa conheceria e que não estejam no pedido. Nunca peça senha nem código.
+4. Peça que uma segunda pessoa da empresa confirme o pedido por outro canal.
+5. Na dúvida, não execute.
+6. Execute o comando. Informe quem executa, o motivo, o solicitante e como, por qual contato e quando a identidade foi
+   verificada. Não escreva senhas nem códigos nesses campos: eles não podem ser apagados.
+7. Entregue o código pelo canal verificado e acompanhe o novo cadastro. Depois, cadastre um segundo administrador, para que
+   a próxima recuperação siga o fluxo normal.
+
+### Trilha: `iam.admin_operations`
+
+Registra recuperações de MFA e concessões de administrador: operação, modo, resultado, alvo, emissor, executor, solicitante,
+verificação de identidade, motivo, transação e horário (os dois últimos definidos pelo banco). Só o dono do banco lê e
+grava, e nem ele altera ou apaga linhas (42501). Contas aparecem só pelo id, e a trilha continua existindo se a conta for excluída.
+
+| `outcome` | Significado |
+| --- | --- |
+| `started` | confirmada, prestes a gravar. Sem outra linha com o mesmo `operation_id`, a conexão caiu: confira com `status` |
+| `completed` | concluída, com autorização e efeitos conferidos pelo banco |
+| `refused` | recusada, com o motivo em `refusal_code`; nada foi alterado |
+| `failed` | erro inesperado; tudo foi desfeito |
+
+Principais motivos: `issuer_proof_invalid`, `issuer_not_authorized`, `issuer_rate_limited`, `issuer_keys_mismatch`,
+`administrator_available`, `target_not_found`, `target_not_eligible`, `not_confirmed`, `cancelled`. Recusas anteriores à
+conexão (argumento inválido, configuração incompleta, falta de terminal interativo) ou de outra execução em andamento
+aparecem só no terminal. Em `iam.auth_events`, o banco grava também `mfa_disabled` sempre que um fator ativo é desativado.
+
+### Limites e riscos
+
+- **Dois administradores que perderam o autenticador e os códigos ao mesmo tempo não têm saída pelo comando.** Os dois ainda
+  constam com MFA ativo, então a emergência é recusada, e nenhum consegue autorizar. Guarde os códigos de recuperação fora do celular.
+- Quem tem a credencial de `torres_owner` pode desligar gatilhos. As proteções valem contra erro e uso indevido do comando,
+  não contra o dono do banco agindo por fora dele.
+- Nomes, motivo e verificação de identidade são declarações, não provas.
+- O emissor digita a senha e o código no terminal de quem executa. Use uma máquina confiável.
+- Autorizações que o alvo emitiu para outras pessoas não são revogadas; revise-as se houver suspeita de invasão.
+- A pessoa recuperada não recebe aviso por e-mail.
+- Em produção, o novo cadastro depende da tela de primeiro acesso, que ainda não é publicada.
+
+### Migrations e testes
+
+`20261227090000004_add-admin-operations-mfa-reset` (trilha, desativação só pelo dono, encerramento de desafio válido e revogação
+sem autor apenas dentro da recuperação) e `20261227090000005_enforce-mfa-reset-retention` (retenção). Aplicar com a API
+parada. O Down da primeira é recusado se houver trilha.
+
+| Arquivo (`tests/server/`) | Cobre | Banco |
+| --- | --- | --- |
+| `admin-mfa-reset-migrations.test.ts` | as duas migrations, pelo texto | nenhum |
+| `remote-admin.test.ts` | argumentos, configuração e prova do emissor | nenhum |
+| `admin-mfa-reset.integration.test.ts` | recuperação normal e emergencial, segundo administrador, primeiro acesso e login seguintes, corridas, falha em cada instrução, recusas do banco, Up/Down/Up | PostgreSQL real |
 
 ## Elevação MFA e sessões (P1.5.2.5)
 
@@ -888,7 +988,8 @@ Respostas:
      execução).
 2. **Operação:** `confirmRecentMfa(tx, grant)` roda **dentro** da transação da operação, antes de qualquer
    escrita dela, em instruções separadas e nesta ordem: sessão FOR SHARE (`LOCK_ACTIVE_SESSION_SQL`), elevação
-   FOR SHARE (`LOCK_RECENT_MFA_ELEVATION_SQL`).
+   FOR SHARE (`LOCK_RECENT_MFA_ELEVATION_SQL`) e, com a trava obtida, a mesma elevação reconferida
+   (`RECHECK_LOCKED_MFA_ELEVATION_SQL`): se ela venceu durante a espera, a operação é recusada.
    - **Exclusão de vistoria (N4):** é a primeira trava da operação.
    - **Revogação de bootstrap (N5):** vem depois das travas das contas e do fator, e antes de conferir o código e de
      travar a autorização. Ver "Ordem das travas".
@@ -1342,5 +1443,4 @@ Limites desta validação:
     confirmar no meio dela;
   - B7: N4 não confere `mfa_verified_at` por si; em production isso vem de `loadPrincipal` (SUPER_ADMIN e
     administrador da plataforma).
-- P1.5.2.6 e P1.5.2.7: gestão (inclusive novo lote de códigos), frontend, recuperação administrativa (única
-  forma de desativar um fator).
+- P1.5.2.6: gestão (inclusive novo lote de códigos pela própria conta) e frontend.

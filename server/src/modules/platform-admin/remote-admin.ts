@@ -10,12 +10,17 @@ import {
   type RemoteMigrationOptions,
 } from "../../infra/database/remote-migrations.ts";
 import { normalizeLoginEmail } from "../auth/login/login-service.ts";
-import { issueMfaBootstrapAuthorization, MfaBootstrapError, revokeMfaBootstrapAuthorization, type MfaBootstrapFailure } from "../auth/mfa/mfa-bootstrap.ts";
+import { BOOTSTRAP_ISSUER_SQL, issueMfaBootstrapAuthorization, MfaBootstrapError, revokeMfaBootstrapAuthorization, type MfaBootstrapFailure } from "../auth/mfa/mfa-bootstrap.ts";
 import { createPasswordHasher, InvalidPasswordInputError, type PasswordHasher } from "../auth/password/password-hasher.ts";
 import type { RandomSource } from "../auth/session/session-token.ts";
+import { AdminOutcomeUnknownError, AdminRefusedError } from "./admin-errors.ts";
+import { newTrail, recordOperation, withTrail, type OperationTrail } from "./admin-operations.ts";
+import { createIssuerVerifier, ISSUER_NOT_AUTHORIZED, type IssuerVerifier } from "./issuer-verification.ts";
+import { LOCK_OPEN_CHALLENGES_SQL, LOCK_OPERATION_ACCOUNTS_SQL, OTHER_ADMIN_WITH_MFA_SQL, RESET_TARGET_SQL, resetAccountMfa } from "./mfa-reset.ts";
 import {
   isInteractiveTerminal,
   isStrongNewPassword,
+  normalizeOperatorText,
   normalizeTenantDisplayName,
   PASSWORD_LIKE_OPTION,
   passwordPairProblem,
@@ -34,32 +39,24 @@ import {
  * Ordem de uma escrita: argumentos → configuração → terminal → destino e papel → leitura do estado → confirmação
  * digitada → senha oculta → UMA transação, que confere tudo de novo já com as tabelas travadas e grava a auditoria.
  *
+ * `--issued-by` diz quem autoriza, mas não prova nada: essa pessoa digita a senha e um código do autenticador na hora
+ * (issuer-verification.ts). A recuperação de MFA e a concessão de administrador ficam na trilha iam.admin_operations,
+ * inclusive quando recusadas (admin-operations.ts).
+ *
  * Saída: só o terminal do operador. Senha, hash e texto do driver nunca aparecem; o código de bootstrap aparece uma vez,
  * só depois de o COMMIT ser confirmado.
  */
 
-/** Recusa ou falha em que NADA foi gravado. Mensagem segura. */
-export class AdminRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AdminRefusedError";
-  }
-}
-
-/** O servidor não confirmou o COMMIT: pode ter gravado. */
-export class AdminOutcomeUnknownError extends Error {
-  constructor() {
-    super("A conexão caiu durante a confirmação: não é possível saber se a operação foi gravada. Execute status antes de repetir.");
-    this.name = "AdminOutcomeUnknownError";
-  }
-}
+export { AdminOutcomeUnknownError, AdminRefusedError };
 
 export const ADMIN_USAGE = [
   "Uso: admin:remote <comando>",
   "  status",
-  "  create-platform-admin --email <email>",
+  "  create-platform-admin --email <email> [--issued-by <email do administrador>]",
   '  create-tenant --name "<empresa>" --status <trial|active> --admin-email <email>',
   "  issue-mfa-bootstrap --email <email> [--issued-by <email do administrador>] [--ttl-minutes <5 a 1440>] [--replace]",
+  "  reset-mfa --email <email> (--issued-by <email do administrador> | --emergency) [--ttl-minutes <5 a 1440>]",
+  "Com --issued-by, essa pessoa digita a própria senha e um código do autenticador neste terminal.",
   "A senha é pedida no terminal, sem eco. Nunca a informe por argumento, variável ou arquivo.",
 ].join("\n");
 
@@ -71,22 +68,38 @@ const TENANT_STATUSES = ["trial", "active"] as const;
 
 export type AdminRequest =
   | { readonly command: "status" }
-  | { readonly command: "create-platform-admin"; readonly email: string }
+  | { readonly command: "create-platform-admin"; readonly email: string; readonly issuedBy: string | null }
+  | { readonly command: "reset-mfa"; readonly email: string; readonly issuedBy: string | null; readonly ttlMs: number }
   | { readonly command: "create-tenant"; readonly name: string; readonly status: (typeof TENANT_STATUSES)[number]; readonly email: string }
   | { readonly command: "issue-mfa-bootstrap"; readonly email: string; readonly issuedBy: string | null; readonly ttlMs: number; readonly replace: boolean };
 
 const OPTIONS: Record<AdminRequest["command"], readonly string[]> = {
   status: [],
-  "create-platform-admin": ["--email"],
+  "create-platform-admin": ["--email", "--issued-by"],
   "create-tenant": ["--name", "--status", "--admin-email"],
   "issue-mfa-bootstrap": ["--email", "--issued-by", "--ttl-minutes", "--replace"],
+  "reset-mfa": ["--email", "--issued-by", "--emergency", "--ttl-minutes"],
 };
+/** Opções sem valor. */
+const FLAGS: readonly string[] = ["--replace", "--emergency"];
 
 function requiredEmail(value: string | undefined, option: string): string {
   if (value === undefined) throw new AdminRefusedError(`${option} é obrigatório.\n${ADMIN_USAGE}`);
   const email = normalizeLoginEmail(value);
   if (email === null) throw new AdminRefusedError(`${option}: e-mail inválido.`);
   return email;
+}
+
+function optionalIssuer(values: ReadonlyMap<string, string>, target: string, message: string): string | null {
+  const issuedBy = values.has("--issued-by") ? requiredEmail(values.get("--issued-by"), "--issued-by") : null;
+  if (issuedBy === target) throw new AdminRefusedError(`${message}: --issued-by precisa ser outro administrador.`);
+  return issuedBy;
+}
+
+function ttlMsOf(values: ReadonlyMap<string, string>): number {
+  const ttl = values.get("--ttl-minutes") ?? "60";
+  if (!/^[1-9][0-9]{0,3}$/.test(ttl) || Number(ttl) < 5 || Number(ttl) > 1440) throw new AdminRefusedError("--ttl-minutes deve ser um inteiro entre 5 e 1440.");
+  return Number(ttl) * 60_000;
 }
 
 /** Nenhuma recusa repete o que foi digitado: pode ser uma senha no lugar errado. */
@@ -105,8 +118,8 @@ export function parseAdminArgs(argv: readonly string[]): AdminRequest {
     const name = separator === -1 ? arg : arg.slice(0, separator);
     if (!OPTIONS[known].includes(name)) throw new AdminRefusedError(`Argumento não reconhecido em ${known}.\n${ADMIN_USAGE}`);
     if (values.has(name)) throw new AdminRefusedError(`${name} informado mais de uma vez.`);
-    if (name === "--replace") {
-      if (separator !== -1) throw new AdminRefusedError("--replace não recebe valor.");
+    if (FLAGS.includes(name)) {
+      if (separator !== -1) throw new AdminRefusedError(`${name} não recebe valor.`);
       values.set(name, "");
       continue;
     }
@@ -118,8 +131,18 @@ export function parseAdminArgs(argv: readonly string[]): AdminRequest {
   switch (known) {
     case "status":
       return { command: known };
-    case "create-platform-admin":
-      return { command: known, email: requiredEmail(values.get("--email"), "--email") };
+    case "create-platform-admin": {
+      const email = requiredEmail(values.get("--email"), "--email");
+      return { command: known, email, issuedBy: optionalIssuer(values, email, "Ninguém concede o próprio acesso") };
+    }
+    case "reset-mfa": {
+      const email = requiredEmail(values.get("--email"), "--email");
+      const issuedBy = optionalIssuer(values, email, "Ninguém autoriza a própria recuperação de MFA");
+      if ((issuedBy === null) !== values.has("--emergency")) {
+        throw new AdminRefusedError("Informe --issued-by (outro administrador autoriza) OU --emergency (nenhum outro administrador tem MFA ativo).");
+      }
+      return { command: known, email, issuedBy, ttlMs: ttlMsOf(values) };
+    }
     case "create-tenant": {
       const name = normalizeTenantDisplayName(values.get("--name") ?? "");
       if (name === null) throw new AdminRefusedError("--name é obrigatório: de 1 a 200 caracteres, sem caracteres de controle.");
@@ -129,11 +152,8 @@ export function parseAdminArgs(argv: readonly string[]): AdminRequest {
     }
     case "issue-mfa-bootstrap": {
       const email = requiredEmail(values.get("--email"), "--email");
-      const issuedBy = values.has("--issued-by") ? requiredEmail(values.get("--issued-by"), "--issued-by") : null;
-      if (issuedBy === email) throw new AdminRefusedError("Ninguém autoriza o próprio cadastro de MFA: --issued-by precisa ser outro administrador.");
-      const ttl = values.get("--ttl-minutes") ?? "60";
-      if (!/^[1-9][0-9]{0,3}$/.test(ttl) || Number(ttl) < 5 || Number(ttl) > 1440) throw new AdminRefusedError("--ttl-minutes deve ser um inteiro entre 5 e 1440.");
-      return { command: known, email, issuedBy, ttlMs: Number(ttl) * 60_000, replace: values.has("--replace") };
+      const issuedBy = optionalIssuer(values, email, "Ninguém autoriza o próprio cadastro de MFA");
+      return { command: known, email, issuedBy, ttlMs: ttlMsOf(values), replace: values.has("--replace") };
     }
   }
 }
@@ -159,6 +179,15 @@ RETURNING id`;
 
 export const INSERT_PLATFORM_ADMIN_SQL = `WITH granted AS (
     INSERT INTO iam.platform_admins (account_id, status) VALUES ($1, 'active') RETURNING account_id
+  ),
+  audit AS (
+    INSERT INTO iam.auth_events (account_id, event) SELECT account_id, 'platform_admin_granted' FROM granted RETURNING id
+  )
+  SELECT (SELECT count(*) FROM granted)::int AS written, (SELECT count(*) FROM audit)::int AS audited`;
+
+/** Concessão por outro administrador, que fica em granted_by. */
+export const GRANT_PLATFORM_ADMIN_SQL = `WITH granted AS (
+    INSERT INTO iam.platform_admins (account_id, status, granted_by) VALUES ($1, 'active', $2) RETURNING account_id
   ),
   audit AS (
     INSERT INTO iam.auth_events (account_id, event) SELECT account_id, 'platform_admin_granted' FROM granted RETURNING id
@@ -239,11 +268,11 @@ async function inTransaction<T>(client: RemoteMigrationClient, work: () => Promi
   } catch (error) {
     // Restrição adiada ou conflito: o servidor respondeu que desfez. Qualquer outra falha deixa o resultado incerto.
     if (/^(23|40)[0-9A-Z]{3}$/.test(String((error as { code?: unknown } | null)?.code))) {
-      throw new AdminRefusedError(`o banco recusou a gravação (${safeErrorCode(error)}); nada foi gravado.`);
+      throw new AdminRefusedError(`o banco recusou a gravação (${safeErrorCode(error)}); nada foi gravado.`, "commit_refused");
     }
     throw new AdminOutcomeUnknownError();
   }
-  if (command === "ROLLBACK") throw new AdminRefusedError("o banco desfez a transação; nada foi gravado.");
+  if (command === "ROLLBACK") throw new AdminRefusedError("o banco desfez a transação; nada foi gravado.", "commit_refused");
   if (command !== "COMMIT") throw new AdminOutcomeUnknownError();
   return result;
 }
@@ -252,8 +281,8 @@ async function inTransaction<T>(client: RemoteMigrationClient, work: () => Promi
  * As funções de bootstrap abrem a própria transação. Aqui elas entram na que já está aberta, para que revogar e emitir
  * sejam uma coisa só. Os erros são convertidos como no pool: é por eles que elas reconhecem cada recusa do banco.
  */
-function joinTransaction(client: RemoteMigrationClient): Pick<Database, "transaction"> {
-  const tx: DatabaseTransaction = {
+function joinedTransaction(client: RemoteMigrationClient): DatabaseTransaction {
+  return {
     query: async <Row extends QueryResultRow>(text: string, values?: unknown[]) => {
       try {
         return (await client.query(text, values)) as unknown as QueryResult<Row>;
@@ -262,7 +291,6 @@ function joinTransaction(client: RemoteMigrationClient): Pick<Database, "transac
       }
     },
   };
-  return { transaction: (work) => work(tx) };
 }
 
 async function readFlag(client: RemoteMigrationClient, sql: string, values: unknown[] = []): Promise<boolean> {
@@ -282,17 +310,17 @@ async function insertAccount(client: RemoteMigrationClient, id: string, email: s
     await client.query(INSERT_ACCOUNT_SQL, [id, email, passwordHash]);
   } catch (error) {
     const { code, constraint } = error as { code?: unknown; constraint?: unknown };
-    if (code === "23505" && constraint === "accounts_email_key") throw new AdminRefusedError(EMAIL_TAKEN);
+    if (code === "23505" && constraint === "accounts_email_key") throw new AdminRefusedError(EMAIL_TAKEN, "email_taken");
     throw error;
   }
 }
 
 const EMAIL_TAKEN = "já existe uma conta com este e-mail; nada foi gravado. O comando não promove nem altera contas existentes.";
-const ADMIN_EXISTS = "já existe administrador da plataforma (ativo ou revogado); nada foi gravado. Este comando cria só o primeiro.";
+const ADMIN_EXISTS = "já existe administrador da plataforma (ativo ou revogado); nada foi gravado. Sem --issued-by, este comando cria só o primeiro.";
 const TENANT_EXISTS = "já existe uma empresa com este nome; nada foi gravado.";
 
-async function refuseIf(flag: Promise<boolean>, message: string): Promise<void> {
-  if (await flag) throw new AdminRefusedError(message);
+async function refuseIf(flag: Promise<boolean>, message: string, auditCode?: string): Promise<void> {
+  if (await flag) throw new AdminRefusedError(message, auditCode);
 }
 
 // ---------------------------------------------------------------------------
@@ -322,14 +350,59 @@ export async function runRemoteAdmin(deps: RemoteAdminDependencies): Promise<voi
   }
 
   const say = (line: string) => void output.write(`${line}\n`);
-  const ask = (prompt: string, hidden: boolean) => readLine(input, output, prompt, { hidden, onCancel: () => new AdminRefusedError("operação cancelada; nada foi gravado.") });
+  const ask = (prompt: string, hidden: boolean) => readLine(input, output, prompt, { hidden, onCancel: () => new AdminRefusedError("operação cancelada; nada foi gravado.", "cancelled") });
   const newId = deps.newId ?? randomUUID;
+  const createHasher = deps.createHasher ?? createPasswordHasher;
 
-  const confirm = async (details: readonly string[]) => {
-    const phrase = confirmationPhrase(request.command, config.remote);
+  const issuedBy = "issuedBy" in request ? request.issuedBy : null;
+  if (issuedBy !== null && config.issuerVerification === null) {
+    throw new AdminRefusedError("--issued-by exige MFA_ENCRYPTION_KEYS, MFA_ENCRYPTION_KEY_VERSION e AUTH_RATE_LIMIT_HMAC_KEY (as mesmas da API) para conferir quem autoriza. Nada foi gravado.");
+  }
+
+  const askText = async (prompt: string, min: number, max: number) => {
+    const text = normalizeOperatorText(await ask(`${prompt}: `, false), min, max);
+    if (text === null) throw new AdminRefusedError(`resposta inválida: informe de ${min} a ${max} caracteres. Nenhuma alteração foi feita.`, "invalid_operator_input");
+    return text;
+  };
+  const showCode = (issued: { token: Secret<string>; expiresAt: Date }) => {
+    say("O código abaixo não será mostrado de novo; entregue-o por um canal seguro e limpe o terminal.");
+    say(`Código: ${issued.token.reveal()}`);
+    say(`Válido até: ${issued.expiresAt.toISOString()} (uso único)`);
+  };
+
+  /**
+   * Quem autoriza digita a senha e o código por último, com tudo já confirmado: o código vale por segundos. A transação
+   * começa pela prova; tentativa errada confirma só o contador e a auditoria dela.
+   */
+  const authorize = async <T>(
+    client: RemoteMigrationClient,
+    email: string,
+    work: (issuer: { accountId: string }) => { lock: readonly string[]; challengesOf?: string; before?: () => Promise<void>; run: (tx: DatabaseTransaction) => Promise<T> },
+  ): Promise<T> => {
+    const verifier: IssuerVerifier = createIssuerVerifier(config.issuerVerification!, createHasher({ config: config.passwordHashing }));
+    say(`Quem autoriza (${email}) precisa digitar pessoalmente a senha e um código NOVO do autenticador.`);
+    const accountId = await verifier.checkPassword(joinedTransaction(client), email, await ask("Senha de quem autoriza (oculta): ", true));
+    const plan = work({ accountId });
+    const code = await ask("Código do autenticador de quem autoriza (oculto): ", true);
+    await plan.before?.();
+    const outcome = await inTransaction(client, async () => {
+      const tx = joinedTransaction(client);
+      await tx.query(LOCK_OPERATION_ACCOUNTS_SQL, [[accountId, ...plan.lock]]);
+      if (plan.challengesOf !== undefined) await tx.query(LOCK_OPEN_CHALLENGES_SQL, [plan.challengesOf]);
+      // Perdeu o acesso enquanto digitava. O banco também recusa; aqui o motivo sai claro.
+      await refuseIf(readFlag(client, BOOTSTRAP_ISSUER_SQL, [accountId]).then((authorized) => !authorized), `${ISSUER_NOT_AUTHORIZED}. Nenhuma alteração foi feita.`, "issuer_not_authorized");
+      const refused = await verifier.proveMfa(tx, accountId, code);
+      return refused ? { refused } : { result: await plan.run(tx) };
+    });
+    if (outcome.refused) throw outcome.refused;
+    return outcome.result;
+  };
+
+  const confirm = async (details: readonly string[], subject?: string) => {
+    const phrase = confirmationPhrase(request.command, config.remote, subject);
     say(`Destino: banco ${config.remote.database} em ${config.remote.host}:${config.remote.port}`);
     for (const line of details) say(line);
-    if ((await ask(`Para confirmar, digite "${phrase}": `, false)) !== phrase) throw new AdminRefusedError("confirmação não recebida; nada foi gravado.");
+    if ((await ask(`Para confirmar, digite "${phrase}": `, false)) !== phrase) throw new AdminRefusedError("confirmação não recebida; nada foi gravado.", "not_confirmed");
   };
 
   const askPasswordHash = async (): Promise<string> => {
@@ -337,19 +410,113 @@ export async function runRemoteAdmin(deps: RemoteAdminDependencies): Promise<voi
     let confirmation = await ask("Confirme a senha: ", true);
     try {
       const problem = passwordPairProblem(password, confirmation);
-      if (problem !== null) throw new AdminRefusedError(problem);
+      if (problem !== null) throw new AdminRefusedError(problem, "invalid_password");
       if (!isStrongNewPassword(password)) {
-        throw new AdminRefusedError("A senha deve ter no mínimo 8 caracteres, incluindo maiúscula, minúscula, número e caractere especial; nada foi gravado.");
+        throw new AdminRefusedError("A senha deve ter no mínimo 8 caracteres, incluindo maiúscula, minúscula, número e caractere especial; nada foi gravado.", "invalid_password");
       }
-      const hasher: Pick<PasswordHasher, "hash"> = (deps.createHasher ?? createPasswordHasher)({ config: config.passwordHashing });
+      const hasher: Pick<PasswordHasher, "hash"> = createHasher({ config: config.passwordHashing });
       return await hasher.hash(password);
     } catch (error) {
-      if (error instanceof InvalidPasswordInputError) throw new AdminRefusedError("Senha com texto inválido; nada foi gravado.");
+      if (error instanceof InvalidPasswordInputError) throw new AdminRefusedError("Senha com texto inválido; nada foi gravado.", "invalid_password");
       throw error;
     } finally {
       password = "";
       confirmation = "";
     }
+  };
+
+  const askOperator = () => askText("Nome completo de quem executa este comando", 3, 120);
+
+  /** Demais administradores: outro administrador autoriza. O acesso só existe depois do cadastro de MFA (primeiro acesso). */
+  const grantPlatformAdmin = async (client: RemoteMigrationClient, email: string, issuer: string): Promise<void> => {
+    const trail = newTrail({ operation: "platform_admin_grant", mode: "standard", executedBy: await askOperator() });
+    const granted = await withTrail(client, trail, async () => {
+      trail.reason = await askText("Motivo (não inclua senhas nem códigos)", 10, 500);
+      await refuseIf(readFlag(client, EMAIL_EXISTS_SQL, [email]), EMAIL_TAKEN, "email_taken");
+      await confirm(["Operação: criar OUTRO administrador da plataforma, sem empresa", `Conta nova: ${email}`, `Quem autoriza: ${issuer}`], email);
+      const passwordHash = await askPasswordHash();
+      const accountId = newId();
+      return authorize(client, issuer, (issuedBy) => {
+        trail.targetAccountId = accountId;
+        trail.issuedByAccountId = issuedBy.accountId;
+        return {
+          lock: [],
+          before: () => recordOperation(client, trail, "started"),
+          run: async (tx) => {
+            await insertAccount(client, accountId, email, passwordHash);
+            await writeAudited(client, GRANT_PLATFORM_ADMIN_SQL, [accountId, issuedBy.accountId]);
+            await recordOperation(client, trail, "completed");
+            const issued = await issueMfaBootstrapAuthorization({
+              db: { transaction: (step) => step(tx) }, accountId, issuedByAccountId: issuedBy.accountId, ...(deps.random ? { random: deps.random } : {}),
+            });
+            return { ...issued, accountId };
+          },
+        };
+      });
+    });
+    say(`Administrador da plataforma criado. Conta: ${granted.accountId}`);
+    say("Ele só entra depois do primeiro acesso, com a senha, o código abaixo e o cadastro do autenticador.");
+    showCode(granted);
+  };
+
+  const resetMfa = async (client: RemoteMigrationClient, target: Extract<AdminRequest, { command: "reset-mfa" }>): Promise<void> => {
+    const { email, ttlMs } = target;
+    const emergency = target.issuedBy === null;
+    const trail: OperationTrail = newTrail({ operation: "mfa_reset", mode: emergency ? "emergency" : "standard", executedBy: await askOperator() });
+    const result = await withTrail(client, trail, async () => {
+      trail.reason = await askText("Motivo (não inclua senhas nem códigos)", 10, 500);
+      const found = (await client.query(RESET_TARGET_SQL, [email])).rows[0];
+      if (!found) throw new AdminRefusedError(RESET_TARGET_REFUSED, "target_not_found");
+      const accountId = String(found.id);
+      trail.targetAccountId = accountId;
+      if (found.administrator !== true || found.has_mfa !== true) throw new AdminRefusedError(RESET_TARGET_REFUSED, "target_not_eligible");
+      const refuseEmergency = () => refuseIf(readFlag(client, OTHER_ADMIN_WITH_MFA_SQL, [accountId]), EMERGENCY_REFUSED, "administrator_available");
+
+      const effects = [
+        `Conta: ${email}`,
+        "Efeitos: desativa o autenticador, invalida os códigos de recuperação e os desafios, encerra TODAS as sessões",
+        `e emite uma nova autorização de primeiro acesso, válida por ${ttlMs / 60_000} min`,
+      ];
+      const run = async (tx: DatabaseTransaction, issuedByAccountId: string | null) => {
+        await recordOperation(client, trail, "completed");
+        try {
+          return await resetAccountMfa(tx, { accountId, issuedByAccountId, ttlMs, random: deps.random });
+        } catch (error) {
+          throw error instanceof MfaBootstrapError ? new AdminRefusedError(`${BOOTSTRAP_REFUSALS[error.reason]}. Nenhuma alteração foi feita.`, error.reason) : error;
+        }
+      };
+
+      if (target.issuedBy !== null) {
+        await confirm(["Operação: RECUPERAÇÃO de MFA", ...effects, `Quem autoriza: ${target.issuedBy}`], email);
+        return authorize(client, target.issuedBy, (issuer) => {
+          trail.issuedByAccountId = issuer.accountId;
+          return { lock: [accountId], challengesOf: accountId, before: () => recordOperation(client, trail, "started"), run: (tx) => run(tx, issuer.accountId) };
+        });
+      }
+
+      await refuseEmergency();
+      say("RECUPERAÇÃO EMERGENCIAL: nenhum outro administrador confere este pedido, e o sistema NÃO verifica a identidade de");
+      say("ninguém. Siga antes o procedimento de docs/backend-mfa.md. O que você declarar fica registrado e não pode ser apagado.");
+      trail.requestedBy = await askText("Nome completo de quem solicitou", 3, 120);
+      trail.identityCheck = await askText("Como a identidade foi verificada, por qual contato e quando", 10, 500);
+      await confirm(
+        ["Operação: RECUPERAÇÃO EMERGENCIAL de MFA", ...effects, `Solicitante: ${trail.requestedBy}`, "Quem autoriza: ninguém (nenhum outro administrador tem MFA ativo)"],
+        `EMERGENCIA ${email}`,
+      );
+      await recordOperation(client, trail, "started");
+      return inTransaction(client, async () => {
+        const tx = joinedTransaction(client);
+        await tx.query(LOCK_OPERATION_ACCOUNTS_SQL, [[accountId]]);
+        await tx.query(LOCK_OPEN_CHALLENGES_SQL, [accountId]);
+        await client.query(LOCK_MFA_FACTORS_SQL);
+        await refuseEmergency();
+        return run(tx, null);
+      });
+    });
+    say(`MFA recuperado${emergency ? " em EMERGÊNCIA" : ""}. Operação: ${trail.operationId}`);
+    say(`Códigos de recuperação invalidados: ${result.codesRevoked}. Sessões encerradas: ${result.sessionsRevoked}.`);
+    say("A pessoa refaz o primeiro acesso com a senha atual, o código abaixo e um novo cadastro do autenticador.");
+    showCode(result);
   };
 
   const work = async (client: RemoteMigrationClient): Promise<void> => {
@@ -367,6 +534,7 @@ export async function runRemoteAdmin(deps: RemoteAdminDependencies): Promise<voi
 
       case "create-platform-admin": {
         const { email } = request;
+        if (request.issuedBy !== null) return grantPlatformAdmin(client, email, request.issuedBy);
         const check = async () => {
           await refuseIf(readFlag(client, ANY_PLATFORM_ADMIN_SQL), ADMIN_EXISTS);
           await refuseIf(readFlag(client, EMAIL_EXISTS_SQL, [email]), EMAIL_TAKEN);
@@ -408,11 +576,20 @@ export async function runRemoteAdmin(deps: RemoteAdminDependencies): Promise<voi
         return;
       }
 
+      case "reset-mfa":
+        return resetMfa(client, request);
+
       case "issue-mfa-bootstrap": {
-        const issued = await issueBootstrap(client, request, confirm, deps.random);
-        say("Autorização emitida. O código abaixo não será mostrado de novo; entregue-o por um canal seguro e limpe o terminal.");
-        say(`Código: ${issued.token.reveal()}`);
-        say(`Válido até: ${issued.expiresAt.toISOString()} (uso único)`);
+        const prepared = await prepareBootstrap(client, request, confirm);
+        const issued =
+          request.issuedBy === null
+            ? await inTransaction(client, () => issueBootstrap(client, request, prepared.accountId, null, deps.random))
+            : await authorize(client, request.issuedBy, ({ accountId }) => ({
+                lock: [prepared.accountId],
+                run: () => issueBootstrap(client, request, prepared.accountId, accountId, deps.random),
+              }));
+        say("Autorização emitida.");
+        showCode(issued);
         return;
       }
     }
@@ -436,59 +613,63 @@ export async function runRemoteAdmin(deps: RemoteAdminDependencies): Promise<voi
   }
 }
 
-export function confirmationPhrase(command: AdminRequest["command"], target: Pick<RemoteMigrationConfig, "host" | "database">): string {
-  return `${command} ${target.database}@${target.host}`;
+export function confirmationPhrase(command: AdminRequest["command"], target: Pick<RemoteMigrationConfig, "host" | "database">, subject?: string): string {
+  return `${command}${subject === undefined ? "" : ` ${subject}`} ${target.database}@${target.host}`;
 }
 
 const BOOTSTRAP_REFUSALS: Record<MfaBootstrapFailure, string> = {
   invalid_input: "dados inválidos",
   target_not_eligible: "a conta não existe, está inativa, não administra a plataforma nem uma empresa em operação, ou já tem MFA ativo",
-  issuer_not_authorized: "--issued-by precisa ser um administrador ativo da plataforma, com MFA ativo, diferente da conta autorizada",
+  issuer_not_authorized: ISSUER_NOT_AUTHORIZED,
   already_open: "a conta já tem uma autorização não usada; use --replace para revogá-la e emitir outra",
   revoker_not_authorized: "a autorização anterior foi emitida por um administrador: revogá-la exige --issued-by",
   revocation_refused: "o banco recusou a revogação da autorização anterior",
 };
+const RESET_TARGET_REFUSED = "a conta não existe, está inativa, não administra a plataforma nem uma empresa em operação, ou não tem MFA ativo. Nenhuma alteração foi feita.";
+const EMERGENCY_REFUSED = "existe outro administrador da plataforma com MFA ativo: ele autoriza a recuperação, com --issued-by. Nenhuma alteração foi feita.";
 const ISSUER_REQUIRED = "já existe administrador da plataforma com MFA ativo: identifique quem autoriza com --issued-by. Nada foi gravado.";
 
-async function issueBootstrap(
+const refuseBootstrap = (reason: MfaBootstrapFailure) => new AdminRefusedError(`${BOOTSTRAP_REFUSALS[reason]}. Nada foi gravado.`);
+
+/** Conferências que dão o motivo claro, e a confirmação do operador. */
+async function prepareBootstrap(
   client: RemoteMigrationClient,
   request: Extract<AdminRequest, { command: "issue-mfa-bootstrap" }>,
   confirm: (details: readonly string[]) => Promise<void>,
-  random: RandomSource | undefined,
-): Promise<{ token: Secret<string>; expiresAt: Date }> {
-  const find = async (email: string) => (await client.query(BOOTSTRAP_ACCOUNT_SQL, [email])).rows[0];
-  const refuse = (reason: MfaBootstrapFailure) => new AdminRefusedError(`${BOOTSTRAP_REFUSALS[reason]}. Nada foi gravado.`);
-
-  const emergency = request.issuedBy === null;
-  if (emergency) await refuseIf(readFlag(client, ADMIN_WITH_MFA_SQL), ISSUER_REQUIRED);
-  const target = await find(request.email);
-  if (!target) throw refuse("target_not_eligible");
-  if (target.pending !== null && !request.replace) throw refuse("already_open");
-  const issuer = request.issuedBy === null ? null : await find(request.issuedBy);
-  if (issuer === undefined) throw refuse("issuer_not_authorized");
+): Promise<{ accountId: string }> {
+  if (request.issuedBy === null) await refuseIf(readFlag(client, ADMIN_WITH_MFA_SQL), ISSUER_REQUIRED);
+  const target = (await client.query(BOOTSTRAP_ACCOUNT_SQL, [request.email])).rows[0];
+  if (!target) throw refuseBootstrap("target_not_eligible");
+  if (target.pending !== null && !request.replace) throw refuseBootstrap("already_open");
 
   await confirm([
     `Operação: autorizar o primeiro cadastro de MFA de ${request.email}, por ${request.ttlMs / 60_000} min`,
     request.issuedBy === null ? "Quem autoriza: ninguém (emergência: nenhum administrador da plataforma tem MFA)" : `Quem autoriza: ${request.issuedBy}`,
     ...(target.pending === null ? [] : [`A autorização anterior (${target.pending === "expired" ? "vencida" : "AINDA VÁLIDA"}) será revogada`]),
   ]);
+  return { accountId: String(target.id) };
+}
 
-  const accountId = String(target.id);
-  const issuedByAccountId = issuer === null ? null : String(issuer.id);
+/** Dentro da transação do chamador. */
+async function issueBootstrap(
+  client: RemoteMigrationClient,
+  request: Extract<AdminRequest, { command: "issue-mfa-bootstrap" }>,
+  accountId: string,
+  issuedByAccountId: string | null,
+  random: RandomSource | undefined,
+): Promise<{ token: Secret<string>; expiresAt: Date }> {
+  const db: Pick<Database, "transaction"> = { transaction: (step) => step(joinedTransaction(client)) };
   try {
-    return await inTransaction(client, async () => {
-      const db = joinTransaction(client);
-      if (request.replace) await revokeMfaBootstrapAuthorization({ db, accountId, revokedByAccountId: issuedByAccountId });
-      const issued = await issueMfaBootstrapAuthorization({ db, accountId, issuedByAccountId, ttlMs: request.ttlMs, ...(random ? { random } : {}) });
-      if (emergency) {
-        // Depois da emissão: a conta já está travada, na mesma ordem (conta → fator) usada ao ativar um fator.
-        await client.query(LOCK_MFA_FACTORS_SQL);
-        await refuseIf(readFlag(client, ADMIN_WITH_MFA_SQL), ISSUER_REQUIRED);
-      }
-      return issued;
-    });
+    if (request.replace) await revokeMfaBootstrapAuthorization({ db, accountId, revokedByAccountId: issuedByAccountId });
+    const issued = await issueMfaBootstrapAuthorization({ db, accountId, issuedByAccountId, ttlMs: request.ttlMs, ...(random ? { random } : {}) });
+    if (issuedByAccountId === null) {
+      // Depois da emissão: a conta já está travada, na mesma ordem (conta → fator) usada ao ativar um fator.
+      await client.query(LOCK_MFA_FACTORS_SQL);
+      await refuseIf(readFlag(client, ADMIN_WITH_MFA_SQL), ISSUER_REQUIRED);
+    }
+    return issued;
   } catch (error) {
-    if (error instanceof MfaBootstrapError) throw refuse(error.reason);
+    if (error instanceof MfaBootstrapError) throw refuseBootstrap(error.reason);
     throw error;
   }
 }

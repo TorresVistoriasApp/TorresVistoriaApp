@@ -1228,15 +1228,18 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       ).rows[0]!.id;
     const exists = async (id: string) => (await harness.owner.query("SELECT 1 FROM iam.mfa_challenges WHERE id = $1", [id])).rowCount === 1;
 
-    it("gatilho: desafio ainda válido não pode ser excluído (nem pelo dono); expirado, consumido e cascata da conta podem", async () => {
+    it("gatilho: desafio válido, ou vencido há menos de 48 h, não pode ser excluído (nem pelo dono), mesmo consumido; depois disso e na cascata da conta, pode", async () => {
       const acc = await account();
       const valid = await insertChallenge(acc.accountId, "1 minute");
       const expired = await insertChallenge(acc.accountId, "1 hour");
       expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [valid])).toBe("23514");
-      expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [expired])).toBe("ok");
+      const almost = await insertChallenge(acc.accountId, "48 hours"); // vencido há 47 h 55 min
+      const old = await insertChallenge(acc.accountId, "49 hours");
+      for (const id of [expired, almost]) expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [id])).toBe("42501");
+      expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [old])).toBe("ok");
       const consumed = await insertChallenge(acc.accountId, "1 minute");
       await harness.owner.query("UPDATE iam.mfa_challenges SET consumed_at = now() WHERE id = $1", [consumed]);
-      expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [consumed])).toBe("ok");
+      expect(await sqlState(harness.owner, "DELETE FROM iam.mfa_challenges WHERE id = $1", [consumed])).toBe("42501");
       expect(await sqlState(harness.runtime, "DELETE FROM iam.mfa_challenges WHERE id = $1", [valid])).toBe("42501");
 
       const gone = await account();
@@ -1248,13 +1251,13 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
 
     it("lotes: só os expirados há mais que a retenção; válidos e recentes ficam; papel de execução não limpa (42501)", async () => {
       // Isola a contagem: remove expirados antigos de outros testes.
-      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 1 });
+      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 2 });
       const acc = await account();
       const old = await Promise.all(Array.from({ length: 5 }, () => insertChallenge(acc.accountId, "3 days")));
       const recentExpired = await insertChallenge(acc.accountId, "2 hours");
       const valid = await insertChallenge(acc.accountId, "30 seconds");
       expect(await reasonOfPurge(harness.runtimeDb)).toBe("PG_42501");
-      expect(await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 1, batchSize: 2 })).toEqual({ retentionDays: 1, deleted: 5 });
+      expect(await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 2, batchSize: 2 })).toEqual({ retentionDays: 2, deleted: 5 });
       for (const id of old) expect(await exists(id)).toBe(false);
       expect(await exists(recentExpired)).toBe(true);
       expect(await exists(valid)).toBe(true);
@@ -1263,19 +1266,19 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
     });
 
     const reasonOfPurge = (db: Database) =>
-      purgeExpiredChallenges({ db, retentionDays: 1 }).then(
+      purgeExpiredChallenges({ db, retentionDays: 2 }).then(
         () => "ok",
         (error: unknown) => (error as { code?: string }).code ?? "erro",
       );
 
     it("rollback: falha no 2º lote desfaz só esse lote; o 1º já confirmado permanece excluído", async () => {
-      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 1 });
+      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 2 });
       const acc = await account();
       await Promise.all(Array.from({ length: 4 }, () => insertChallenge(acc.accountId, "3 days")));
       let call = 0;
       const failing = purgeExpiredChallenges({
         db: harness.ownerDb,
-        retentionDays: 1,
+        retentionDays: 2,
         batchSize: 2,
         deleteBatch: async (tx, input) => {
           call += 1;
@@ -1290,7 +1293,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
     });
 
     it("concorrência: a limpeza não espera nem remove um desafio expirado travado por outra transação (SKIP LOCKED)", async () => {
-      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 1 });
+      await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 2 });
       const acc = await account();
       const locked = await insertChallenge(acc.accountId, "3 days");
       const free = await insertChallenge(acc.accountId, "3 days");
@@ -1299,7 +1302,7 @@ describe.skipIf(resolution.status === "absent")("login com MFA no PostgreSQL (in
       try {
         await holder.query("BEGIN");
         await holder.query("SELECT 1 FROM iam.mfa_challenges WHERE id = $1 FOR UPDATE", [locked]);
-        expect(await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 1 })).toEqual({ retentionDays: 1, deleted: 1 });
+        expect(await purgeExpiredChallenges({ db: harness.ownerDb, retentionDays: 2 })).toEqual({ retentionDays: 2, deleted: 1 });
         await holder.query("ROLLBACK");
       } finally {
         await holder.end();

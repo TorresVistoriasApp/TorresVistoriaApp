@@ -27,6 +27,8 @@ export const PROCESS_SECRETS = Object.freeze({
   api: ["DATABASE_URL", ...R2_SECRETS, ...API_SECRETS],
   maintenance: ["MAINTENANCE_DATABASE_URL", ...R2_SECRETS],
   migrations: ["MIGRATION_DATABASE_URL"],
+  // As duas chaves servem só para conferir o MFA de quem autoriza; os comandos sem emissor funcionam sem elas.
+  adminRemote: ["MIGRATION_DATABASE_URL", "MFA_ENCRYPTION_KEYS", "AUTH_RATE_LIMIT_HMAC_KEY"],
   authCleanup: ["AUTH_CLEANUP_DATABASE_URL"],
 }) satisfies Readonly<Record<string, readonly SecretName[]>>;
 export type SecretProcess = keyof typeof PROCESS_SECRETS;
@@ -35,6 +37,7 @@ const PROCESS_LABEL: Record<SecretProcess, string> = {
   api: "da API em production",
   maintenance: "da manutenção de fotos em production",
   migrations: "das migrations remotas",
+  adminRemote: "da administração remota",
   authCleanup: "da limpeza de autenticação em production",
 };
 
@@ -42,7 +45,7 @@ const PROCESS_LABEL: Record<SecretProcess, string> = {
  * - `shared` (development e test): segredos de outros processos podem estar no ambiente (um só `server/.env`). As
  *   conexões deles são lidas apenas para recusar credenciais iguais;
  * - `isolated` (production): segredo de outro processo é recusado, sem ser lido;
- * - `strict` (migrations remotas): idem, e a variável definida como vazia também é recusada.
+ * - `strict` (migrations e administração remotas): idem, e a variável definida como vazia também é recusada.
  */
 export type SecretIsolation = "shared" | "isolated" | "strict";
 

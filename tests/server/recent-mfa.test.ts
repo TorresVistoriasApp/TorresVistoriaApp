@@ -23,6 +23,7 @@ import {
   LOCK_RECENT_MFA_ELEVATION_SQL,
   MFA_ELEVATION_TTL_MS,
   READ_RECENT_MFA_STATE_SQL,
+  RECHECK_LOCKED_MFA_ELEVATION_SQL,
   insertMfaElevation,
   type RecentMfaState,
 } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
@@ -155,12 +156,13 @@ describe("decisão N4 por ambiente", () => {
 });
 
 describe("reconferência N4 na transação (confirmRecentMfa)", () => {
-  function fakeTx(answers: { elevation: boolean; withoutFactor: boolean; sessionActive?: boolean }) {
+  function fakeTx(answers: { elevation: boolean; withoutFactor: boolean; sessionActive?: boolean; expiredWhileWaiting?: boolean }) {
     const log: Array<{ text: string; values: unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, values: unknown[] = []) => {
         log.push({ text, values });
         if (text === LOCK_RECENT_MFA_ELEVATION_SQL) return { rows: answers.elevation ? [{ id: "e1", expires_at: FUTURE }] : [], rowCount: 0 };
+        if (text === RECHECK_LOCKED_MFA_ELEVATION_SQL) return { rows: answers.expiredWhileWaiting ? [] : [{ id: "e1" }], rowCount: 0 };
         if (text === LOCK_ACTIVE_SESSION_SQL) return { rows: answers.sessionActive === false ? [] : [{ id: SESSION }], rowCount: 0 };
         if (text === HAS_ACTIVE_FACTOR_SQL) return { rows: [{ has_active: !answers.withoutFactor }], rowCount: 1 };
         throw new Error(`SQL inesperado: ${text.slice(0, 40)}`);
@@ -177,7 +179,13 @@ describe("reconferência N4 na transação (confirmRecentMfa)", () => {
     expect(log).toEqual([
       { text: LOCK_ACTIVE_SESSION_SQL, values: [SESSION, ACCOUNT] },
       { text: LOCK_RECENT_MFA_ELEVATION_SQL, values: [SESSION, ACCOUNT] },
+      { text: RECHECK_LOCKED_MFA_ELEVATION_SQL, values: [SESSION, ACCOUNT, "e1"] },
     ]);
+  });
+
+  it("elevação que venceu durante a espera pela trava → 403", async () => {
+    const { tx } = fakeTx({ elevation: true, withoutFactor: false, expiredWhileWaiting: true });
+    await expect(confirmRecentMfa(tx, await grant(false))).rejects.toMatchObject({ statusCode: 403, code: "MFA_ELEVATION_REQUIRED" });
   });
 
   it("sessão inativa → 403 sem tentar travar a elevação", async () => {
@@ -225,6 +233,7 @@ describe("SQL da elevação", () => {
     ]) {
       expect(LOCK_RECENT_MFA_ELEVATION_SQL, fragment).toContain(fragment);
       expect(READ_RECENT_MFA_STATE_SQL, fragment).toContain(fragment);
+      expect(RECHECK_LOCKED_MFA_ELEVATION_SQL, fragment).toContain(fragment);
     }
     expect(LOCK_ACTIVE_SESSION_SQL).toMatch(/FOR SHARE OF s$/);
     expect(LOCK_ACTIVE_SESSION_SQL).not.toContain("session_mfa_elevations");
@@ -240,7 +249,7 @@ describe("SQL da elevação", () => {
   });
 
   it("todas as instruções passam pela guarda de SQL (uma instrução, sem controle de transação)", () => {
-    for (const sql of [INSERT_MFA_ELEVATION_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, READ_RECENT_MFA_STATE_SQL]) {
+    for (const sql of [INSERT_MFA_ELEVATION_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL, READ_RECENT_MFA_STATE_SQL]) {
       expect(inspectStatement(sql, "transaction"), sql.slice(0, 40)).toBeNull();
     }
   });

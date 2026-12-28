@@ -87,3 +87,10 @@ export function normalizeTenantDisplayName(raw: string): string | null {
   // eslint-disable-next-line no-control-regex
   return name.length < 1 || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(name) ? null : name;
 }
+
+/** Texto livre do operador (nome, motivo), com as mesmas regras de iam.admin_operations. `null` se inválido. */
+export function normalizeOperatorText(raw: string, min: number, max: number): string | null {
+  const text = raw.trim();
+  const length = Array.from(text).length;
+  return length < min || length > max || /\p{Cc}/u.test(text) ? null : text;
+}

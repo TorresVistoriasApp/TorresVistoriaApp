@@ -16,16 +16,26 @@ import { MIGRATIONS_DIR, listMigrationFiles } from "../../server/src/infra/datab
  *
  * ÚNICA exceção (P1.7.4, decisão aprovada): a migration da validação pública do laudo cria UMA função SECURITY
  * DEFINER, transfere-a (OWNER TO) ao grupo torres_laudo_verifier e concede EXECUTE dela a torres_runtime. As regras
- * dessa exceção estão no último `describe` deste arquivo; nenhuma outra migration pode usar o mesmo.
+ * dessa exceção estão no último `describe` deste arquivo.
+ *
+ * Segunda exceção (Bloco 3C): enforce-mfa-reset-retention usa SECURITY DEFINER em DUAS funções de gatilho, sem OWNER TO nem
+ * EXECUTE para ninguém, para eliminar vencidos sem dar DELETE à API. As regras do corpo delas estão em
+ * admin-mfa-reset-migrations.test.ts. Nenhuma outra migration pode usar o mesmo.
  */
 
 /** Tabelas sem nenhum privilégio para a API, de propósito. */
 const NOT_GRANTED: Readonly<Record<string, string>> = Object.freeze({
+  "iam.admin_operations": "trilha das operações administrativas: só o dono do banco lê e grava",
   "iam.one_time_tokens": "sem uso no código da API; o fluxo que a usar concede o necessário na sua migration",
 });
 
 /** P1.7.4: a migration da exceção e o único EXECUTE concedido a torres_runtime. */
 const VERIFICATION_MIGRATION = "_create-vistoria-laudo-verification";
+/** Bloco 3C: as duas únicas funções de gatilho SECURITY DEFINER, com a assinatura exata. */
+const RETENTION_MIGRATION = "_enforce-mfa-reset-retention";
+const RETENTION_DEFINERS = ["iam.auth_attempts_expired_purge", "iam.mfa_challenges_expired_purge"].map(
+  (name) => `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp`,
+);
 const VERIFICATION_FUNCTION = "vistoria.verify_laudo_code(text)";
 const isFunctionGrant = (targets: string) => /^FUNCTION\b/i.test(targets);
 
@@ -118,7 +128,9 @@ describe("privilégios do papel de execução (torres_runtime) nas migrations", 
       // Exceção única (P1.7.4), com as regras próprias no último describe.
       if (name.endsWith(VERIFICATION_MIGRATION)) continue;
       expect(text, name).not.toMatch(/\bOWNER\s+TO\b/i);
-      expect(text, name).not.toMatch(/\bSECURITY\s+DEFINER\b/i);
+      if (name.endsWith(RETENTION_MIGRATION)) for (const definer of RETENTION_DEFINERS) expect(up.split(definer), definer).toHaveLength(2);
+      const rest = name.endsWith(RETENTION_MIGRATION) ? RETENTION_DEFINERS.reduce((sql, definer) => sql.replace(definer, ""), text) : text;
+      expect(rest, name).not.toMatch(/\bSECURITY\s+DEFINER\b/i);
       expect(text, name).not.toMatch(/\bSET\s+(LOCAL\s+)?ROLE\b/i);
     }
   });

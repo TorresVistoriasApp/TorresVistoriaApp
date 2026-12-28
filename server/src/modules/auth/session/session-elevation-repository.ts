@@ -178,11 +178,25 @@ export const LOCK_RECENT_MFA_ELEVATION_SQL = `SELECT e.id, e.expires_at
  LIMIT 1
  FOR SHARE OF e`;
 
+/**
+ * Reconfere a MESMA elevação depois de obter a trava, numa instrução própria. O PostgreSQL avalia o filtro da
+ * instrução anterior ANTES de esperar e só o refaz se a linha mudou: uma espera que termina sem alteração
+ * (ex.: revogação desfeita) deixaria passar uma elevação que venceu durante a espera.
+ */
+export const RECHECK_LOCKED_MFA_ELEVATION_SQL = `SELECT e.id
+  FROM iam.session_mfa_elevations e
+  JOIN iam.sessions s ON s.id = e.session_id AND s.account_id = e.account_id
+  JOIN iam.accounts a ON a.id = s.account_id
+ WHERE e.id = $3::uuid
+   AND ${VALID_ELEVATION_WHERE}`;
+
 /** Trava a elevação válida (passo 2). Só depois de `lockActiveSession` na MESMA transação. */
 export async function lockElevationOfLockedSession(db: SessionDb, input: SessionTarget): Promise<{ id: string; expiresAt: Date } | null> {
   const result = await db.query<{ id: string; expires_at: Date }>(LOCK_RECENT_MFA_ELEVATION_SQL, [input.sessionId, input.accountId]);
   const row = result.rows[0];
-  return row ? { id: row.id, expiresAt: row.expires_at } : null;
+  if (!row) return null;
+  const valid = await db.query(RECHECK_LOCKED_MFA_ELEVATION_SQL, [input.sessionId, input.accountId, row.id]);
+  return valid.rows.length === 1 ? { id: row.id, expiresAt: row.expires_at } : null;
 }
 
 /** Os dois passos, na ordem sessão → elevação. `null`: sem sessão ativa ou sem elevação válida. */

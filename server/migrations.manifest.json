@@ -133,6 +133,14 @@
     {
       "name": "20261227090000003_audit-mfa-bootstrap-consumption",
       "sha256": "c8aff856fcad2f5f061d62e898e0b09de164aed23323c0c50292ceaa9ed9aeaa"
+    },
+    {
+      "name": "20261227090000004_add-admin-operations-mfa-reset",
+      "sha256": "a73ea7d10d569a9cfaa1b2005e133c12314b7502f0ba36a968e53c314dcae06e"
+    },
+    {
+      "name": "20261227090000005_enforce-mfa-reset-retention",
+      "sha256": "674ccd7c5d3fc2f0a2cb275f12d285667d115548962d3b0878de0cb056631e61"
     }
   ]
 }

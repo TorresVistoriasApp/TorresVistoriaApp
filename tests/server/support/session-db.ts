@@ -116,6 +116,30 @@ export async function newAccount(owner: pg.Client, options: { factor?: "active" 
   return accountId;
 }
 
+/**
+ * Recua o prazo dos desafios em 3 dias, para o DELETE direto passar do mínimo de 48 horas do banco. Só no banco temporário:
+ * o dono desliga os gatilhos durante o ajuste, porque o prazo de um desafio é imutável.
+ */
+export async function ageChallenges(owner: pg.Client, ids: readonly string[]): Promise<void> {
+  await owner.query("ALTER TABLE iam.mfa_challenges DISABLE TRIGGER USER");
+  try {
+    await owner.query("UPDATE iam.mfa_challenges SET created_at = created_at - interval '3 days', expires_at = expires_at - interval '3 days', consumed_at = consumed_at - interval '3 days' WHERE id = ANY ($1::uuid[])", [ids]);
+  } finally {
+    await owner.query("ALTER TABLE iam.mfa_challenges ENABLE TRIGGER USER");
+  }
+}
+
+/** Outra conexão do dono. Desativar um fator ATIVO é só dele: a API recebe 42501. */
+export async function withOwnerClient<T>(h: Pick<SessionDbHarness, "temp">, work: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client(h.temp.clientConfig);
+  await client.connect();
+  try {
+    return await work(client);
+  } finally {
+    await client.end();
+  }
+}
+
 /** Sessão da conta (sem empresa), válida por padrão. Sem rótulo, não cita client_label (funciona antes da migration C). */
 export async function newSession(owner: pg.Client, accountId: string, options: { clientLabel?: string | null } = {}): Promise<string> {
   const withLabel = options.clientLabel !== undefined;

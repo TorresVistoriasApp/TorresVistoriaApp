@@ -53,14 +53,19 @@ Fica de fora, de propósito:
 - `REFERENCES`, `TRIGGER`, `CREATE` em esquemas e no banco;
 - propriedade de objetos e `GRANT OPTION`;
 - `iam.one_time_tokens`, que nenhum código usa;
+- `iam.admin_operations`, a trilha das operações administrativas: nenhum papel além do dono lê ou grava;
+- a desativação de um fator TOTP **ativo**: `UPDATE (status)` continua servindo ao cadastro, mas um gatilho recusa (42501)
+  passar de ativo a desativado por quem não é o dono (`docs/backend-mfa.md`, "Recuperação administrativa do MFA");
 - `public.pgmigrations`;
 - `ALTER DEFAULT PRIVILEGES`.
 
 O `UPDATE` de `vistoria.inspections` é por tabela porque o gatilho `inspections_before_update` já
 recusa mudar identidade, empresa, número, criador e responsável, e controla status, versão e exclusão.
 As funções da aplicação mantêm o `EXECUTE` padrão (`PUBLIC`), com uma exceção: `vistoria.verify_laudo_code(text)`
-(P1.7.4), a **única** `SECURITY DEFINER` do projeto, com `EXECUTE` só para `torres_runtime` (seção
-"Validação pública do laudo: `torres_laudo_verifier`").
+(P1.7.4), a única função `SECURITY DEFINER` que a API chama, com `EXECUTE` só para `torres_runtime` (seção
+"Validação pública do laudo: `torres_laudo_verifier`"). As outras duas `SECURITY DEFINER` são funções de gatilho
+(`iam.auth_attempts_expired_purge` e `iam.mfa_challenges_expired_purge`): eliminam registros vencidos há mais de 7 dias sem
+dar `DELETE` à API. Não têm parâmetro nem `EXECUTE` para outro papel, e nenhum papel consegue chamá-las diretamente.
 
 Os gatilhos do MFA rodam com o papel de quem executa. O que eles leem, travam (`FOR SHARE` exige
 `UPDATE` em alguma coluna da tabela travada) e gravam (o encerramento de desafio expirado, `closed_at`)
@@ -70,8 +75,8 @@ está coberto pelos privilégios acima. `torres_app` recebe tudo isso só por he
 decisão explícita na própria migration. Ou ela recebe `GRANT ... TO torres_runtime` só com o que a API
 usar, ou entra na lista de exceções justificadas de `tests/server/runtime-grants-architecture.test.ts`.
 O teste falha enquanto não houver decisão. Também recusa `GRANT ALL`, `DELETE`, `TRUNCATE`,
-`REFERENCES`, `TRIGGER`, `GRANT OPTION`, `ALTER DEFAULT PRIVILEGES`, `OWNER TO`, `SECURITY DEFINER` (salvo a exceção única
-da P1.7.4, com regras próprias no mesmo teste),
+`REFERENCES`, `TRIGGER`, `GRANT OPTION`, `ALTER DEFAULT PRIVILEGES`, `OWNER TO`, `SECURITY DEFINER` (salvo as três funções
+acima, conferidas uma a uma),
 `GRANT` para `PUBLIC` e criação ou alteração de papéis em migrations.
 
 ## Verificação na inicialização da API
@@ -336,8 +341,9 @@ não deve ficar disponível para um agendador. A migration `grant-auth-maintenan
 | `iam.mfa_challenges` | `UPDATE (id)`, exigido pelo `FOR UPDATE SKIP LOCKED` |
 | `iam.sessions`, `iam.session_mfa_elevations` | `SELECT` só da referência ao desafio, para preservar os que são prova |
 
-Nada de e-mail, hash, segredo ou auditoria. Gatilhos recusam (42501), **só para esse papel**, apagar ou alterar o que está
-abaixo da retenção mínima (janela de login vencida; 1 dia para desafios; 7 dias para cadastros), mesmo com SQL direto.
+Nada de e-mail, hash, segredo ou auditoria. Gatilhos recusam (42501), mesmo com SQL direto, apagar ou alterar o que está
+abaixo da retenção mínima: para esse papel, janela de login ainda não vencida e cadastros com menos de 7 dias; para
+**qualquer** papel, janelas `mfa_*`/`reset_*` e desafios vencidos há menos de 48 horas.
 
 O grupo precisa existir **antes** das migrations, em todo servidor, inclusive o local:
 

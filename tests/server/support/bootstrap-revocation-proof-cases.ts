@@ -367,7 +367,9 @@ export function describeBootstrapRevocationProof(resolution: TestDatabaseResolut
         for (const value of ["pg_current_xact_id()", "NULL"]) {
           expect((await attempt(h.runtime.query(`UPDATE iam.mfa_totp_factors SET last_used_transaction_id = ${value} WHERE id = $1`, [f.factorId]))).code).toBe("42501");
         }
-        await h.runtime.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
+        const disable = "UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1";
+        expect((await attempt(h.runtime.query(disable, [f.factorId]))).code).toBe("42501"); // só o dono desativa fator ativo
+        await h.owner.query(disable, [f.factorId]);
         expect(await stampOf(h, f.accountId)).toEqual(before);
       });
 
@@ -745,8 +747,15 @@ export function describeBootstrapRevocationProof(resolution: TestDatabaseResolut
              FROM pg_class c WHERE c.oid = 'iam.mfa_bootstrap_authorizations'::regclass`,
         );
         expect(roles.rows).toEqual([{ super: false, owner: true, runtime_owner: false, app_owner: false }]);
-        const definer = await h.owner.query("SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('iam', 'tenancy') AND p.prosecdef");
-        expect(definer.rows).toEqual([]);
+        // As duas únicas exceções: funções de gatilho da eliminação automática (enforce-mfa-reset-retention).
+        const definer = await h.owner.query<{ v: string }>(
+          `SELECT concat_ws(' ', p.proname, p.prorettype::regtype, p.pronargs, array_to_string(p.proconfig, ','), has_function_privilege('${RUNTIME_GROUP}', p.oid, 'EXECUTE')) AS v
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('iam', 'tenancy') AND p.prosecdef ORDER BY 1`,
+        );
+        expect(definer.rows.map((row) => row.v)).toEqual([
+          "auth_attempts_expired_purge trigger 0 search_path=pg_catalog, pg_temp f",
+          "mfa_challenges_expired_purge trigger 0 search_path=pg_catalog, pg_temp f",
+        ]);
         const triggers = await h.owner.query<{ v: string }>(
           `SELECT concat_ws(' ', t.tgname, t.tgrelid::regclass, t.tgenabled, t.tgdeferrable, t.tginitdeferred, array_to_string(p.proconfig, ',')) AS v
              FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid

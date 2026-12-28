@@ -1065,8 +1065,12 @@ const isLoopbackName = (host: string) => /(^|\.)localhost(\.|$)|(^|\.)localdomai
  * recusa a execução. Mensagens nunca repetem valores.
  */
 export function loadRemoteMigrationConfig(source: Record<string, string | undefined>): RemoteMigrationConfig {
+  return loadRemoteTarget(source, "migrations").remote;
+}
+
+function loadRemoteTarget(source: Record<string, string | undefined>, process: "migrations" | "adminRemote") {
   // `strict`: a simples presença de credencial de outro processo (mesmo vazia ou por arquivo) recusa o comando.
-  const { values, issues } = resolveSource(source, "migrations", "strict");
+  const { values, issues } = resolveSource(source, process, "strict");
   const parsed = remoteMigrationRawSchema.safeParse(values);
   if (!parsed.success) {
     throw new ConfigError([...issues, ...parsed.error.issues.map((issue) => issue.message)]);
@@ -1104,7 +1108,7 @@ export function loadRemoteMigrationConfig(source: Record<string, string | undefi
   }
   if (issues.length > 0 || !target) throw new ConfigError(issues);
 
-  return {
+  const remote: RemoteMigrationConfig = {
     host: target.host,
     port: target.port,
     database: target.database,
@@ -1114,12 +1118,42 @@ export function loadRemoteMigrationConfig(source: Record<string, string | undefi
     connectTimeoutMs: raw.MIGRATION_DATABASE_CONNECT_TIMEOUT_MS,
     lockTimeoutMs: raw.MIGRATION_LOCK_TIMEOUT_MS,
   };
+  return { remote, values };
 }
 
 /** Comandos administrativos remotos (server/src/admin-remote.ts): a conexão das migrations remotas e a política de hash. */
 export interface RemoteAdminConfig {
   remote: RemoteMigrationConfig;
   passwordHashing: PasswordHashingConfig;
+  /** Para conferir a senha e o TOTP de quem autoriza (`--issued-by`). `null` = não configurado: esses comandos recusam. */
+  issuerVerification: IssuerVerificationConfig | null;
+}
+
+export interface IssuerVerificationConfig {
+  /** As mesmas chaves da API: abrem o segredo TOTP do emissor. */
+  encryptionKeys: MfaKeyRing;
+  /** A mesma chave da API: as tentativas erradas contam nos mesmos limites do login e do MFA. */
+  attemptHmacKey: Secret<Buffer>;
+}
+
+const ISSUER_VERIFICATION_VARIABLES = ["MFA_ENCRYPTION_KEYS", "MFA_ENCRYPTION_KEY_VERSION", "AUTH_RATE_LIMIT_HMAC_KEY"] as const;
+
+/** Tudo ou nada: configuração pela metade é recusada, em vez de desligar a conferência em silêncio. */
+function parseIssuerVerification(values: Record<string, string | undefined>, issues: string[]): IssuerVerificationConfig | null {
+  const [keys, version, hmac] = ISSUER_VERIFICATION_VARIABLES.map((name) => values[name]);
+  if (keys === undefined && version === undefined && hmac === undefined) return null;
+  if (keys === undefined || version === undefined || hmac === undefined) {
+    issues.push(`${ISSUER_VERIFICATION_VARIABLES.join(", ")} devem ser informadas juntas na administração remota.`);
+    return null;
+  }
+  const encryptionKeys = parseMfaKeyRing("MFA_ENCRYPTION_KEYS", "MFA_ENCRYPTION_KEY_VERSION", keys, version, issues);
+  const attemptHmacKey = parseRateLimitHmacKey(hmac, true, issues);
+  if (!encryptionKeys || !attemptHmacKey) return null;
+  const attempt = attemptHmacKey.reveal();
+  if ([...encryptionKeys.keys.values()].some((key) => key.reveal().equals(attempt))) {
+    issues.push("As chaves de MFA não podem repetir AUTH_RATE_LIMIT_HMAC_KEY.");
+  }
+  return { encryptionKeys, attemptHmacKey };
 }
 
 /** Senha de conta nunca vem do ambiente. `PASSWORD_ARGON2_*` e `PASSWORD_HASH_*` são parâmetros do hash. */
@@ -1127,7 +1161,7 @@ const PASSWORD_VARIABLE = /PASSWORD|PASSWD|PASSPHRASE|SENHA/i;
 const PASSWORD_PARAMETER = /^PASSWORD_(?:ARGON2|HASH)_[A-Z_]+$/;
 
 export function loadRemoteAdminConfig(source: Record<string, string | undefined>): RemoteAdminConfig {
-  const remote = loadRemoteMigrationConfig(source);
+  const { remote, values } = loadRemoteTarget(source, "adminRemote");
   const parsed = passwordHashingRawSchema.safeParse(withoutEmptyValues(source));
   if (!parsed.success) throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
   const issues: string[] = [];
@@ -1135,8 +1169,9 @@ export function loadRemoteAdminConfig(source: Record<string, string | undefined>
     issues.push("Há uma variável de senha no ambiente. A senha da conta só é aceita no terminal, sem eco: remova a variável.");
   }
   const passwordHashing = parsePasswordHashing(parsed.data, issues);
+  const issuerVerification = parseIssuerVerification(values, issues);
   if (issues.length > 0) throw new ConfigError(issues);
-  return { remote, passwordHashing };
+  return { remote, passwordHashing, issuerVerification };
 }
 
 function parseRemoteUrl(value: string, issues: string[]) {

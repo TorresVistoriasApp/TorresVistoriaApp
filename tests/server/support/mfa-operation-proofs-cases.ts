@@ -5,7 +5,7 @@ import { runMigrations } from "../../../server/src/infra/database/migrations.ts"
 import { insertMfaElevation, MFA_ELEVATION_TTL_MS } from "../../../server/src/modules/auth/session/session-elevation-repository.ts";
 import { rotateSession } from "../../../server/src/modules/auth/session/session-repository.ts";
 import { migrationsUpTo, type MigrationSubset } from "./migration-subset.ts";
-import { migrationsLogger, newAccount, newSession, openSessionDbHarness, RUNTIME_GROUP, type SessionDbHarness } from "./session-db.ts";
+import { migrationsLogger, newAccount, newSession, openSessionDbHarness, RUNTIME_GROUP, withOwnerClient, type SessionDbHarness } from "./session-db.ts";
 import type { TestDatabaseResolution } from "./test-database.ts";
 
 /**
@@ -475,7 +475,8 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       expectRefused(await inTx(h.runtime, (c) => insertProof(c, { accountId: pending, sessionId: pendingSession, factorId: pendingFactor }, "1")), "23514", /fator TOTP ATIVO/);
 
       const f = await loginFixture(h);
-      const disabled = await inTx(h.runtime, async (c) => {
+      // O dono: a API não desativa fator ativo (42501), e a prova é recusada para qualquer papel.
+      const disabled = await inTx(h.owner, async (c) => {
         const step = await recordStep(c, f.accountId);
         await c.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
         await insertProof(c, f, step);
@@ -927,27 +928,30 @@ export function describeMfaOperationProofs(resolution: TestDatabaseResolution): 
       "O6. fator desativado durante a espera: o consumo espera no fator e não encontra fator ativo; a prova é recusada",
       async () => {
         const f = await loginFixture(h);
-        const holder = await pidOf(h.runtime);
         const waiter = await pidOf(h.runtime2);
         const step = String(BigInt(f.loginStep) + 1n);
         let taking: Promise<number | string> | undefined;
-        try {
-          await h.runtime.query("BEGIN");
-          await h.runtime.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
-          await h.runtime2.query("BEGIN");
-          taking = takeStep(h.runtime2, f.accountId, step).then(
-            (result) => result.rowCount ?? -1,
-            (error: unknown) => outcomeOf(error).code,
-          );
-          await waitUntilBlocked(h.owner, { waiter, holder, table: "iam.mfa_totp_factors" });
-          await h.runtime.query("COMMIT");
-          expect(await taking).toBe(0);
-          expectRefused(await attempt(insertProof(h.runtime2, f, step)), "23514", /fator TOTP ATIVO/);
-        } finally {
-          await rollback(h.runtime);
-          await taking;
-          await rollback(h.runtime2);
-        }
+        // Quem desativa é o dono (recuperação administrativa); quem espera é a API.
+        await withOwnerClient(h, async (admin) => {
+          const holder = await pidOf(admin);
+          try {
+            await admin.query("BEGIN");
+            await admin.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
+            await h.runtime2.query("BEGIN");
+            taking = takeStep(h.runtime2, f.accountId, step).then(
+              (result) => result.rowCount ?? -1,
+              (error: unknown) => outcomeOf(error).code,
+            );
+            await waitUntilBlocked(h.owner, { waiter, holder, table: "iam.mfa_totp_factors" });
+            await admin.query("COMMIT");
+            expect(await taking).toBe(0);
+            expectRefused(await attempt(insertProof(h.runtime2, f, step)), "23514", /fator TOTP ATIVO/);
+          } finally {
+            await rollback(admin);
+            await taking;
+            await rollback(h.runtime2);
+          }
+        });
       },
       TIMEOUT_MS,
     );

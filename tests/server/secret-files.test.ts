@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigError, describeConfig, loadAuthCleanupConfig, loadConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
+import { ConfigError, describeConfig, loadAuthCleanupConfig, loadConfig, loadMigrationConfig, loadPhotoMaintenanceConfig, loadRemoteAdminConfig, loadRemoteMigrationConfig } from "../../server/src/config/env.ts";
 import { PROCESS_SECRETS, resolveSecrets, SECRET_FILE_MAX_BYTES, SECRET_NAMES, type SecretName } from "../../server/src/config/secrets.ts";
 import { assertDevSeedTarget } from "../../server/scripts/seed-dev-account-core.ts";
 import { fakeMfaKey } from "./support/mfa-keys.ts";
@@ -82,9 +82,21 @@ const PROCESSES = {
     },
     load: (env: Env): unknown => loadRemoteMigrationConfig(env),
   },
+  adminRemote: {
+    plain: {
+      NODE_ENV: "production",
+      MIGRATION_DATABASE_TLS: "verify",
+      MIGRATION_DATABASE_TLS_CA_FILE: path.resolve("/ca-ficticia.pem"),
+      MIGRATION_EXPECTED_HOST: "db.exemplo.test",
+      MIGRATION_EXPECTED_PORT: "5432",
+      MIGRATION_EXPECTED_DATABASE: "torres_exemplo",
+      MFA_ENCRYPTION_KEY_VERSION: "1",
+    },
+    load: (env: Env): unknown => loadRemoteAdminConfig(env),
+  },
   authCleanup: { plain: { NODE_ENV: "production", AUTH_CLEANUP_DATABASE_TLS: "verify" }, load: (env: Env): unknown => loadAuthCleanupConfig(env) },
 } as const;
-const PROCESS_NAMES = ["api", "maintenance", "migrations", "authCleanup"] as const;
+const PROCESS_NAMES = ["api", "maintenance", "migrations", "adminRemote", "authCleanup"] as const;
 
 function issuesOf(load: () => unknown): string {
   try {
@@ -301,11 +313,11 @@ describe("processos reais: a recusa sai sem conteúdo nem caminho", () => {
     ["main.ts", "api"],
     ["photo-maintenance.ts", "maintenance"],
     ["migrate-remote.ts", "migrations"],
-    ["admin-remote.ts", "migrations"],
+    ["admin-remote.ts", "adminRemote"],
     ["auth-cleanup.ts", "authCleanup"],
   ] as const)("%s → código 1", (entry, name) => {
     const own = PROCESS_SECRETS[name][0];
-    const args = name === "migrations" ? ["status"] : [];
+    const args = name === "migrations" || name === "adminRemote" ? ["status"] : [];
     const result = spawnSync(process.execPath, [path.resolve("server/src", entry), ...args], {
       encoding: "utf8",
       env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...PROCESSES[name].plain, [`${own}_FILE`]: path.join(root, "caminho-sigiloso-ausente") },

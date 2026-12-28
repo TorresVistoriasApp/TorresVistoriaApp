@@ -13,7 +13,7 @@ import { HAS_ACTIVE_FACTOR_SQL } from "../../server/src/modules/auth/mfa/mfa-rep
 import type { PasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import type { PrincipalLoader } from "../../server/src/modules/auth/principal/load-principal.ts";
 import { SWITCH_ACTIVE_TENANT_SQL } from "../../server/src/modules/auth/session/active-tenant-repository.ts";
-import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, READ_RECENT_MFA_STATE_SQL } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
+import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, READ_RECENT_MFA_STATE_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
 import {
   LIST_ACCOUNT_SESSIONS_SQL,
   LOCK_MANAGING_ACCOUNT_SQL,
@@ -165,6 +165,7 @@ function fakeDb(answers: FakeAnswers = {}) {
     }
     if (text === HAS_ACTIVE_FACTOR_SQL) return rows([{ has_active: answers.factorActiveInTx ?? answers.factorActive ?? false }]);
     if (text === LOCK_RECENT_MFA_ELEVATION_SQL) return rows(answers.elevationInTx === false ? [] : [{ id: "e1", expires_at: FUTURE }]);
+    if (text === RECHECK_LOCKED_MFA_ELEVATION_SQL) return rows([{ id: "e1" }]);
     if (text === LOCK_ACTIVE_SESSION_SQL) return rows(answers.currentActive === false ? [] : [{ id: CURRENT }]);
     if (text === REVOKE_ACCOUNT_SESSION_SQL) {
       const outcome = answers.revokeOne ?? { found: 1, revoked: 1 };
@@ -207,7 +208,7 @@ describe("serviço: revogar outras sessões e uma sessão", () => {
     const result = await management.revoke(SESSION, { kind: "others" }, { password: PASSWORD, ip: "192.0.2.1" });
     expect(result).toEqual({ ok: true, kind: "others", revoked: 2 });
     expect(verify).not.toHaveBeenCalled();
-    expect(fake.txTexts()).toEqual([LOCK_MANAGING_ACCOUNT_SQL, HAS_ACTIVE_FACTOR_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, REVOKE_OTHER_ACCOUNT_SESSIONS_SQL]);
+    expect(fake.txTexts()).toEqual([LOCK_MANAGING_ACCOUNT_SQL, HAS_ACTIVE_FACTOR_SQL, LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL, REVOKE_OTHER_ACCOUNT_SESSIONS_SQL]);
     const revoke = fake.log.find((entry) => entry.text === REVOKE_OTHER_ACCOUNT_SESSIONS_SQL)!;
     expect(revoke.values.slice(0, 3)).toEqual([ACCOUNT, CURRENT, ["PLATFORM_ADMIN", "TENANT_MEMBER", "PENDING_INSPECTOR"]]);
     expect(Buffer.isBuffer(revoke.values[3])).toBe(true); // só o hash do IP

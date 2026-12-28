@@ -142,6 +142,12 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
     const account = accounts.get(email)!;
     for (;;) {
       const now = await dbNow();
+      // O passo anterior deixa de valer na virada da janela: perto dela, espera, para o código não vencer no caminho.
+      const left = STEP_MS - (now % STEP_MS);
+      if (left < 3_000) {
+        await new Promise((resolve) => setTimeout(resolve, left + 50));
+        continue;
+      }
       const step = Math.max(account.lastStep + 1, totpStep(now) - 1);
       if (step <= totpStep(now) + 1) {
         account.lastStep = step;
@@ -503,7 +509,6 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
     await createAccount("elevada", [["X", "SUPER_ADMIN"]], true);
     await createAccount("expira", [["X", "SUPER_ADMIN"]], true);
     await createAccount("expira-chrome", [["X", "SUPER_ADMIN"]], true);
-    clockStart = Date.now();
     probes.elevated = await signedIn(emailOf("elevada"));
     probes.challenged = await openTab(newJar());
     expect(await probes.challenged.password(emailOf("expira"))).toBeNull();
@@ -511,6 +516,8 @@ describe.skipIf(resolution.status === "absent")("homologação do MFA Torres (AP
     probes.page = chrome.page;
     await browserLogin(chrome.page, emailOf("expira-chrome"));
     expect(await shows(chrome.page, "Confirme o acesso", 120_000)).toBe(true);
+    // Só agora: a primeira carga pelo Vite pode levar mais que a margem, e o desafio do Chrome nasce no fim dela.
+    clockStart = Date.now();
   }, 300_000);
 
   afterAll(async () => {

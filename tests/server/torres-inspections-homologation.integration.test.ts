@@ -362,6 +362,8 @@ describe.skipIf(resolution.status === "absent" || apiResolution.status === "abse
     await page.getByRole("link", { name: /Trocar de empresa \(atual: Empresa Lista Y\)/ }).first().waitFor({ timeout: 30_000 });
     release();
     await openInspections();
+    // O Dashboard também mostra "Cliente da Y": sem esperar a lista, a contagem abaixo podia rodar antes de ela abrir.
+    await items.first().waitFor({ timeout: 15_000 });
     expect(await shows("Cliente da Y")).toBe(true);
     expect(await items.count()).toBe(1);
     const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen.join("\n"));

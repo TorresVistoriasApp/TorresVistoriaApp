@@ -54,13 +54,13 @@ export interface AbandonedEnrollmentPurgeOptions {
 // ---------------------------------------------------------------------------
 
 export const MFA_CHALLENGE_RETENTION_DAYS = 7;
-/** Mínimo aceito: desafios de um dia ainda servem à análise de um incidente recente. */
-export const MFA_CHALLENGE_MIN_RETENTION_DAYS = 1;
+/** Mínimo aceito, o mesmo que o banco impõe (48 horas, enforce-mfa-reset-retention). */
+export const MFA_CHALLENGE_MIN_RETENTION_DAYS = 2;
 
 export interface ExpiredChallengePurgeOptions {
   /** Conexão do papel de MIGRATIONS (nunca a da API: sem DELETE, falha com 42501). */
   db: Pick<Database, "transaction">;
-  /** Dias depois da expiração (padrão 7, mínimo 1). */
+  /** Dias depois da expiração (padrão 7, mínimo 2). */
   retentionDays?: number;
   /** Linhas por transação (1 a 1000; padrão 500). */
   batchSize?: number;

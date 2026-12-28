@@ -7,12 +7,15 @@ import { MFA_ABANDONED_RETENTION_DAYS, MFA_CHALLENGE_RETENTION_DAYS, purgeAbando
 
 /**
  * Limpeza da autenticação (docs/backend-production-config.md, "Limpeza da autenticação"): uma execução por chamada, para
- * um agendador externo. Só três coisas saem, cada uma com a retenção que já estava documentada:
+ * um agendador externo. Só saem, cada um com a retenção documentada:
  * - tentativas de LOGIN (`login_email`, `login_ip`) de janelas expiradas (docs/backend-rate-limit.md);
- * - desafios de MFA expirados há mais de 7 dias e cadastros de MFA abandonados há mais de 30 (docs/backend-mfa.md).
+ * - tentativas de MFA e de recuperação de senha (`mfa_*`, `reset_*`) vencidas há mais de 7 dias. O bloqueio progressivo
+ *   do MFA lê as janelas das últimas 24 h: o banco recusa excluir antes de 48 h depois de vencer, para qualquer papel;
+ * - desafios de MFA expirados há mais de 7 dias (mínimo de 48 h no banco) e cadastros de MFA abandonados há mais de 30
+ *   (docs/backend-mfa.md).
  *
- * Contadores `mfa_*` e `reset_*` não têm retenção documentada e ficam. Os de MFA ainda são lidos pelo bloqueio progressivo
- * depois de a janela expirar.
+ * Se o agendador parar, o banco continua eliminando os vencidos de `mfa_*`, `reset_*` e desafios a cada linha nova
+ * (migration enforce-mfa-reset-retention).
  *
  * Lotes curtos, uma transação cada: o que foi confirmado fica, e uma nova execução continua dali. Repetir é seguro.
  * Resumo e logs: só nome da tarefa, contagens e código de erro.
@@ -21,28 +24,33 @@ import { MFA_ABANDONED_RETENTION_DAYS, MFA_CHALLENGE_RETENTION_DAYS, purgeAbando
 /** Trava consultiva da rotina (64 bits, fixa). */
 export const AUTH_CLEANUP_LOCK_KEY = "6120947385512907431";
 
-export const AUTH_CLEANUP_TASKS = ["login_attempts", "mfa_challenges", "mfa_abandoned_enrollments"] as const;
+export const AUTH_CLEANUP_TASKS = ["login_attempts", "mfa_reset_attempts", "mfa_challenges", "mfa_abandoned_enrollments"] as const;
 export type AuthCleanupTask = (typeof AUTH_CLEANUP_TASKS)[number];
 
 /** Dias além da expiração (ou da criação, nos cadastros). `null` = sem retenção definida: a tarefa não roda. */
 export type AuthCleanupRetention = Readonly<Record<AuthCleanupTask, number | null>>;
+/** Dias depois de vencer. O mesmo prazo está nas funções de enforce-mfa-reset-retention. */
+export const MFA_RESET_ATTEMPT_RETENTION_DAYS = 7;
 export const AUTH_CLEANUP_RETENTION: AuthCleanupRetention = Object.freeze({
   // A janela expirada não é mais lida pelo login: o critério documentado é a própria expiração.
   login_attempts: 0,
+  mfa_reset_attempts: MFA_RESET_ATTEMPT_RETENTION_DAYS,
   mfa_challenges: MFA_CHALLENGE_RETENTION_DAYS,
   mfa_abandoned_enrollments: MFA_ABANDONED_RETENTION_DAYS,
 });
 
-/** $1 dias além da expiração · $2 linhas por lote. */
-export const DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL = `DELETE FROM iam.auth_attempts AS a
+/** Escopos fixos no código, nunca vindos de fora. $1 dias além da expiração · $2 linhas por lote. */
+const deleteExpiredAttemptsSql = (scopes: string) => `DELETE FROM iam.auth_attempts AS a
  WHERE (a.scope, a.key_hash, a.window_start) IN (
          SELECT x.scope, x.key_hash, x.window_start FROM iam.auth_attempts x
-          WHERE x.scope IN ('login_email', 'login_ip') AND x.expires_at < now() - $1::integer * interval '1 day'
+          WHERE x.scope IN (${scopes}) AND x.expires_at < now() - $1::integer * interval '1 day'
           ORDER BY x.expires_at
           LIMIT $2
        )
-   AND a.scope IN ('login_email', 'login_ip') AND a.expires_at < now() - $1::integer * interval '1 day'
+   AND a.scope IN (${scopes}) AND a.expires_at < now() - $1::integer * interval '1 day'
 RETURNING a.scope`;
+export const DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL = deleteExpiredAttemptsSql("'login_email', 'login_ip'");
+export const DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL = deleteExpiredAttemptsSql("'mfa_account', 'mfa_ip', 'reset_email', 'reset_ip'");
 
 export type AuthCleanupTaskStatus = "completed" | "failed" | "retention_undefined" | "not_run";
 
@@ -138,8 +146,10 @@ async function runTask(options: AuthCleanupOptions, task: AuthCleanupTask, days:
 
   try {
     switch (task) {
-      case "login_attempts": {
-        const removeBatch = counted(async (tx: MfaQuery, limit: number) => (await tx.query(DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL, [days, limit])).rows.length);
+      case "login_attempts":
+      case "mfa_reset_attempts": {
+        const sql = task === "login_attempts" ? DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL : DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL;
+        const removeBatch = counted(async (tx: MfaQuery, limit: number) => (await tx.query(sql, [days, limit])).rows.length);
         while ((await db.transaction((tx) => removeBatch(tx, batchSize))) === batchSize);
         break;
       }

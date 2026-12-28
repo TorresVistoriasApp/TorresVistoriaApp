@@ -1,85 +1,41 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../../server/src/infra/database/migrations.ts";
-import { REMOTE_TARGET_CHECK_SQL, type RemoteMigrationClient } from "../../server/src/infra/database/remote-migrations.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
-import { AdminRefusedError, confirmationPhrase, INSERT_PLATFORM_ADMIN_SQL, runRemoteAdmin } from "../../server/src/modules/platform-admin/remote-admin.ts";
-import { fakeTerminal } from "./support/fake-terminal.ts";
+import { AdminRefusedError, confirmationPhrase, INSERT_PLATFORM_ADMIN_SQL } from "../../server/src/modules/platform-admin/remote-admin.ts";
 import { migrationsUpTo } from "./support/migration-subset.ts";
+import { ACCOUNT_PASSWORD as PASSWORD, ADMIN_TARGET as TARGET, openRemoteAdminHarness, type RemoteAdminHarness, type RunOptions } from "./support/remote-admin-harness.ts";
 import { migrationsLogger, newAccount, openSessionDbHarness, sqlState, waitForLockWaiters, type SessionDbHarness } from "./support/session-db.ts";
-import { TEST_CA } from "./support/test-ca.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
 
 /**
- * Administração inicial no PostgreSQL real, só em banco TEMPORÁRIO. O fluxo é o de production; duas coisas são
- * substituídas, porque dependem do servidor de production: a conexão com TLS e a resposta da verificação de destino e
- * papel (o login de teste não é torres_owner). Essas recusas são cobertas em remote-admin.test.ts.
+ * Administração inicial no PostgreSQL real, só em banco TEMPORÁRIO. O que é substituído está em
+ * support/remote-admin-harness.ts. Recuperação de MFA e segundo administrador: admin-mfa-reset.integration.test.ts.
  *
  * Pré-requisito: torres_auth_maintenance provisionado (docs/backend-database-roles.md, "Testes de integração").
  */
 
 const resolution = resolveTestDatabaseUrl(process.env.TORRES_TEST_DATABASE_URL);
-const PASSWORD = "Senha-Conta-Ficticia-1";
-const TARGET = { host: "db.torres.exemplo.test", database: "torres_prod" };
-const APPROVED = {
-  database_matches: true, role_matches: true, owns_database: true, admin_attributes: false, admin_membership: false, groups_found: 4, unsafe_group: false, can_set_laudo_verifier: true,
-};
 
 describe.skipIf(resolution.status === "absent")("administração inicial no PostgreSQL (integração, banco temporário)", () => {
   let h: SessionDbHarness;
-  let root: string;
-  let env: Record<string, string>;
+  let a: RemoteAdminHarness;
   const tag = Date.now();
   const ADMIN = `primeiro-${tag}@exemplo.test`;
   const OWNER = `dona-${tag}@exemplo.test`;
 
   beforeAll(async () => {
     h = await openSessionDbHarness(resolution, "login");
-    root = mkdtempSync(path.join(tmpdir(), "torres-admin-int-"));
-    writeFileSync(path.join(root, "ca.pem"), TEST_CA);
-    env = {
-      NODE_ENV: "production",
-      MIGRATION_DATABASE_URL: `postgresql://torres_owner:senha-ficticia@${TARGET.host}:5432/${TARGET.database}`,
-      MIGRATION_DATABASE_TLS: "verify",
-      MIGRATION_DATABASE_TLS_CA_FILE: path.join(root, "ca.pem"),
-      MIGRATION_EXPECTED_HOST: TARGET.host,
-      MIGRATION_EXPECTED_PORT: "5432",
-      MIGRATION_EXPECTED_DATABASE: TARGET.database,
-    };
+    a = openRemoteAdminHarness(h);
   }, 60_000);
   afterAll(async () => {
-    if (root) rmSync(root, { recursive: true, force: true });
+    await a?.close();
     await h?.close();
   });
 
-  async function run(argv: string[], options: { before?: (sql: string) => Promise<void> | void } = {}) {
-    const answers = [confirmationPhrase(argv[0] as "status", TARGET), ...(argv[0] === "issue-mfa-bootstrap" ? [] : [PASSWORD, PASSWORD])];
-    const screen = fakeTerminal(answers);
-    let error: unknown;
-    await runRemoteAdmin({
-      argv,
-      env,
-      input: screen.input,
-      output: screen.output,
-      createClient: (config) => {
-        const real = new pg.Client({ ...h.temp.clientConfig, statement_timeout: Number(config.statement_timeout), lock_timeout: 5_000 });
-        return {
-          connect: () => real.connect(),
-          end: () => real.end(),
-          on: (event: "error", listener: (error: Error) => void) => real.on(event, listener),
-          query: async (sql: string, values?: unknown[]) => {
-            await options.before?.(sql);
-            return sql === REMOTE_TARGET_CHECK_SQL ? { rows: [APPROVED] } : real.query(sql, values);
-          },
-        } satisfies RemoteMigrationClient;
-      },
-    }).catch((e: unknown) => (error = e));
-    return { error: error as Error | undefined, text: screen.text() };
-  }
+  const run = (argv: string[], options: RunOptions & { proof?: readonly string[] } = {}) =>
+    a.run(argv, [confirmationPhrase(argv[0] as "status", TARGET), ...(argv[0] === "issue-mfa-bootstrap" ? (options.proof ?? []) : [PASSWORD, PASSWORD])], options);
   const accountOf = async (email: string) => (await h.owner.query("SELECT id::text, status, password_hash, password_algo FROM iam.accounts WHERE email = $1", [email])).rows[0];
   const eventsOf = async (accountId: string) =>
     (await h.owner.query<{ event: string; tenant_id: string | null }>("SELECT event, tenant_id::text FROM iam.auth_events WHERE account_id = $1 ORDER BY created_at, event", [accountId])).rows;
@@ -158,20 +114,22 @@ describe.skipIf(resolution.status === "absent")("administração inicial no Post
     await h.owner.query("UPDATE iam.mfa_bootstrap_authorizations SET created_at = now() - interval '3 hours', expires_at = now() - interval '2 hours'");
     await h.owner.query("ALTER TABLE iam.mfa_bootstrap_authorizations ENABLE TRIGGER USER");
     expect((await run(["issue-mfa-bootstrap", "--email", ADMIN])).error!.message).toContain("--replace");
-    expect((await run(["issue-mfa-bootstrap", "--email", ADMIN, "--replace"])).error).toBeUndefined();
+    const replaced = await run(["issue-mfa-bootstrap", "--email", ADMIN, "--replace"]);
+    expect(replaced.error).toBeUndefined();
     expect((await authorizations(adminId)).map((row) => row.revoked)).toEqual([true, false]);
     expect((await eventsOf(adminId)).map((row) => row.event).sort()).toEqual(["mfa_bootstrap_issued", "mfa_bootstrap_issued", "mfa_bootstrap_revoked", "platform_admin_granted"]);
 
-    // O administrador passa a ter MFA (preparado pelo dono; o cadastro por HTTP é de outra etapa).
-    const factor = await h.owner.query<{ id: string }>(
-      "INSERT INTO iam.mfa_totp_factors (account_id, secret_ciphertext, secret_nonce, key_version) VALUES ($1, decode(repeat('ab', 48), 'hex'), decode(repeat('cd', 12), 'hex'), 1) RETURNING id",
-      [adminId],
-    );
-    await h.owner.query("UPDATE iam.mfa_totp_factors SET status = 'active', last_used_step = 1 WHERE id = $1", [factor.rows[0]!.id]);
+    // O administrador passa a ter MFA pelo primeiro acesso.
+    const enrolled = await a.enroll(ADMIN, replaced.code!);
+    if (!enrolled.ok) throw new Error(JSON.stringify(enrolled.result));
 
     expect((await run(["issue-mfa-bootstrap", "--email", OWNER])).error!.message).toContain("--issued-by");
-    expect((await run(["issue-mfa-bootstrap", "--email", OWNER, "--issued-by", ADMIN])).error).toBeUndefined();
     const { id: ownerId } = await accountOf(OWNER);
+    // Informar o emissor não basta: sem o código dele, nada é emitido.
+    const issue = ["issue-mfa-bootstrap", "--email", OWNER, "--issued-by", ADMIN];
+    expect((await run(issue, { proof: [PASSWORD, await a.wrongCode(enrolled.secret)] })).error).toBeInstanceOf(AdminRefusedError);
+    expect(await authorizations(ownerId)).toEqual([]);
+    expect((await run(issue, { proof: [PASSWORD, await a.codeAt(enrolled.secret, 1)] })).error).toBeUndefined();
     expect(await authorizations(ownerId)).toEqual([{ hash: expect.any(String), issuer: adminId, revoked: false }]);
   });
 
@@ -202,9 +160,10 @@ describe.skipIf(resolution.status === "absent")("administração inicial no Post
     const subset = await migrationsUpTo("add-admin-provisioning-audit");
     try {
       const down = (dir?: string) => runMigrations({ config: h.config.database, direction: "down", count: 1, logger: migrationsLogger, ...(dir ? { dir } : {}) });
-      // As duas posteriores à da auditoria, as mais recentes na data deste teste: consumo do bootstrap e papel da limpeza.
-      await down();
-      await down();
+      // O primeiro acesso real deixou um consumo auditado, que também impede o Down dele: sai só para chegar à migration testada.
+      await h.owner.query("DELETE FROM iam.auth_events WHERE event = 'mfa_bootstrap_consumed'");
+      // As posteriores à da auditoria: retenção de mfa/reset, operações administrativas, consumo do bootstrap e limpeza.
+      for (let index = 0; index < 4; index++) await down();
       await expect(down(subset.dir)).rejects.toThrow();
       expect(await count("iam.auth_events WHERE event = 'platform_admin_granted'")).toBe(1);
     } finally {

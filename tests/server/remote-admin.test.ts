@@ -13,6 +13,19 @@ import {
   LOCK_BOOTSTRAP_TARGET_SQL,
   REVOKE_BOOTSTRAP_SQL,
 } from "../../server/src/modules/auth/mfa/mfa-bootstrap.ts";
+import { COUNT_LOGIN_ATTEMPTS_SQL, FIND_LOGIN_ACCOUNT_SQL, RECORD_LOGIN_FAILED_SQL } from "../../server/src/modules/auth/login/login-repository.ts";
+import {
+  COUNT_MFA_ATTEMPTS_SQL,
+  DATABASE_NOW_SQL,
+  LOCK_MFA_FACTOR_SQL,
+  READ_MFA_ATTEMPT_STATE_SQL,
+  RECORD_MFA_EVENT_SQL,
+  RECORD_TOTP_STEP_SQL,
+} from "../../server/src/modules/auth/mfa/mfa-repository.ts";
+import { sealTotpSecret } from "../../server/src/modules/auth/mfa/totp-secret-box.ts";
+import { totpAt } from "../../server/src/modules/auth/mfa/totp.ts";
+import { LOCK_OPERATION_ACCOUNTS_SQL } from "../../server/src/modules/platform-admin/mfa-reset.ts";
+import { fakeMfaKey, fakeMfaKeyEntry, fakeMfaKeyRing } from "./support/mfa-keys.ts";
 import { LOCK_REVOCATION_ACCOUNTS_SQL } from "../../server/src/modules/auth/mfa/mfa-bootstrap-revocation-repository.ts";
 import { createPasswordHasher } from "../../server/src/modules/auth/password/password-hasher.ts";
 import { isStrongNewPassword } from "../../server/src/modules/platform-admin/operator-input.ts";
@@ -41,7 +54,8 @@ import { TEST_CA } from "./support/test-ca.ts";
 
 /**
  * Administração inicial em production, sem banco: o fluxo real sobre um banco falso com transação de verdade (nada fica
- * sem COMMIT). O comportamento no PostgreSQL está em remote-admin.integration.test.ts. Credenciais fictícias.
+ * sem COMMIT). O comportamento no PostgreSQL está em remote-admin.integration.test.ts; recuperação de MFA e segundo
+ * administrador, em admin-mfa-reset.integration.test.ts. Credenciais fictícias.
  */
 
 const DB_PASSWORD = "senhaRemotaFicticia";
@@ -51,7 +65,10 @@ const ADMIN = "admin@exemplo.test";
 const TARGET = { host: HOST, database: "torres_prod" };
 
 let root: string, caFile: string;
-beforeAll(() => {
+/** Hash real da senha do emissor (`hash: ""` nas contas abaixo). */
+let issuerHash: string;
+beforeAll(async () => {
+  issuerHash = await createPasswordHasher({ config: { argon2id: { memoryKib: 19_456, passes: 2, parallelism: 1 }, maxConcurrency: 1, maxQueued: 0 } }).hash(PASSWORD);
   root = mkdtempSync(path.join(tmpdir(), "torres-admin-"));
   caFile = path.join(root, "ca.pem");
   writeFileSync(caFile, TEST_CA);
@@ -76,6 +93,11 @@ const FILES = [{ name: MIGRATION, content, sha256: hashMigrationContent(content)
 // ---------------------------------------------------------------------------
 // Banco falso
 // ---------------------------------------------------------------------------
+
+/** Chaves da API, só para os comandos com --issued-by. */
+const ISSUER_KEYS = { MFA_ENCRYPTION_KEYS: fakeMfaKeyEntry(1, 31), MFA_ENCRYPTION_KEY_VERSION: "1", AUTH_RATE_LIMIT_HMAC_KEY: fakeMfaKey(103).toString("base64url") };
+const ISSUER_SECRET = fakeMfaKey(7).subarray(0, 20);
+const FACTOR_ID = "00000000-0000-4000-8000-00000000f001";
 
 interface Account {
   id: string;
@@ -111,6 +133,9 @@ class FakeDatabase {
   history = [MIGRATION];
   lockFree = true;
   auditWrites = 1;
+  /** Tentativas de senha já contadas na janela do emissor. */
+  passwordAttempts = 0;
+  lastStep = 1;
   commit: () => string = () => "COMMIT";
   before: (sql: string) => void = () => undefined;
   queries: string[] = [];
@@ -154,6 +179,23 @@ class FakeDatabase {
     const [first, second, third] = values as [string, string, string];
     const account = (id: string) => state.accounts.find((item) => item.id === id);
     const open = (id: string) => state.authorizations.find((item) => item.accountId === id && (item.state === "valid" || item.state === "expired"));
+    // Prova do emissor: a senha é conferida antes da transação, como no login da API.
+    switch (sql) {
+      case COUNT_LOGIN_ATTEMPTS_SQL:
+        this.passwordAttempts += 1;
+        return ["login_email", "login_ip"].map((scope) => ({ scope, attempt_count: this.passwordAttempts, retry_after_ms: 1 }));
+      case FIND_LOGIN_ACCOUNT_SQL: {
+        const found = state.accounts.find((item) => item.email === first);
+        if (!found) return [];
+        return [{
+          id: found.id, password_hash: found.hash === "" ? issuerHash : found.hash, password_algo: "argon2id", account_status: "active", locked: false, platform_admin_status: found.admin ?? null,
+          has_active_membership: false, eligible_tenants: [], mfa_active: found.mfa === true,
+        }];
+      }
+      case RECORD_LOGIN_FAILED_SQL:
+        state.events.push(`login_failed:${first}`);
+        return [];
+    }
     const written = (event: string) => {
       if (this.auditWrites === 1) state.events.push(event);
       return [{ written: 1, audited: this.auditWrites }];
@@ -187,6 +229,25 @@ class FakeDatabase {
         const administrator = target?.admin === "active" || state.memberships.some((item) => item.accountId === first);
         return target ? [{ active: true, administrator, has_mfa: target.mfa === true, has_open: open(first) !== undefined }] : [];
       }
+      case LOCK_OPERATION_ACCOUNTS_SQL: return [];
+      case LOCK_MFA_FACTOR_SQL: {
+        const sealed = sealTotpSecret(ISSUER_SECRET, { accountId: first, factorId: FACTOR_ID }, fakeMfaKeyRing(1, [1, 31]));
+        return account(first)?.mfa
+          ? [{
+              id: FACTOR_ID, account_id: first, status: "active", secret_ciphertext: sealed.ciphertext, secret_nonce: sealed.nonce, key_version: 1,
+              created_at: new Date(0), pending_expires_at: new Date(1), confirmed_at: new Date(1), last_used_step: this.lastStep,
+            }]
+          : [];
+      }
+      case READ_MFA_ATTEMPT_STATE_SQL: return [{ exceeded: 0, last_exceeded_ms: null, ip_failures: 0, window_retry_ms: 1, now_ms: Date.now() }];
+      case DATABASE_NOW_SQL: return [{ now_ms: Date.now() }];
+      case RECORD_TOTP_STEP_SQL:
+        this.lastStep = Number(third);
+        return [{ last_used_step: third }];
+      case RECORD_MFA_EVENT_SQL:
+        state.events.push(`${second}:${first}`);
+        return [];
+      case COUNT_MFA_ATTEMPTS_SQL: return [{ scope: "mfa_account", attempt_count: 1, retry_after_ms: 1 }];
       case BOOTSTRAP_ISSUER_SQL: return [{ authorized: account(first)?.admin === "active" && account(first)?.mfa === true }];
       case REVOKE_BOOTSTRAP_SQL: {
         const current = open(first);
@@ -254,7 +315,7 @@ async function run(db: FakeDatabase, argv: readonly string[], options: RunOption
 }
 
 const admin = (over: Partial<Account> = {}): Account => ({ id: id(900), email: ADMIN, hash: "x", admin: "active", ...over });
-const issuer: Account = { id: id(901), email: "chefe@exemplo.test", hash: "x", admin: "active", mfa: true };
+const issuer: Account = { id: id(901), email: "chefe@exemplo.test", hash: "", admin: "active", mfa: true };
 const COMMANDS: Array<[string, readonly string[], () => Partial<State>]> = [
   ["create-platform-admin", CREATE_ADMIN, () => ({})],
   ["create-tenant", CREATE_TENANT, () => ({})],
@@ -273,7 +334,10 @@ const snapshot = (db: FakeDatabase) => structuredClone(db.committed);
 describe("argumentos", () => {
   it("cada comando aceita só as próprias opções", () => {
     expect(parseAdminArgs(["status"])).toEqual({ command: "status" });
-    expect(parseAdminArgs(CREATE_ADMIN)).toEqual({ command: "create-platform-admin", email: ADMIN });
+    expect(parseAdminArgs(CREATE_ADMIN)).toEqual({ command: "create-platform-admin", email: ADMIN, issuedBy: null });
+    expect(parseAdminArgs([...CREATE_ADMIN, "--issued-by", "chefe@exemplo.test"])).toMatchObject({ issuedBy: "chefe@exemplo.test" });
+    expect(parseAdminArgs(["reset-mfa", "--email", ADMIN, "--issued-by", "chefe@exemplo.test"])).toEqual({ command: "reset-mfa", email: ADMIN, issuedBy: "chefe@exemplo.test", ttlMs: 3_600_000 });
+    expect(parseAdminArgs(["reset-mfa", "--email", ADMIN, "--emergency", "--ttl-minutes", "30"])).toEqual({ command: "reset-mfa", email: ADMIN, issuedBy: null, ttlMs: 1_800_000 });
     expect(parseAdminArgs(CREATE_TENANT)).toEqual({ command: "create-tenant", name: "Vistorias Ltda", status: "trial", email: "dona@exemplo.test" });
     expect(parseAdminArgs(["issue-mfa-bootstrap", `--email=${ADMIN}`, "--issued-by", "chefe@exemplo.test", "--ttl-minutes", "5", "--replace"])).toEqual({
       command: "issue-mfa-bootstrap", email: ADMIN, issuedBy: "chefe@exemplo.test", ttlMs: 300_000, replace: true,
@@ -298,6 +362,13 @@ describe("argumentos", () => {
     ["prazo longo", [...ISSUE, "--ttl-minutes", "1441"]],
     ["emissor igual ao alvo", [...ISSUE, "--issued-by", ADMIN]],
     ["--replace com valor", [...ISSUE, "--replace=sim"]],
+    ["administrador que concede o próprio acesso", [...CREATE_ADMIN, "--issued-by", ADMIN]],
+    ["recuperação sem dizer quem autoriza", ["reset-mfa", "--email", ADMIN]],
+    ["recuperação com emissor e emergência juntos", ["reset-mfa", "--email", ADMIN, "--issued-by", "chefe@exemplo.test", "--emergency"]],
+    ["recuperação autorizada pelo próprio alvo", ["reset-mfa", "--email", ADMIN, "--issued-by", ADMIN.toUpperCase()]],
+    ["--emergency com valor", ["reset-mfa", "--email", ADMIN, "--emergency=sim"]],
+    ["--emergency em outro comando", [...ISSUE, "--emergency"]],
+    ["emissor sem as chaves da API", [...ISSUE, "--issued-by", "chefe@exemplo.test"]],
     ...["--password", "--senha=valor-solto", "-p", "--secret", "--pass=valor-solto"].map((option): [string, string[]] => [`senha por ${option.split("=")[0]}`, [...CREATE_ADMIN, option, "valor-solto"]]),
   ])("%s → recusado sem conectar e sem repetir o valor", async (_label, argv) => {
     const db = new FakeDatabase();
@@ -579,10 +650,31 @@ describe("autorizar o primeiro cadastro de MFA", () => {
     const before = snapshot(db);
     expect((await run(db, ISSUE, { answers: [] })).error!.message).toContain("--issued-by");
     expectNothingWritten(db, before);
-    const { error, text } = await run(db, [...ISSUE, "--issued-by", issuer.email]);
+    // Só o e-mail do emissor não autoriza: senha errada, código errado e código já usado são recusados.
+    const command = [...ISSUE, "--issued-by", issuer.email];
+    const now = totpAt(ISSUER_SECRET, Date.now());
+    const wrong = await run(db, command, { answers: [phrase(ISSUE), "Senha-Errada-1"], env: env(ISSUER_KEYS) });
+    expect(wrong.error!.message).toContain("não confere");
+    const near = [-1, 0, 1, 2].map((step) => totpAt(ISSUER_SECRET, Date.now() + step * 30_000));
+    const invalid = ["000000", "111111", "222222", "333333", "444444"].find((value) => !near.includes(value))!;
+    const badCode = await run(db, command, { answers: [phrase(ISSUE), PASSWORD, invalid], env: env(ISSUER_KEYS) });
+    expect(badCode.error!.message).toContain("não confere");
+    expect(db.committed.authorizations).toEqual([]);
+    expect(db.committed.events).toEqual([`login_failed:${issuer.id}`, `mfa_failed:${issuer.id}`]);
+
+    const { error, text } = await run(db, command, { answers: [phrase(ISSUE), PASSWORD, now], env: env(ISSUER_KEYS) });
     expect(error).toBeUndefined();
     expect(code(text)).toBeDefined();
     expect(db.committed.authorizations[0]).toMatchObject({ issuer: issuer.id });
+    expect(db.committed.events).toContain(`mfa_verified:${issuer.id}`);
+
+    const replay = await run(db, [...command, "--replace"], { answers: [phrase(ISSUE), PASSWORD, now], env: env(ISSUER_KEYS) });
+    expect(replay.error!.message).toContain("não confere");
+    expect(db.committed.authorizations).toHaveLength(1);
+
+    db.passwordAttempts = 10;
+    const limited = await run(db, [...command, "--replace"], { answers: [phrase(ISSUE), PASSWORD], env: env(ISSUER_KEYS) });
+    expect(limited.error!.message).toContain("muitas tentativas");
   });
 
   it("um administrador ativa o MFA durante a emissão emergencial → desfeita, sem exibir o código", async () => {
@@ -599,17 +691,22 @@ describe("autorizar o primeiro cadastro de MFA", () => {
   it.each<[string, Account[], string[]]>([
     ["emissor inexistente", [admin()], ["--issued-by", "ninguem@exemplo.test"]],
     ["emissor sem MFA", [admin(), { ...issuer, mfa: false }], ["--issued-by", issuer.email]],
-    ["emissor que não administra a plataforma", [admin(), { id: id(901), email: issuer.email, hash: "x", mfa: true }], ["--issued-by", issuer.email]],
+    ["emissor que não administra a plataforma", [admin(), { id: id(901), email: issuer.email, hash: "", mfa: true }], ["--issued-by", issuer.email]],
     ["conta inexistente", [], []],
     ["conta sem papel administrativo", [{ id: id(900), email: ADMIN, hash: "x" }], []],
     ["conta que já tem MFA", [admin({ mfa: true }), issuer], ["--issued-by", issuer.email]],
   ])("%s → recusado", async (_label, accounts, extra) => {
     const db = new FakeDatabase({ accounts });
     const before = snapshot(db);
-    const { error, text } = await run(db, [...ISSUE, ...extra]);
+    const withIssuer = extra.length > 0;
+    const { error, text } = await run(db, [...ISSUE, ...extra], withIssuer ? { answers: [phrase(ISSUE), PASSWORD, totpAt(ISSUER_SECRET, Date.now())], env: env(ISSUER_KEYS) } : {});
     expect(error).toBeInstanceOf(AdminRefusedError);
+    expect(error!.message).not.toContain("exige MFA_ENCRYPTION_KEYS");
     expect(code(text)).toBeUndefined();
-    expectNothingWritten(db, before, { began: true });
+    expect(db.committed.accounts).toEqual(before.accounts);
+    expect(db.committed.authorizations).toEqual([]);
+    // Só a auditoria de uma prova recusada pode ficar, nunca uma alteração.
+    expect(db.committed.events.filter((event) => !event.startsWith("login_failed:"))).toEqual([]);
   });
 
   it("SUPER_ADMIN de empresa também pode ser autorizado", async () => {

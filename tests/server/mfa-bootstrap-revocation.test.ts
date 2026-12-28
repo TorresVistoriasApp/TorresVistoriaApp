@@ -31,7 +31,7 @@ import { mfaSubjectOf, type MfaSubject } from "../../server/src/modules/auth/mfa
 import { totpAt } from "../../server/src/modules/auth/mfa/totp.ts";
 import type { AuthenticatedPrincipal, PrincipalLoader, PrincipalResolution } from "../../server/src/modules/auth/principal/load-principal.ts";
 import { authorizeRecentMfa, type RecentMfaGrant } from "../../server/src/modules/auth/session/recent-mfa.ts";
-import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, type RecentMfaState } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
+import { LOCK_ACTIVE_SESSION_SQL, LOCK_RECENT_MFA_ELEVATION_SQL, RECHECK_LOCKED_MFA_ELEVATION_SQL, type RecentMfaState } from "../../server/src/modules/auth/session/session-elevation-repository.ts";
 import { createSessionService, type IssuedSession } from "../../server/src/modules/auth/session/session-service.ts";
 import { createFakeSessionDb } from "./support/fake-session-db.ts";
 import { createMemoryMfa } from "./support/memory-mfa.ts";
@@ -95,6 +95,7 @@ async function admin(answers: Answers = {}) {
     if (text === LOCK_REVOCATION_ACCOUNTS_SQL) return { rows: [] };
     if (text === LOCK_ACTIVE_SESSION_SQL) return { rows: answers.sessionActive === false ? [] : [{ id: sessionId }] };
     if (text === LOCK_RECENT_MFA_ELEVATION_SQL) return { rows: answers.elevated === false ? [] : [{ id: "e1", expires_at: FUTURE }] };
+    if (text === RECHECK_LOCKED_MFA_ELEVATION_SQL) return { rows: [{ id: "e1" }] };
     if (text === HAS_ACTIVE_FACTOR_SQL) return { rows: [{ has_active: true }] };
     if (text === SESSION_BORN_WITH_MFA_SQL) return { rows: [{ born_with_mfa: answers.bornWithMfa ?? true }] };
     if (text === BOOTSTRAP_ISSUER_SQL) return { rows: [{ authorized: answers.authorized ?? true }] };
@@ -155,6 +156,7 @@ describe("serviço: operação N5", () => {
       LOCK_REVOCATION_ACCOUNTS_SQL,
       LOCK_ACTIVE_SESSION_SQL,
       LOCK_RECENT_MFA_ELEVATION_SQL,
+      RECHECK_LOCKED_MFA_ELEVATION_SQL,
       SESSION_BORN_WITH_MFA_SQL,
       BOOTSTRAP_ISSUER_SQL,
       LOCK_BOOTSTRAP_AUTHORIZATION_SQL,

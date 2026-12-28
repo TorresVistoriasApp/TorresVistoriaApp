@@ -55,9 +55,10 @@ Diferente das outras camadas, os contadores de login ficam **no PostgreSQL**
   variável, a API usa uma chave aleatória por processo. Aceita `_FILE`
   (`docs/backend-production-config.md`). Cada ambiente tem a
   sua: nunca copie a chave de produção.
-- Limpeza: `auth-cleanup` apaga as janelas de login (`login_email`, `login_ip`) já expiradas
-  (`docs/backend-production-config.md`). Pendente: a retenção das janelas `mfa_*` e `reset_*`, que
-  ninguém apaga.
+- Limpeza: `auth-cleanup` apaga as janelas de login (`login_email`, `login_ip`) já expiradas e as janelas
+  `mfa_*` e `reset_*` 7 dias depois de expirarem. O banco recusa apagar estas últimas antes de 48 horas
+  (`docs/backend-production-config.md`, "Limpeza da autenticação").
+- A senha de quem autoriza um comando de `admin:remote` conta na mesma janela `login_email` da API.
 
 ## Proxy de borda e IP do cliente
 

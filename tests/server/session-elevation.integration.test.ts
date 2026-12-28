@@ -26,7 +26,7 @@ import type { SessionPrincipal } from "../../server/src/modules/auth/session/ses
 import { describeBootstrapRevocationProof } from "./support/bootstrap-revocation-proof-cases.ts";
 import { describeBootstrapRevocationService } from "./support/bootstrap-revocation-service-cases.ts";
 import { describeMfaOperationProofs } from "./support/mfa-operation-proofs-cases.ts";
-import { newAccount, newSession, openSessionDbHarness, sqlState, waitForLockWaiters, type SessionDbHarness } from "./support/session-db.ts";
+import { ageChallenges, newAccount, newSession, openSessionDbHarness, sqlState, waitForLockWaiters, withOwnerClient, type SessionDbHarness } from "./support/session-db.ts";
 import { resolveTestDatabaseUrl } from "./support/test-database.ts";
 
 /**
@@ -545,11 +545,11 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     const proofChallenge = await nearlyExpired();
     const loose = await nearlyExpired();
     await loginSession(accountId, factorId, "totp", { challengeId: proofChallenge, elevate: true });
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await ageChallenges(h.owner, [proofChallenge, loose]);
     await h.owner.query("BEGIN");
     let ids: string[];
     try {
-      ids = (await h.owner.query<{ id: string }>(DELETE_EXPIRED_CHALLENGES_SQL, [0, 100])).rows.map((r) => r.id);
+      ids = (await h.owner.query<{ id: string }>(DELETE_EXPIRED_CHALLENGES_SQL, [48 * 3_600_000, 100])).rows.map((r) => r.id);
       await h.owner.query("COMMIT"); // as FKs da prova são verificadas aqui: nada referenciado foi apagado
     } catch (error) {
       await h.owner.query("ROLLBACK").catch(() => undefined);
@@ -752,6 +752,7 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     const totpLogin = await loginSession(accountId, factorId, "totp", { elevate: true });
     const codeLogin = await loginSession(accountId, factorId, "recovery_code", { elevate: true });
     await elevate(h.runtime, sessionId, accountId, factorId);
+    await ageChallenges(h.owner, [totpLogin.challengeId, codeLogin.challengeId]);
     await h.owner.query("BEGIN");
     try {
       // Ordem desfavorável de propósito: as provas referenciadas saem antes das sessões e elevações.
@@ -782,6 +783,8 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
         return (error as { code?: string }).code ?? "erro";
       }
     };
+    expect(await commitState("DELETE FROM iam.mfa_challenges WHERE id = $1", [login.challengeId])).toBe("42501"); // mínimo de 48 h
+    await ageChallenges(h.owner, [login.challengeId]);
     expect(await commitState("DELETE FROM iam.mfa_challenges WHERE id = $1", [login.challengeId])).toBe("23503");
     expect(await commitState("DELETE FROM iam.mfa_recovery_codes WHERE id = $1", [login.recoveryCodeId])).toBe("23503");
     expect(await commitState("DELETE FROM iam.mfa_totp_factors WHERE id = $1", [factorId])).toBe("23514");
@@ -1244,6 +1247,26 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     }
   });
 
+  it("M1e. elevação que VENCE enquanto a N4 espera a trava: recusada, mesmo se quem segurava desiste sem alterar nada", async () => {
+    for (const end of ["COMMIT", "ROLLBACK"] as const) {
+      const f = await fixture();
+      const elevation = await elevate(h.runtime, f.sessionId, f.accountId, f.factorId, 2);
+      const grant = await grantFor(f);
+      await h.runtime2.query("BEGIN");
+      await h.runtime2.query("SELECT 1 FROM iam.session_mfa_elevations WHERE id = $1 FOR UPDATE", [elevation.id]);
+      const operation = txState(h.runtime, (c) => confirmRecentMfa(c as never, grant));
+      try {
+        await waitForLockWaiters(h.owner, 1); // chegou à trava ainda no prazo
+        expect(await active(f.sessionId, f.accountId)).toBe(1);
+        await new Promise((resolve) => setTimeout(resolve, elevation.expires_at.getTime() - Date.now() + 200));
+      } finally {
+        await h.runtime2.query(end);
+      }
+      expect(await operation, end).toBe("MFA_ELEVATION_REQUIRED");
+      expect((await row(elevation.id))!.revoked_at).toBeNull();
+    }
+  });
+
   it("M1d. duas operações N4 com a MESMA elevação não se bloqueiam; a revogação espera as duas", async () => {
     const f = await elevated();
     let revocation!: Promise<unknown>;
@@ -1385,12 +1408,14 @@ describe.skipIf(resolution.status === "absent")("elevação MFA e prova vinculad
     const f = await elevated();
     const other = await newSession(h.owner, f.accountId);
     let revoking!: ReturnType<typeof revokeAs>;
-    await holding(h.runtime, async () => {
-      await h.runtime.query(LOCK_MFA_ACCOUNT_SQL, [f.accountId]);
-      await h.runtime.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
-      revoking = revokeAs(h.runtime2, f, { kind: "others" });
-      await waitForLockWaiters(h.owner, 1);
-    });
+    await withOwnerClient(h, (admin) =>
+      holding(admin, async () => {
+        await admin.query(LOCK_MFA_ACCOUNT_SQL, [f.accountId]);
+        await admin.query("UPDATE iam.mfa_totp_factors SET status = 'disabled' WHERE id = $1", [f.factorId]);
+        revoking = revokeAs(h.runtime2, f, { kind: "others" });
+        await waitForLockWaiters(h.owner, 1);
+      }),
+    );
     expect(await revoking).toMatchObject({ ok: false, kind: "reauthentication_required" });
     expect((await sessionRow(other))!.revoked_reason).toBeNull();
   });

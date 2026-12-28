@@ -12,6 +12,7 @@ import {
   AUTH_CLEANUP_TASKS,
   authCleanupExitCode,
   DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL,
+  DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL,
   runAuthCleanup,
   type AuthCleanupOptions,
   type AuthCleanupTask,
@@ -24,6 +25,7 @@ import { PHOTO_MAINTENANCE_LOCK_KEY } from "../../server/src/modules/vistoria/ph
 
 const TASK_SQL: Record<AuthCleanupTask, string> = {
   login_attempts: DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL,
+  mfa_reset_attempts: DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL,
   mfa_challenges: DELETE_EXPIRED_CHALLENGES_SQL,
   mfa_abandoned_enrollments: DELETE_ABANDONED_FACTORS_SQL,
 };
@@ -31,7 +33,7 @@ const LEAK = "pessoa@exemplo.test";
 
 /** Banco falso: quantas linhas cada exclusão ainda encontra; só o que é confirmado sai do estoque. */
 function world(stock: Partial<Record<AuthCleanupTask, number>> = {}, options: { failOn?: (sql: string, call: number) => boolean; busy?: boolean } = {}) {
-  const left = { login_attempts: 0, mfa_challenges: 0, mfa_abandoned_enrollments: 0, ...stock };
+  const left = { login_attempts: 0, mfa_reset_attempts: 0, mfa_challenges: 0, mfa_abandoned_enrollments: 0, ...stock };
   const statements: Array<{ sql: string; values: unknown[] }> = [];
   const logs: unknown[] = [];
   const state = { lost: false, released: 0, transactions: 0, afterCommit: () => undefined as void };
@@ -74,30 +76,34 @@ const reportOf = async (summary: ReturnType<typeof runAuthCleanup>, task: AuthCl
 
 describe("retenções", () => {
   it("são as documentadas, e o SQL recebe exatamente elas", async () => {
-    expect(AUTH_CLEANUP_RETENTION).toEqual({ login_attempts: 0, mfa_challenges: 7, mfa_abandoned_enrollments: 30 });
+    expect(AUTH_CLEANUP_RETENTION).toEqual({ login_attempts: 0, mfa_reset_attempts: 7, mfa_challenges: 7, mfa_abandoned_enrollments: 30 });
     const docs = readFileSync(path.resolve("docs/backend-mfa.md"), "utf8");
     expect(docs).toContain("Retenção padrão de 30 dias, mínimo de 7");
-    expect(docs).toContain("padrão 7 dias, mínimo 1");
+    expect(docs).toContain("padrão 7 dias, mínimo 2");
 
     const w = world();
     await w.run();
     const DAY = 86_400_000;
     expect(w.statements).toEqual([
       { sql: DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL, values: [0, 10] },
+      { sql: DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL, values: [7, 10] },
       { sql: DELETE_EXPIRED_CHALLENGES_SQL, values: [7 * DAY, 10] },
       { sql: RETIRE_STALE_PENDING_FACTORS_SQL, values: [30 * DAY, 10] },
       { sql: DELETE_ABANDONED_FACTORS_SQL, values: [30 * DAY, 10] },
     ]);
   });
 
-  it("tentativas: só janelas expiradas de login; contadores de MFA e de redefinição ficam", () => {
+  it("tentativas: cada tarefa só alcança os próprios escopos, e só janelas expiradas", () => {
+    expect(DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL.match(/scope IN \('mfa_account', 'mfa_ip', 'reset_email', 'reset_ip'\)/g)).toHaveLength(2);
+    expect(DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL.match(/expires_at < now\(\) - \$1::integer/g)).toHaveLength(2);
+    expect(DELETE_EXPIRED_MFA_RESET_ATTEMPTS_SQL).not.toContain("login_");
     expect(DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL.match(/scope IN \('login_email', 'login_ip'\)/g)).toHaveLength(2);
     expect(DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL.match(/expires_at < now\(\)/g)).toHaveLength(2);
     expect(DELETE_EXPIRED_LOGIN_ATTEMPTS_SQL).not.toMatch(/mfa_|reset_/);
   });
 
   it.each(AUTH_CLEANUP_TASKS)("%s sem retenção definida: não executa, é informada; as outras seguem", async (task) => {
-    const w = world({ login_attempts: 3, mfa_challenges: 3, mfa_abandoned_enrollments: 3 });
+    const w = world({ login_attempts: 3, mfa_reset_attempts: 3, mfa_challenges: 3, mfa_abandoned_enrollments: 3 });
     const summary = await w.run({ retention: { ...AUTH_CLEANUP_RETENTION, [task]: null } });
     expect(summary.status).toBe("incomplete");
     expect(authCleanupExitCode(summary)).toBe(2);
@@ -109,20 +115,21 @@ describe("retenções", () => {
 
   it("abaixo do mínimo documentado → tarefa falha sem apagar", async () => {
     const w = world({ mfa_challenges: 3, mfa_abandoned_enrollments: 3 });
-    const summary = await w.run({ retention: { login_attempts: 0, mfa_challenges: 0, mfa_abandoned_enrollments: 6 } });
-    expect(summary.tasks.map((item) => item.status)).toEqual(["completed", "failed", "failed"]);
+    const summary = await w.run({ retention: { login_attempts: 0, mfa_reset_attempts: 7, mfa_challenges: 1, mfa_abandoned_enrollments: 6 } });
+    expect(summary.tasks.map((item) => item.status)).toEqual(["completed", "completed", "failed", "failed"]);
     expect(w.left).toMatchObject({ mfa_challenges: 3, mfa_abandoned_enrollments: 3 });
   });
 });
 
 describe("lotes", () => {
   it("uma transação por lote até esgotar; repetir não encontra nada", async () => {
-    const w = world({ login_attempts: 25, mfa_challenges: 20, mfa_abandoned_enrollments: 1 });
+    const w = world({ login_attempts: 25, mfa_reset_attempts: 12, mfa_challenges: 20, mfa_abandoned_enrollments: 1 });
     const summary = await w.run();
     expect(summary).toEqual({
       status: "completed",
       tasks: [
         { task: "login_attempts", status: "completed", deleted: 25, batches: 3 },
+        { task: "mfa_reset_attempts", status: "completed", deleted: 12, batches: 2 },
         { task: "mfa_challenges", status: "completed", deleted: 20, batches: 2 },
         { task: "mfa_abandoned_enrollments", status: "completed", deleted: 1, batches: 1 },
       ],
@@ -134,7 +141,7 @@ describe("lotes", () => {
 
   it.each(AUTH_CLEANUP_TASKS)("%s: falha no segundo lote mantém e conta só o primeiro; as outras tarefas seguem; a próxima execução termina", async (task) => {
     let failing = true;
-    const w = world({ login_attempts: 15, mfa_challenges: 15, mfa_abandoned_enrollments: 15 }, { failOn: (sql, call) => failing && sql === TASK_SQL[task] && call === 2 });
+    const w = world({ login_attempts: 15, mfa_reset_attempts: 15, mfa_challenges: 15, mfa_abandoned_enrollments: 15 }, { failOn: (sql, call) => failing && sql === TASK_SQL[task] && call === 2 });
     const summary = await w.run();
     expect(authCleanupExitCode(summary)).toBe(2);
     for (const item of summary.tasks) {
@@ -175,7 +182,7 @@ describe("concorrência", () => {
     const w = world({ login_attempts: 25, mfa_challenges: 5 });
     w.state.afterCommit = () => void (w.state.lost = true);
     const summary = await w.run();
-    expect(summary.tasks.map((item) => [item.status, item.deleted])).toEqual([["failed", 10], ["not_run", 0], ["not_run", 0]]);
+    expect(summary.tasks.map((item) => [item.status, item.deleted])).toEqual([["failed", 10], ["not_run", 0], ["not_run", 0], ["not_run", 0]]);
     expect(w.state.transactions).toBe(1);
     expect(authCleanupExitCode(summary)).toBe(2);
   });

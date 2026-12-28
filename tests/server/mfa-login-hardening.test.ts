@@ -417,15 +417,15 @@ describe("purgeExpiredChallenges (lotes, sem banco)", () => {
     expect(deleteBatch).toHaveBeenCalledTimes(2);
   });
 
-  it("valida retenção (mínimo 1 dia) e lote (1 a 1000) antes de tocar no banco", async () => {
+  it("valida retenção (mínimo 2 dias, as 48 h do banco) e lote (1 a 1000) antes de tocar no banco", async () => {
     const { db, transaction } = fakeDb();
-    expect(MFA_CHALLENGE_MIN_RETENTION_DAYS).toBe(1);
-    for (const retentionDays of [0, -1, 1.5, 100_000]) await expect(purgeExpiredChallenges({ db, retentionDays })).rejects.toThrow(RangeError);
+    expect(MFA_CHALLENGE_MIN_RETENTION_DAYS).toBe(2);
+    for (const retentionDays of [0, -1, 1, 1.5, 2.5, 100_000]) await expect(purgeExpiredChallenges({ db, retentionDays })).rejects.toThrow(RangeError);
     for (const batchSize of [0, 1001, 2.5]) await expect(purgeExpiredChallenges({ db, batchSize })).rejects.toThrow(RangeError);
     expect(transaction).not.toHaveBeenCalled();
     const deleteBatch = vi.fn(async () => 0);
-    expect(await purgeExpiredChallenges({ db, retentionDays: 1, batchSize: 1, deleteBatch })).toEqual({ retentionDays: 1, deleted: 0 });
-    expect(deleteBatch).toHaveBeenCalledWith(expect.anything(), { retentionMs: DAY_MS, limit: 1 });
+    expect(await purgeExpiredChallenges({ db, retentionDays: 2, batchSize: 1, deleteBatch })).toEqual({ retentionDays: 2, deleted: 0 });
+    expect(deleteBatch).toHaveBeenCalledWith(expect.anything(), { retentionMs: 2 * DAY_MS, limit: 1 });
   });
 });
 
