@@ -33,10 +33,18 @@ const grantsTo = (sql: string, verb: "GRANT" | "REVOKE") =>
   );
 
 describe("privilégios do papel da manutenção (torres_maintenance)", () => {
-  it("só a migration da P1.6.8 concede a torres_maintenance, e exatamente o mínimo", async () => {
+  it("só as migrations da P1.6.8 e das emissões de laudo (Bloco 4A) concedem a torres_maintenance, e exatamente o mínimo", async () => {
     const all = await migrations();
     const granting = all.filter(({ up }) => /TO torres_maintenance\b/i.test(up)).map(({ name }) => name);
-    expect(granting).toEqual(["20261224090000000_add-vistoria-photo-maintenance"]);
+    expect(granting).toEqual(["20261224090000000_add-vistoria-photo-maintenance", "20261228120000000_create-vistoria-laudo-emissions"]);
+    // Bloco 4A: identificação e integridade dos laudos, sem número, código, digest ou autor; só o controle das emissões.
+    const emissions = all.find(({ name }) => name === granting[1])!;
+    expect(grantsTo(emissions.up, "GRANT")).toEqual([
+      "SELECT (id, tenant_id, inspection_id, object_key, state, created_at, file_status, file_checked_at, check_attempts, next_check_at, last_failure) ON vistoria.inspection_laudo_emissions",
+      "UPDATE (state, file_status, file_checked_at, check_attempts, next_check_at, last_failure) ON vistoria.inspection_laudo_emissions",
+      "SELECT (id, tenant_id, object_key, size_bytes, sha256) ON vistoria.inspection_laudos",
+    ]);
+    expect(grantsTo(emissions.down, "REVOKE").sort()).toEqual(grantsTo(emissions.up, "GRANT").sort());
     const migration = all.find(({ name }) => name === granting[0])!;
     expect(grantsTo(migration.up, "GRANT")).toEqual([
       "USAGE ON SCHEMA tenancy, vistoria",

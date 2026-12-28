@@ -1,0 +1,2 @@
+# Certificado entregue por arquivo (segredos proxy_tls_cert e proxy_tls_key).
+tls /run/secrets/proxy_tls_cert /run/secrets/proxy_tls_key

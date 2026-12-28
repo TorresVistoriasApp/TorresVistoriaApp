@@ -474,6 +474,15 @@ describe("TorresAuthProvider renderizado (react-dom/server: contexto, sem efeito
     expect(markup).not.toMatch(/<form|<input|senha|password|initializing/i);
   });
 
+  it("indicador de desenvolvimento não aparece em produção", () => {
+    vi.stubEnv("PROD", true);
+    try {
+      expect(renderToStaticMarkup(createElement(TorresAuthDevStatus))).toBe("");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("useTorresAuth fora do provider → erro", () => {
     function Orphan() {
       useTorresAuth();

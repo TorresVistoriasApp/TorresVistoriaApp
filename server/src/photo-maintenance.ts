@@ -3,7 +3,9 @@ import { MaintenanceRoleRejectedError, verifyMaintenanceDatabaseRole } from "./i
 import { createPostgresDatabase, tlsOptions } from "./infra/database/postgres.ts";
 import { createSessionAdvisoryLock } from "./infra/database/session-advisory-lock.ts";
 import { sanitizeLogObject, serializeError } from "./infra/logging/sanitize.ts";
+import { installJobStop } from "./infra/process/job-stop.ts";
 import { createR2PhotoStorage } from "./infra/storage/r2-photo-storage.ts";
+import { LAUDO_RECONCILIATION_LOCK_KEY, laudoReconciliationExitCode, runLaudoReconciliation } from "./modules/vistoria/laudos/laudo-reconciliation.ts";
 import {
   PHOTO_MAINTENANCE_LOCK_KEY,
   runPhotoMaintenance,
@@ -12,7 +14,8 @@ import {
 } from "./modules/vistoria/photos/photo-maintenance.ts";
 
 /**
- * Manutenção do armazenamento de fotos (P1.6.8): UMA execução por chamada, para um agendador externo
+ * Manutenção do armazenamento: limpeza das fotos (P1.6.8) e, em seguida, conciliação dos PDFs de laudo
+ * (laudo-reconciliation.ts, que nunca apaga). UMA execução por chamada, para um agendador externo
  * (cron do servidor, systemd timer, job do orquestrador) ou execução manual. Nenhuma rota HTTP dispara isto.
  *
  *   node --env-file-if-exists=.env src/photo-maintenance.ts      (desenvolvimento: npm run maintenance:photos)
@@ -21,14 +24,18 @@ import {
  * Ambiente (ver server/.env.example): MAINTENANCE_DATABASE_URL (login membro de torres_maintenance; nunca a
  * DATABASE_URL da API nem a MIGRATION_DATABASE_URL), MAINTENANCE_DATABASE_TLS, R2_* e PHOTO_CLEANUP_*.
  *
- * Saída: uma linha JSON por evento (stdout), a última com o resumo (`PHOTO_CLEANUP_FINISHED`). Código de saída:
+ * Saída: uma linha JSON por evento, com os resumos `PHOTO_CLEANUP_FINISHED` e `LAUDO_RECONCILIATION_FINISHED`.
+ * SIGTERM, SIGINT ou 15 minutos de execução: termina o item em andamento e para (job-stop.ts). Código de saída:
  *   0 → concluída, ou outra execução já estava em andamento (`skipped`);
  *   1 → não executou (configuração inválida, papel recusado, banco indisponível);
- *   2 → interrompida (armazenamento recusou/indisponível, falha no banco, trava perdida): nova execução
- *       retoma do ponto em que parou.
+ *   2 → interrompida (armazenamento recusou/indisponível, falha no banco, trava perdida, parada pedida): nova
+ *       execução retoma do ponto em que parou; ou há laudo emitido sem o PDF íntegro (restaurar do backup).
  *
  * Único ponto, além de main.ts e migrate.ts, que lê `process.env`.
  */
+
+/** Cada PDF íntegro é conferido de novo a cada 30 dias. */
+const LAUDO_FILE_RECHECK_SECONDS = 30 * 86_400;
 
 function write(level: "info" | "warn" | "error", object: Record<string, unknown>, message: string): void {
   const entry = { level, time: new Date().toISOString(), service: `${SERVICE_NAME}-photo-maintenance`, msg: message, ...(sanitizeLogObject(object) as Record<string, unknown>) };
@@ -42,12 +49,13 @@ const logger: PhotoMaintenanceLogger = {
 };
 
 async function run(config: PhotoMaintenanceConfig): Promise<number> {
+  const stop = installJobStop({ onStop: (reason) => logger.warn({ code: "PHOTO_CLEANUP_STOP_REQUESTED", reason }, "parada da manutenção pedida") });
   const db = createPostgresDatabase(config.database, { logger: { error: (object, message) => logger.error(object, message) } });
   try {
     const verdict = await verifyMaintenanceDatabaseRole(db);
     if (!verdict.ok) throw new MaintenanceRoleRejectedError(verdict.reasons);
-    const lock = createSessionAdvisoryLock({
-      key: PHOTO_MAINTENANCE_LOCK_KEY,
+    const lockFor = (key: string) => createSessionAdvisoryLock({
+      key,
       clientConfig: {
         connectionString: config.database.url.reveal(),
         connectionTimeoutMillis: config.database.connectTimeoutMs,
@@ -56,8 +64,9 @@ async function run(config: PhotoMaintenanceConfig): Promise<number> {
         ssl: tlsOptions(config.database),
       },
     });
+    const storage = createR2PhotoStorage({ config: config.storage });
     const summary = await runPhotoMaintenance(
-      { db, storage: createR2PhotoStorage({ config: config.storage }), lock, logger },
+      { db, storage, lock: lockFor(PHOTO_MAINTENANCE_LOCK_KEY), logger, stopRequested: stop.requested },
       {
         batchSize: config.batchSize,
         maxAttempts: config.maxAttempts,
@@ -66,8 +75,13 @@ async function run(config: PhotoMaintenanceConfig): Promise<number> {
         retryMaxSeconds: config.retryMaxSeconds,
       },
     );
-    return photoMaintenanceExitCode(summary);
+    const laudos = await runLaudoReconciliation(
+      { db, storage, lock: lockFor(LAUDO_RECONCILIATION_LOCK_KEY), logger, stopRequested: stop.requested },
+      { batchSize: config.batchSize, recheckSeconds: LAUDO_FILE_RECHECK_SECONDS },
+    );
+    return Math.max(photoMaintenanceExitCode(summary), laudoReconciliationExitCode(laudos));
   } finally {
+    stop.dispose();
     await db.close();
   }
 }

@@ -187,6 +187,15 @@ describe("concorrência", () => {
     expect(authCleanupExitCode(summary)).toBe(2);
   });
 
+  it("parada pedida: termina o lote em andamento, não começa outro e sai com 2", async () => {
+    const w = world({ login_attempts: 25, mfa_challenges: 5 });
+    let stop = false;
+    w.state.afterCommit = () => void (stop = true);
+    const summary = await w.run({ stopRequested: () => stop });
+    expect(summary.tasks.map((item) => [item.status, item.deleted])).toEqual([["failed", 10], ["not_run", 0], ["not_run", 0], ["not_run", 0]]);
+    expect([w.state.transactions, w.state.released, authCleanupExitCode(summary)]).toEqual([1, 1, 2]);
+  });
+
   it("chave própria, diferente das outras rotinas", () => {
     expect(new Set([AUTH_CLEANUP_LOCK_KEY, PHOTO_MAINTENANCE_LOCK_KEY, "7241865325823964"]).size).toBe(3);
   });

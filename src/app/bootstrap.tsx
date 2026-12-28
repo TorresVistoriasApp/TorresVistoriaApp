@@ -6,25 +6,8 @@ import { renderConfigError } from "@/app/config-error-screen";
 import { getMissingProductionEnvVars, validateEnv } from "@/config/env";
 import { registerDraftSessionData } from "@/modules/torres-vistoria/draft/register-session-data";
 import { bootstrapIntegrations } from "@/infra/integrations/bootstrap";
-import { clearChunkReloadFlag, reloadOnceOnChunkLoadError } from "@/shared/lib/chunk-load-recovery";
+import { clearChunkReloadFlag, installChunkRecovery } from "@/shared/lib/chunk-load-recovery";
 import "@/styles/globals.css";
-
-/**
- * Um deploy novo apaga os chunks antigos; uma aba aberta desde antes tenta
- * baixá-los e quebra. Recarregar uma única vez resolve sem loop de reload.
- */
-function installChunkRecovery() {
-  window.addEventListener("vite:preloadError", (event) => {
-    event.preventDefault();
-    reloadOnceOnChunkLoadError(event.payload);
-  });
-
-  window.addEventListener("unhandledrejection", (event) => {
-    if (reloadOnceOnChunkLoadError(event.reason)) {
-      event.preventDefault();
-    }
-  });
-}
 
 export function bootstrap() {
   if (typeof window !== "undefined") {

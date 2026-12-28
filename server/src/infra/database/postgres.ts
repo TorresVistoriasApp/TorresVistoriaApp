@@ -92,6 +92,24 @@ export class DatabaseQueryError extends Error {
   }
 }
 
+/**
+ * O COMMIT foi enviado e a resposta não chegou (ou não diz o que houve): a transação pode ter sido confirmada ou
+ * não. Quem chama NUNCA pode supor rollback nem desfazer efeitos externos (ex.: apagar um arquivo) sem conferir antes.
+ * Todo outro erro de `transaction` significa "comprovadamente não confirmada".
+ */
+export class DatabaseCommitUncertainError extends DatabaseUnavailableError {
+  constructor(sqlState?: string) {
+    super("resultado do COMMIT desconhecido", sqlState);
+    this.name = "DatabaseCommitUncertainError";
+  }
+}
+
+/**
+ * SQLSTATE com que o servidor RECUSA o COMMIT (restrição adiada, conflito de serialização...): transação desfeita.
+ * 40003 (resultado desconhecido) e qualquer outro caso ficam como incertos.
+ */
+const COMMIT_REFUSED_SQL_STATE = /^(22|23|25|40(?!003)|P0)/;
+
 export type DatabaseTransactionErrorCode =
   /** `tx.query` depois do fim da transação. */
   | "DATABASE_TRANSACTION_CLOSED"
@@ -166,6 +184,9 @@ export interface PoolClientLike {
   query(config: QueryConfig): Promise<QueryResult>;
   /** Com erro (ou `true`), o pool descarta a conexão em vez de reaproveitá-la. */
   release(error?: Error | boolean): void;
+  /** Ausentes só nos dublês de teste. */
+  on?(event: "error", listener: (error: Error) => void): unknown;
+  off?(event: "error", listener: (error: Error) => void): unknown;
 }
 
 /** Subconjunto do `pg.Pool` usado aqui; permite pool falso nos testes. */
@@ -360,15 +381,29 @@ export function createPostgresDatabase(config: DatabaseConfig, options: CreateDa
       throw new DatabaseUnavailableError("health check timeout");
     }
 
+    const unguard = guardReserved(client);
     try {
       // O próprio driver aplica o restante do prazo à consulta.
       await client.query({ text: "SELECT 1", query_timeout: remaining });
+      unguard();
       client.release();
     } catch (error) {
       // Conexão que falhou ou estourou o prazo pode estar inconsistente: descarta.
+      unguard();
       client.release(error instanceof Error ? error : true);
       throw toDatabaseError(error);
     }
+  }
+
+  /**
+   * Ouve `error` enquanto a conexão está reservada. O `pg-pool` só ouve as ociosas: sem isto, uma conexão que cai
+   * no meio de uma transação vira exceção não tratada e derruba o processo. A consulta em andamento (ou a próxima)
+   * já falha por conta própria. Devolve quem deixa de ouvir, para chamar logo antes de `release`.
+   */
+  function guardReserved(client: PoolClientLike): () => void {
+    const listener = (error: Error) => options.logger.error({ err: toDatabaseError(error) }, "postgres reserved connection error");
+    client.on?.("error", listener);
+    return () => void client.off?.("error", listener);
   }
 
   /** ROLLBACK após falha. Se o próprio ROLLBACK falhar, registra (sanitizado) e devolve false. */
@@ -403,6 +438,7 @@ export function createPostgresDatabase(config: DatabaseConfig, options: CreateDa
       throw toDatabaseError(error);
     }
 
+    const unguard = guardReserved(client);
     const state: TransactionState = { active: true, failed: false };
     /** Consultas da transação ainda em andamento (inclusive as que o callback não aguardou). */
     const pending = new Set<Promise<unknown>>();
@@ -467,15 +503,17 @@ export function createPostgresDatabase(config: DatabaseConfig, options: CreateDa
       try {
         commit = await client.query({ text: "COMMIT" });
       } catch (error) {
-        // Resultado do COMMIT incerto (ex.: rede): a conexão não volta ao pool.
+        // A conexão não volta ao pool. Só a recusa explícita do servidor prova que nada foi confirmado.
         discard = true;
-        throw toDatabaseError(error);
+        const state = sqlStateOf(error);
+        throw state !== undefined && COMMIT_REFUSED_SQL_STATE.test(state) ? toDatabaseError(error) : new DatabaseCommitUncertainError(state);
       }
       // Última defesa: o servidor respondeu ROLLBACK ao COMMIT (transação já abortada).
       if (commit.command === "ROLLBACK") throw new DatabaseTransactionError("DATABASE_TRANSACTION_ABORTED");
       return result;
     } finally {
       state.active = false;
+      unguard();
       if (discard) client.release(true);
       else client.release();
     }

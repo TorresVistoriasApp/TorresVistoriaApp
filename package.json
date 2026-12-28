@@ -12,6 +12,7 @@
     "supabase:cli": "node scripts/supabase-with-config-env.mjs",
     "supabase:preflight": "node scripts/supabase-preflight.mjs",
     "build": "node scripts/run-build-guard.mjs",
+    "build:torres": "node scripts/build-torres.mjs",
     "lint": "eslint .",
     "lint:architecture": "node scripts/check-boundaries.mjs",
     "typecheck": "tsc -b --noEmit",

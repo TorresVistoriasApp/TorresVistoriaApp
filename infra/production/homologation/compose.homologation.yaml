@@ -1,0 +1,25 @@
+# Somente homologação local (homologate.mjs). Acrescenta um R2 simulado e fecha a saída para a internet.
+services:
+  r2:
+    image: torres/operations:${TORRES_RELEASE}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: [node, /homologation/fake-r2.mjs]
+    environment:
+      R2_BUCKET: ${R2_BUCKET}
+    volumes:
+      - ./homologation/fake-r2.mjs:/homologation/fake-r2.mjs:ro
+      - ${TORRES_SECRETS_DIR}:/homologation/secrets:ro
+    networks:
+      egress:
+        aliases: [r2.torres.test]
+    mem_limit: 256m
+  api: &trust-fake-r2
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/secrets/db_ca_cert
+  photo-maintenance: *trust-fake-r2
+networks:
+  egress:
+    internal: true

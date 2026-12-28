@@ -1,0 +1,256 @@
+# Produção da Torres Vistoria num único servidor (docs/backend-production-infra.md).
+# Independente do ambiente local (infra/postgres). Nenhum valor real fica aqui: as variáveis vêm de um arquivo fora do
+# repositório (modelo: production.env.sample) e os segredos, de arquivos em TORRES_SECRETS_DIR.
+#
+#   docker compose --env-file /etc/torres/production.env -f infra/production/compose.yaml <comando>
+#
+# Só o proxy publica portas. `web` e `data` não têm saída para a internet.
+name: ${TORRES_PROJECT:-torres-production}
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pull_policy: never
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-server-env: &server-env
+  NODE_ENV: production
+  # Só arquivos temporários do processo; o container é somente leitura.
+  TMPDIR: /tmp
+
+services:
+  proxy:
+    <<: *hardening
+    image: torres/proxy:${TORRES_RELEASE:?defina TORRES_RELEASE}
+    restart: unless-stopped
+    stop_grace_period: 120s
+    environment:
+      TORRES_SITE_ADDRESS: ${TORRES_SITE_ADDRESS:?defina TORRES_SITE_ADDRESS}
+      TORRES_TLS_MODE: ${TORRES_TLS_MODE:-files}
+      TORRES_ACME_EMAIL: ${TORRES_ACME_EMAIL:-}
+    ports:
+      - "${TORRES_HTTP_BIND:-0.0.0.0:80}:8080"
+      - "${TORRES_HTTPS_BIND:-0.0.0.0:443}:8443"
+    networks:
+      edge:
+      web:
+        ipv4_address: ${TORRES_PROXY_IP:-172.30.60.2}
+    volumes:
+      - caddy_data:/data
+    tmpfs: ["/config:uid=10002,gid=10002,mode=0700", "/tmp:uid=10002,gid=10002,mode=0700"]
+    secrets: [proxy_tls_cert, proxy_tls_key]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2020/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    cpus: ${TORRES_PROXY_CPUS:-1}
+    mem_limit: ${TORRES_PROXY_MEMORY:-256m}
+    pids_limit: 200
+
+  # Uma instância só: parte dos limites de requisição fica na memória do processo.
+  api:
+    <<: *hardening
+    image: torres/api:${TORRES_RELEASE}
+    restart: unless-stopped
+    # Laudo leva até 90 s: a API tem 100 s para terminar o que começou, e o Docker espera 120 s.
+    stop_grace_period: 120s
+    environment:
+      <<: *server-env
+      API_SHUTDOWN_TIMEOUT_MS: 100000
+      # Confia no X-Forwarded-For só do endereço fixo do proxy na rede `web`.
+      API_TRUST_PROXY: ${TORRES_PROXY_IP:-172.30.60.2}
+      API_LOG_LEVEL: ${API_LOG_LEVEL:-info}
+      AUTH_VISTORIA_ORIGINS: ${AUTH_VISTORIA_ORIGINS:?defina AUTH_VISTORIA_ORIGINS}
+      DATABASE_URL_FILE: /run/secrets/database_url
+      DATABASE_TLS: verify
+      DATABASE_TLS_CA_FILE: /run/secrets/db_ca_cert
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      AUTH_RATE_LIMIT_HMAC_KEY_FILE: /run/secrets/auth_rate_limit_hmac_key
+      MFA_ENCRYPTION_KEYS_FILE: /run/secrets/mfa_encryption_keys
+      MFA_ENCRYPTION_KEY_VERSION: ${MFA_ENCRYPTION_KEY_VERSION:?defina MFA_ENCRYPTION_KEY_VERSION}
+      MFA_RECOVERY_HMAC_KEYS_FILE: /run/secrets/mfa_recovery_hmac_keys
+      MFA_RECOVERY_HMAC_KEY_VERSION: ${MFA_RECOVERY_HMAC_KEY_VERSION:?defina MFA_RECOVERY_HMAC_KEY_VERSION}
+      R2_ENDPOINT: ${R2_ENDPOINT:?defina R2_ENDPOINT}
+      R2_BUCKET: ${R2_BUCKET:?defina R2_BUCKET}
+      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2_api_access_key_id
+      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2_api_secret_access_key
+    networks: [web, data, egress]
+    tmpfs: ["/tmp:uid=10001,gid=10001,mode=0700,size=64m"]
+    secrets:
+      - database_url
+      - db_ca_cert
+      - auth_rate_limit_hmac_key
+      - mfa_encryption_keys
+      - mfa_recovery_hmac_keys
+      - r2_api_access_key_id
+      - r2_api_secret_access_key
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, node, /app/healthcheck.mjs]
+      interval: 20s
+      timeout: 8s
+      retries: 3
+      start_period: 30s
+    cpus: ${TORRES_API_CPUS:-1.5}
+    mem_limit: ${TORRES_API_MEMORY:-1g}
+    pids_limit: 200
+
+  postgres:
+    <<: *hardening
+    init: false
+    image: torres/postgres:${TORRES_RELEASE}
+    restart: unless-stopped
+    stop_grace_period: 120s
+    environment:
+      TORRES_PG_SHARED_BUFFERS: ${TORRES_PG_SHARED_BUFFERS:-256MB}
+      TORRES_PG_EFFECTIVE_CACHE: ${TORRES_PG_EFFECTIVE_CACHE:-768MB}
+    networks:
+      data:
+        aliases: ["${TORRES_DB_HOST:-db.torres.internal}"]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - pg_socket:/var/run/postgresql
+    tmpfs: ["/run/torres-tls:uid=999,gid=999,mode=0700,size=1m", "/tmp:uid=999,gid=999,mode=0700,size=64m"]
+    secrets: [db_server_cert, db_server_key]
+    healthcheck:
+      test: [CMD, psql, -XAtq, -U, postgres, -d, torres, -c, "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    shm_size: 256m
+    cpus: ${TORRES_PG_CPUS:-1.5}
+    mem_limit: ${TORRES_PG_MEMORY:-1g}
+    pids_limit: 200
+
+  # --- Sob demanda: `docker compose ... run --rm <serviço>` ---
+
+  # Papéis e banco. Sem rede: fala com o PostgreSQL pelo socket.
+  db-provision:
+    <<: *hardening
+    image: torres/postgres:${TORRES_RELEASE}
+    profiles: [ops]
+    network_mode: none
+    entrypoint: [provision-roles.sh]
+    command: []
+    volumes: ["pg_socket:/var/run/postgresql"]
+    tmpfs: ["/tmp:uid=999,gid=999,mode=0700,size=1m"]
+    secrets: [migration_database_url, database_url, maintenance_database_url, auth_cleanup_database_url]
+    mem_limit: 128m
+    pids_limit: 50
+
+  # Migrations: `run --rm migrations` (status) ou `run --rm migrations node dist/migrate-remote.js up --plan <id>`.
+  migrations: &operations
+    <<: *hardening
+    image: torres/operations:${TORRES_RELEASE}
+    profiles: [ops]
+    environment: &operations-env
+      <<: *server-env
+      MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
+      MIGRATION_DATABASE_TLS: verify
+      MIGRATION_DATABASE_TLS_CA_FILE: /run/secrets/db_ca_cert
+      MIGRATION_EXPECTED_HOST: ${TORRES_DB_HOST:-db.torres.internal}
+      MIGRATION_EXPECTED_PORT: 5432
+      MIGRATION_EXPECTED_DATABASE: torres
+    networks: [data]
+    tmpfs: ["/tmp:uid=10001,gid=10001,mode=0700,size=16m"]
+    secrets: [migration_database_url, db_ca_cert]
+    mem_limit: 512m
+    pids_limit: 100
+
+  # Administração: `run --rm admin node dist/admin-remote.js <comando>`, num terminal interativo.
+  admin:
+    <<: *operations
+    environment:
+      <<: *operations-env
+      MFA_ENCRYPTION_KEYS_FILE: /run/secrets/mfa_encryption_keys
+      MFA_ENCRYPTION_KEY_VERSION: ${MFA_ENCRYPTION_KEY_VERSION}
+      AUTH_RATE_LIMIT_HMAC_KEY_FILE: /run/secrets/auth_rate_limit_hmac_key
+    command: [node, dist/admin-remote.js, status]
+    secrets: [migration_database_url, db_ca_cert, mfa_encryption_keys, auth_rate_limit_hmac_key]
+
+  # Periódicos: chamados pelas unidades em infra/production/systemd.
+  auth-cleanup:
+    <<: *hardening
+    image: torres/api:${TORRES_RELEASE}
+    profiles: [jobs]
+    command: [node, dist/auth-cleanup.js]
+    stop_grace_period: 45s
+    environment:
+      <<: *server-env
+      AUTH_CLEANUP_DATABASE_URL_FILE: /run/secrets/auth_cleanup_database_url
+      AUTH_CLEANUP_DATABASE_TLS: verify
+      AUTH_CLEANUP_DATABASE_TLS_CA_FILE: /run/secrets/db_ca_cert
+    networks: [data]
+    secrets: [auth_cleanup_database_url, db_ca_cert]
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 50
+
+  photo-maintenance:
+    <<: *hardening
+    image: torres/api:${TORRES_RELEASE}
+    profiles: [jobs]
+    command: [node, dist/photo-maintenance.js]
+    stop_grace_period: 45s
+    environment:
+      <<: *server-env
+      MAINTENANCE_DATABASE_URL_FILE: /run/secrets/maintenance_database_url
+      MAINTENANCE_DATABASE_TLS: verify
+      MAINTENANCE_DATABASE_TLS_CA_FILE: /run/secrets/db_ca_cert
+      R2_ENDPOINT: ${R2_ENDPOINT}
+      R2_BUCKET: ${R2_BUCKET}
+      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2_maintenance_access_key_id
+      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2_maintenance_secret_access_key
+    networks: [data, egress]
+    secrets: [maintenance_database_url, db_ca_cert, r2_maintenance_access_key_id, r2_maintenance_secret_access_key]
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 50
+
+networks:
+  # Entrada: só o proxy.
+  edge:
+  # Proxy ↔ API. Faixa fixa porque a API confia num endereço, não numa rede. Os endereços automáticos saem de outra parte
+  # dela: sem isso, num reinício outro container poderia ocupar o do proxy.
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${TORRES_WEB_SUBNET:-172.30.60.0/28}
+          ip_range: ${TORRES_WEB_DYNAMIC_RANGE:-172.30.60.8/29}
+  # API e processos ↔ PostgreSQL.
+  data:
+    internal: true
+  # Saída para o R2.
+  egress:
+
+volumes:
+  pg_data:
+  pg_socket:
+  caddy_data:
+
+secrets:
+  proxy_tls_cert: { file: "${TORRES_SECRETS_DIR:?defina TORRES_SECRETS_DIR}/proxy_tls_cert" }
+  proxy_tls_key: { file: "${TORRES_SECRETS_DIR}/proxy_tls_key" }
+  db_ca_cert: { file: "${TORRES_SECRETS_DIR}/db_ca_cert" }
+  db_server_cert: { file: "${TORRES_SECRETS_DIR}/db_server_cert" }
+  db_server_key: { file: "${TORRES_SECRETS_DIR}/db_server_key" }
+  migration_database_url: { file: "${TORRES_SECRETS_DIR}/migration_database_url" }
+  database_url: { file: "${TORRES_SECRETS_DIR}/database_url" }
+  maintenance_database_url: { file: "${TORRES_SECRETS_DIR}/maintenance_database_url" }
+  auth_cleanup_database_url: { file: "${TORRES_SECRETS_DIR}/auth_cleanup_database_url" }
+  auth_rate_limit_hmac_key: { file: "${TORRES_SECRETS_DIR}/auth_rate_limit_hmac_key" }
+  mfa_encryption_keys: { file: "${TORRES_SECRETS_DIR}/mfa_encryption_keys" }
+  mfa_recovery_hmac_keys: { file: "${TORRES_SECRETS_DIR}/mfa_recovery_hmac_keys" }
+  r2_api_access_key_id: { file: "${TORRES_SECRETS_DIR}/r2_api_access_key_id" }
+  r2_api_secret_access_key: { file: "${TORRES_SECRETS_DIR}/r2_api_secret_access_key" }
+  r2_maintenance_access_key_id: { file: "${TORRES_SECRETS_DIR}/r2_maintenance_access_key_id" }
+  r2_maintenance_secret_access_key: { file: "${TORRES_SECRETS_DIR}/r2_maintenance_secret_access_key" }

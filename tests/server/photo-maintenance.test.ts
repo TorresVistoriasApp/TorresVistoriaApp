@@ -176,8 +176,8 @@ function createWorld(tenantCount = 2) {
     },
   };
 
-  const run = (settings: Partial<PhotoMaintenanceSettings> = {}, extra: { lock?: SessionAdvisoryLock } = {}) =>
-    runPhotoMaintenance({ db: db as unknown as PhotoMaintenanceDeps["db"], storage, lock: extra.lock ?? lock, logger, random: () => 0, now: () => clock }, { ...SETTINGS, ...settings });
+  const run = (settings: Partial<PhotoMaintenanceSettings> = {}, extra: { lock?: SessionAdvisoryLock; stopRequested?: () => boolean } = {}) =>
+    runPhotoMaintenance({ db: db as unknown as PhotoMaintenanceDeps["db"], storage, lock: extra.lock ?? lock, logger, random: () => 0, now: () => clock, ...(extra.stopRequested ? { stopRequested: extra.stopRequested } : {}) }, { ...SETTINGS, ...settings });
 
   return {
     tenants,
@@ -399,6 +399,16 @@ describe("rotina de manutenção das fotos (banco simulado)", () => {
     const summary = await world.run();
     expect(summary).toMatchObject({ status: "aborted", abortReason: "lock_lost", claimed: PHOTO_MAINTENANCE_CHUNK, purged: PHOTO_MAINTENANCE_CHUNK });
     expect(world.lockState.held).toBe(false);
+  });
+
+  it("parada pedida no meio: não começa outro arquivo, solta a trava e sai com 2; nada se perde", async () => {
+    const world = createWorld(1);
+    for (let index = 0; index < 3; index += 1) world.putObject(world.add(world.tenants[0]!, "deleted"));
+    const summary = await world.run({}, { stopRequested: () => world.storage.objects.size < 3 });
+    expect(summary).toMatchObject({ status: "aborted", abortReason: "interrupted", purged: 1 });
+    expect([world.storage.objects.size, world.lockState.held, photoMaintenanceExitCode(summary)]).toEqual([2, false, 2]);
+    world.advance(60 * MINUTE);
+    expect(await world.run()).toMatchObject({ status: "completed", purged: 2 });
   });
 
   it("isolamento: cada empresa na sua transação, com o próprio contexto; nada de uma empresa no contexto de outra", async () => {

@@ -15,7 +15,7 @@ interface ImportMetaEnv {
   readonly VITE_TORRES_API_BASE_URL?: string;
   /**
    * Provedor de autenticação (P1.4.3.4a): ausente ou qualquer valor ≠ "torres"
-   * = "supabase" (padrão). "torres" só fora de build de produção.
+   * = "supabase" (padrão). "torres" só no desenvolvimento ou em npm run build:torres.
    */
   readonly VITE_AUTH_PROVIDER?: string;
   readonly VITE_APP_NAME?: string;

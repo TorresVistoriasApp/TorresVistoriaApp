@@ -40,6 +40,26 @@ export const INSERT_LAUDO_SQL = `INSERT INTO vistoria.inspection_laudos
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
   RETURNING ${LAUDO_COLUMNS}`;
 
+/** Emissão, gravada antes do PDF. $1 empresa · $2 laudo · $3 vistoria · $4 chave · $5 conta. */
+export const INSERT_LAUDO_EMISSION_SQL = `INSERT INTO vistoria.inspection_laudo_emissions
+  (tenant_id, id, inspection_id, object_key, requested_by_account_id)
+  VALUES ($1, $2, $3, $4, $5)`;
+
+/** Bloqueia a emissão pendente até o fim da transação que emite o laudo. $1 empresa · $2 laudo. */
+export const LOCK_LAUDO_EMISSION_SQL =
+  "SELECT id FROM vistoria.inspection_laudo_emissions WHERE tenant_id = $1 AND id = $2 AND state = 'pending' FOR UPDATE";
+
+/**
+ * Estado apurado. Sem linha: quem emite ainda a mantém bloqueada (resultado desconhecido). `pending` com o bloqueio
+ * obtido: a transação da emissão terminou sem confirmar. $1 empresa · $2 laudo.
+ */
+export const READ_LAUDO_EMISSION_SQL =
+  "SELECT state FROM vistoria.inspection_laudo_emissions WHERE tenant_id = $1 AND id = $2 FOR UPDATE SKIP LOCKED";
+
+/** Resultado apurado (o gatilho confere com o laudo). $1 empresa · $2 laudo · $3 estado. */
+export const SETTLE_LAUDO_EMISSION_SQL =
+  "UPDATE vistoria.inspection_laudo_emissions SET state = $3 WHERE tenant_id = $1 AND id = $2 AND state = 'pending' RETURNING id";
+
 export const LAUDO_REPOSITORY_SQL: readonly string[] = Object.freeze([
   GET_ASSESSMENT_SQL,
   INSERT_ASSESSMENT_SQL,
@@ -47,6 +67,10 @@ export const LAUDO_REPOSITORY_SQL: readonly string[] = Object.freeze([
   GET_LAUDO_SQL,
   TRANSACTION_NOW_SQL,
   INSERT_LAUDO_SQL,
+  INSERT_LAUDO_EMISSION_SQL,
+  LOCK_LAUDO_EMISSION_SQL,
+  READ_LAUDO_EMISSION_SQL,
+  SETTLE_LAUDO_EMISSION_SQL,
 ]);
 
 export interface StoredAssessment {
@@ -179,4 +203,28 @@ export async function insertLaudo(tx: TenantTransaction, laudo: NewLaudo): Promi
     tx.scope.accountId,
   ]);
   return toLaudo(result.rows[0]!);
+}
+
+export type LaudoEmissionState = "pending" | "confirmed" | "discarded" | "orphaned";
+
+export async function insertLaudoEmission(tx: TenantTransaction, emission: { id: string; inspectionId: string; objectKey: string }): Promise<void> {
+  assertTenantTransaction(tx);
+  await tx.query(INSERT_LAUDO_EMISSION_SQL, [tx.scope.tenantId, emission.id, emission.inspectionId, emission.objectKey, tx.scope.accountId]);
+}
+
+/** `false` se a emissão já foi apurada: esta transação não pode mais emitir com este id. */
+export async function lockLaudoEmission(tx: TenantTransaction, laudoId: string): Promise<boolean> {
+  assertTenantTransaction(tx);
+  return (await tx.query(LOCK_LAUDO_EMISSION_SQL, [tx.scope.tenantId, laudoId])).rows.length === 1;
+}
+
+/** `null` se a transação da emissão ainda pode estar em andamento no servidor. */
+export async function readLaudoEmission(tx: TenantTransaction, laudoId: string): Promise<LaudoEmissionState | null> {
+  assertTenantTransaction(tx);
+  return (await tx.query<{ state: LaudoEmissionState }>(READ_LAUDO_EMISSION_SQL, [tx.scope.tenantId, laudoId])).rows[0]?.state ?? null;
+}
+
+export async function settleLaudoEmission(tx: TenantTransaction, laudoId: string, state: "confirmed" | "discarded"): Promise<boolean> {
+  assertTenantTransaction(tx);
+  return (await tx.query(SETTLE_LAUDO_EMISSION_SQL, [tx.scope.tenantId, laudoId, state])).rows.length === 1;
 }

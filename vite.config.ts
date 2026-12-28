@@ -6,6 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { assertTorresProductionBuild, torresProductionBuildRequested } from "./scripts/lib/torres-build.mjs";
 import { AUTH_PROVIDER_ENV, resolveAuthProvider } from "./src/config/auth-mode";
 
 /** Chunks pesados: só baixam sob demanda; não entram no precache do SW. */
@@ -25,6 +26,8 @@ const BRAND_PRECACHE = [
 ];
 
 const stagingDev = process.env.TORRES_STAGING_DEV === "1";
+/** Build de produção do modo Torres (`npm run build:torres`): regras em scripts/lib/torres-build.mjs. */
+const torresBuild = torresProductionBuildRequested();
 
 /** Entrada padrão (Supabase), referenciada por index.html. */
 const SUPABASE_ENTRY = "/src/main.tsx";
@@ -60,8 +63,8 @@ function replaceEntryWithTorres(html: string): string {
  * `src/main.tsx`. A troca acontece no HTML, ANTES de o navegador pedir qualquer
  * módulo: nenhum módulo da entrada Supabase é carregado no modo Torres.
  *
- * - Só em `serve` de desenvolvimento (`apply`): fora de `build` (qualquer mode) e
- *   de `preview`. A proteção de build abaixo continua intacta.
+ * - Em `serve` de desenvolvimento e no build Torres explícito (`apply`): fora do build
+ *   padrão (qualquer mode) e de `preview`. A proteção de build abaixo continua intacta.
  * - Valor efetivo: `config.env` resolvido pelo Vite (arquivos do `envDir` + variáveis
  *   do processo, que têm precedência), o mesmo que o cliente recebe em `import.meta.env`.
  * - Regra de `resolveAuthProvider`: só o valor exato "torres" seleciona a entrada Torres.
@@ -71,9 +74,9 @@ function torresAuthEntryPlugin(): Plugin {
   let torres = false;
   return {
     name: "torres:auth-entry",
-    apply: (_config, env) => env.command === "serve" && !env.isPreview,
+    apply: (_config, env) => (env.command === "serve" ? !env.isPreview : torresBuild),
     configResolved(config) {
-      torres = resolveAuthProvider(config.env[AUTH_PROVIDER_ENV], { prod: false }) === "torres";
+      torres = resolveAuthProvider(config.env[AUTH_PROVIDER_ENV], { prod: config.command === "build", torresBuild }) === "torres";
     },
     transformIndexHtml: {
       order: "pre",
@@ -85,15 +88,18 @@ function torresAuthEntryPlugin(): Plugin {
 /** Configuração comum a todos os comandos (dev, build, preview). */
 const sharedConfig = defineConfig({
   /** Com dev:staging, não carrega .env.local do disco — só variáveis injetadas pelo script. */
-  envDir: stagingDev
-    ? path.resolve(import.meta.dirname, "scripts/vite-staging-envdir")
-    : process.cwd(),
+  envDir: torresBuild
+    ? path.resolve(import.meta.dirname, "scripts/vite-torres-envdir")
+    : stagingDev
+      ? path.resolve(import.meta.dirname, "scripts/vite-staging-envdir")
+      : process.cwd(),
+  define: { __TORRES_PRODUCTION_BUILD__: JSON.stringify(torresBuild) },
   server: {
     port: 3000,
     strictPort: true,
     // Topologia A1 (P1.3.3B): front e API na mesma origem. Em desenvolvimento, o
     // Vite repassa /api ao backend local; cookies e Origin ficam em localhost:3000.
-    // Produção: o proxy depende da hospedagem definitiva da API (ainda não definida).
+    // Produção: o mesmo papel é do Caddy (infra/production/caddy).
     proxy: {
       "/api": { target: "http://127.0.0.1:3333", changeOrigin: false },
     },
@@ -208,7 +214,8 @@ const sharedConfig = defineConfig({
     },
   },
   build: {
-    target: "es2020",
+    // A entrada Torres usa `await` no nível do módulo (Chrome/Edge 89+, Safari 15+, Firefox 89+).
+    target: torresBuild ? "es2022" : "es2020",
     sourcemap: false,
     cssCodeSplit: true,
     // pdfmake/heic2any/exceljs já são chunks sob demanda e ficam fora do SW.
@@ -239,10 +246,10 @@ const sharedConfig = defineConfig({
 });
 
 /**
- * P1.4.3.4a (regra B1): nenhum `vite build` pode sair com o modo de autenticação
- * Torres enquanto o corte não for autorizado. Vale para `npm run build` e para
+ * P1.4.3.4a (regra B1): nenhum `vite build` padrão pode sair com o modo de autenticação
+ * Torres; só o build próprio, com `TORRES_PRODUCTION_BUILD=1` (Bloco 4A). Vale para `npm run build` e para
  * `vite build` direto, em qualquer `--mode` (inclusive staging): todo build é
- * tratado como produção. O modo Torres só existe no servidor de desenvolvimento.
+ * tratado como produção.
  *
  * - Variáveis pelo mecanismo nativo do Vite (`loadEnv`), no MESMO `envDir` da
  *   configuração (inclusive o de staging); as do processo têm precedência sobre
@@ -255,7 +262,8 @@ const sharedConfig = defineConfig({
 export default defineConfig(({ command, mode }) => {
   if (command === "build") {
     const env = loadEnv(mode, sharedConfig.envDir || process.cwd(), AUTH_PROVIDER_ENV);
-    resolveAuthProvider(env[AUTH_PROVIDER_ENV], { prod: true });
+    resolveAuthProvider(env[AUTH_PROVIDER_ENV], { prod: true, torresBuild });
+    if (torresBuild) assertTorresProductionBuild({ mode, viteEnv: loadEnv(mode, sharedConfig.envDir || process.cwd(), "VITE_") });
   }
   return sharedConfig;
 });

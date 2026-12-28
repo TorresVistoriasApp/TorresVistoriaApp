@@ -81,10 +81,16 @@ export interface AuthCleanupOptions {
   batchSize: number;
   /** Só para testes: em production vale `AUTH_CLEANUP_RETENTION`. */
   retention?: AuthCleanupRetention;
+  /** Encerramento pedido (sinal ou prazo): nenhum lote novo começa. */
+  stopRequested?: () => boolean;
 }
 
 class LockLostError extends Error {
   readonly code = "AUTH_CLEANUP_LOCK_LOST";
+}
+
+class CleanupStoppedError extends Error {
+  readonly code = "AUTH_CLEANUP_STOPPED";
 }
 
 /** Só o código (SQLSTATE ou interno). A mensagem do banco pode citar valores da linha. */
@@ -105,7 +111,7 @@ export async function runAuthCleanup(options: AuthCleanupOptions): Promise<AuthC
   try {
     const tasks: AuthCleanupTaskReport[] = [];
     for (const task of AUTH_CLEANUP_TASKS) {
-      const report = lock.isLost() ? { task, status: "not_run" as const, deleted: 0, batches: 0 } : await runTask(options, task, retention[task], batchSize);
+      const report = lock.isLost() || options.stopRequested?.() ? { task, status: "not_run" as const, deleted: 0, batches: 0 } : await runTask(options, task, retention[task], batchSize);
       tasks.push(report);
     }
     const status = tasks.every((report) => report.status === "completed") ? "completed" : "incomplete";
@@ -128,6 +134,7 @@ async function runTask(options: AuthCleanupOptions, task: AuthCleanupTask, days:
   // Conta só o que foi confirmado, inclusive se um lote seguinte falhar, e não começa lote sem a trava.
   const db: Pick<Database, "transaction"> = {
     async transaction(work) {
+      if (options.stopRequested?.()) throw new CleanupStoppedError("Parada da limpeza pedida.");
       if (options.lock.isLost()) throw new LockLostError("Trava da limpeza perdida.");
       inBatch = 0;
       const result = await options.db.transaction(work);

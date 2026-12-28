@@ -1,0 +1,7 @@
+# Registra a falha com prioridade de erro. O aviso a uma pessoa entra aqui quando o monitoramento existir (Pacote 3).
+[Unit]
+Description=Torres Vistoria: falha em %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger --priority daemon.err --tag torres-job "Falha no processo periódico %i. Veja: journalctl -u torres-job@%i"

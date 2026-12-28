@@ -115,7 +115,7 @@ export interface PhotoMaintenanceLogger {
 }
 
 export type PhotoMaintenanceStatus = "completed" | "skipped" | "aborted";
-export type PhotoMaintenanceAbortReason = "storage_rejected" | "storage_unavailable" | "database_error" | "lock_lost";
+export type PhotoMaintenanceAbortReason = "storage_rejected" | "storage_unavailable" | "database_error" | "lock_lost" | "interrupted";
 
 export interface PhotoMaintenanceSummary {
   status: PhotoMaintenanceStatus;
@@ -149,6 +149,8 @@ export interface PhotoMaintenanceDeps {
   /** Ordem de visita das empresas (padrão: aleatória, para nenhuma ficar sempre por último). */
   random?: () => number;
   now?: () => number;
+  /** Encerramento pedido (sinal ou prazo): para antes do próximo arquivo. */
+  stopRequested?: () => boolean;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -288,9 +290,9 @@ export async function runPhotoMaintenance(deps: PhotoMaintenanceDeps, settings: 
       if (budget <= 0) break;
       summary.tenants += 1;
       while (budget > 0) {
-        if (lock.isLost()) {
+        if (lock.isLost() || deps.stopRequested?.()) {
           summary.status = "aborted";
-          summary.abortReason = "lock_lost";
+          summary.abortReason = lock.isLost() ? "lock_lost" : "interrupted";
           break visit;
         }
         const size = Math.min(budget, PHOTO_MAINTENANCE_CHUNK);
@@ -303,7 +305,7 @@ export async function runPhotoMaintenance(deps: PhotoMaintenanceDeps, settings: 
         summary.abandonedDiscarded += rows.filter((row) => row.abandoned).length;
         for (const row of rows) {
           // Linhas reservadas e não tratadas ficam para depois da reserva (purge_next_at).
-          const outcome = await processRow(tenantId, row);
+          const outcome = deps.stopRequested?.() ? abort("interrupted") : await processRow(tenantId, row);
           if (outcome) {
             summary.status = "aborted";
             summary.abortReason = outcome.abort;
@@ -313,7 +315,7 @@ export async function runPhotoMaintenance(deps: PhotoMaintenanceDeps, settings: 
         if (rows.length < size) break;
       }
     }
-    if (summary.abortReason !== "storage_rejected" && summary.abortReason !== "lock_lost") {
+    if (summary.abortReason !== "storage_rejected" && summary.abortReason !== "lock_lost" && summary.abortReason !== "interrupted") {
       let total = 0;
       for (const tenantId of tenants) {
         const counted = await withMaintenanceTenant(db, tenantId, (tx) => tx.query<{ total: number }>(COUNT_PHOTO_CLEANUP_EXHAUSTED_SQL, [tenantId, settings.maxAttempts]));

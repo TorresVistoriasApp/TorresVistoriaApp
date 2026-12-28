@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig, type DatabaseConfig } from "../../server/src/config/env.ts";
 import {
+  DatabaseCommitUncertainError,
   DatabaseQueryError,
   DatabaseStatementError,
   DatabaseTransactionError,
@@ -212,6 +214,30 @@ describe("db.transaction: falhas", () => {
     expect(error).toBeInstanceOf(DatabaseQueryError);
     expect((error as DatabaseQueryError).code).toBe("PG_40001");
     expect(log).toEqual(["c1:BEGIN", "c1:UPDATE t SET x = 1", "c1:COMMIT", "c1:release(descartar)"]);
+  });
+
+  it.each([
+    ["conexão caiu", () => Object.assign(new Error("Connection terminated unexpectedly"), {})],
+    ["prazo do cliente", () => new Error("Query read timeout")],
+    ["servidor encerrando", () => pgError("57P01")],
+    ["conexão perdida", () => pgError("08006")],
+    ["resultado desconhecido", () => pgError("40003")],
+  ])("COMMIT sem resposta conclusiva (%s): DatabaseCommitUncertainError, nunca rollback presumido", async (_label, make) => {
+    const { db, log, failOn } = setup();
+    failOn("COMMIT", make());
+    const error = await db.transaction(async (tx) => tx.query("UPDATE t SET x = 1")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DatabaseCommitUncertainError);
+    expect(error).toMatchObject({ statusCode: 503, code: "DATABASE_UNAVAILABLE" });
+    expect(log.at(-1)).toBe("c1:release(descartar)");
+  });
+
+  it("falha antes do COMMIT, mesmo com a conexão perdida, NÃO é incerta: o COMMIT nunca foi enviado", async () => {
+    const { db, log, failOn } = setup();
+    failOn("UPDATE t SET x = 1", pgError("08006"));
+    const error = await db.transaction(async (tx) => tx.query("UPDATE t SET x = 1")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DatabaseUnavailableError);
+    expect(error).not.toBeInstanceOf(DatabaseCommitUncertainError);
+    expect(log).not.toContain("c1:COMMIT");
   });
 
   it("erro no ROLLBACK: erro ORIGINAL preservado, falha secundária registrada sanitizada, conexão DESCARTADA", async () => {
@@ -525,5 +551,22 @@ describe("db.query protegido no pool global (P1.3.4C.2)", () => {
       "c1:ROLLBACK",
       "c1:release",
     ]);
+  });
+});
+
+describe("conexão reservada que cai fora de uma consulta", () => {
+  it("o erro é ouvido só durante a reserva: registra, e o processo não cai", async () => {
+    const { db, pool, entries } = setup();
+    const connect = pool.connect.getMockImplementation()!;
+    const emitter = new EventEmitter();
+    pool.connect.mockImplementation(async () => Object.assign(await connect(), { on: emitter.on.bind(emitter), off: emitter.off.bind(emitter) }));
+    await db.transaction(async () => {
+      expect(emitter.listenerCount("error")).toBe(1);
+      expect(() => emitter.emit("error", pgError("57P01"))).not.toThrow();
+    });
+    expect(entries.map((entry) => entry.message)).toEqual(["postgres reserved connection error"]);
+    expect(JSON.stringify(entries)).not.toMatch(/12345678909|senhaBancoFicticia/);
+    // Devolvida ao pool: quem ouve a partir daqui é o próprio pool.
+    expect(emitter.listenerCount("error")).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { TDocumentDefinitions } from "pdfmake/interfaces.js";
-import type { Database } from "../../../infra/database/postgres.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { DatabaseCommitUncertainError, type Database } from "../../../infra/database/postgres.ts";
 import { PhotoStorageError, type PhotoStorage } from "../../../infra/storage/photo-storage.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
 import type { TenantScope } from "../../auth/tenant-scope.ts";
@@ -14,7 +15,20 @@ import { createGenerationGate, ImageLoadAbortedError, loadReportImages } from ".
 import { prepareReportImage, renderReportPdf } from "../reports/report-renderer.ts";
 import { findReportInspectionTypeName, findReportTenantName, listReportPhotos } from "../reports/report-repository.ts";
 import type { SaveAssessmentInput } from "./assessment-input.ts";
-import { findAssessment, findLaudo, insertAssessment, insertLaudo, transactionNow, updateAssessment, type LaudoView, type StoredAssessment } from "./laudo-repository.ts";
+import {
+  findAssessment,
+  findLaudo,
+  insertAssessment,
+  insertLaudo,
+  insertLaudoEmission,
+  lockLaudoEmission,
+  readLaudoEmission,
+  settleLaudoEmission,
+  transactionNow,
+  updateAssessment,
+  type LaudoView,
+  type StoredAssessment,
+} from "./laudo-repository.ts";
 import {
   buildVerificationCode,
   completionRequirements,
@@ -30,8 +44,10 @@ import {
  *
  * Avaliação técnica: gravação com a vistoria bloqueada, só rascunho, versão própria (409 sem sobrescrever).
  *
- * Conclusão — UMA transação, com a vistoria bloqueada do começo ao fim (checklist, fotos e avaliação também passam
- * por esse bloqueio para gravar, então nada muda enquanto o laudo é montado):
+ * Conclusão. Primeiro a EMISSÃO é gravada e confirmada (id do laudo e chave do PDF): dali em diante nenhum PDF fica
+ * sem registro, mesmo que o processo caia. Depois, UMA transação, com a vistoria bloqueada do começo ao fim
+ * (checklist, fotos e avaliação também passam por esse bloqueio para gravar, então nada muda enquanto o laudo é
+ * montado) e a emissão também:
  * 1. vistoria no escopo (404), rascunho (409), versão esperada (409);
  * 2. requisitos (422 INSPECTION_INCOMPLETE, com a lista do que falta): campos obrigatórios, checklist completo,
  *    ao menos uma foto, parecer e observações técnicas;
@@ -39,9 +55,12 @@ import {
  * 4. TODAS as fotos vêm do armazenamento, conferidas (sem foto faltando no laudo oficial: 503
  *    LAUDO_PHOTOS_UNAVAILABLE, nada concluído); o PDF é impresso;
  * 5. o PDF vai para o armazenamento privado (nunca sobrescreve);
- * 6. registro do laudo, DRAFT → COMPLETED (o gatilho do banco confere laudo, avaliação e foto) e evento `completed`.
- * Falha depois do passo 5: a transação é desfeita e o arquivo removido (nenhuma conclusão parcial; sem
- * armazenamento configurado, 503 antes de qualquer coisa).
+ * 6. registro do laudo, DRAFT → COMPLETED (o gatilho do banco confere laudo, avaliação e foto), evento `completed` e
+ *    emissão `confirmed`.
+ * Sem armazenamento configurado, 503 antes de qualquer coisa. Falha depois do passo 5:
+ * - antes do COMMIT, ou com ele recusado pelo servidor: comprovadamente não emitido; o arquivo é removido;
+ * - COMMIT sem resposta: resultado DESCONHECIDO. O arquivo nunca é removido aqui. A emissão é conferida: confirmada
+ *   → a resposta normal; não confirmada ou ainda desconhecida → 503, e a conciliação (laudo-reconciliation.ts) apura.
  *
  * Download: o PDF GRAVADO (não um novo), conferido (tamanho e SHA-256) contra o registro.
  * Logs: só códigos e ids aleatórios; nunca chave do objeto, conteúdo ou dados da vistoria.
@@ -60,6 +79,9 @@ export const laudoPhotosUnavailable = () =>
   new HttpError(503, "LAUDO_PHOTOS_UNAVAILABLE", "Alguma foto da vistoria não pôde ser lida agora. Nada foi concluído; tente novamente em instantes.");
 export const laudoBusy = () => new HttpError(503, "LAUDO_BUSY", "Muitos laudos sendo emitidos agora. Tente novamente em instantes.");
 export const laudoGenerationFailed = () => new HttpError(500, "LAUDO_GENERATION_FAILED", "Não foi possível emitir o laudo. Nada foi concluído; tente novamente.");
+/** O COMMIT ficou sem resposta e a conferência não concluiu: não afirma que nada foi emitido. */
+export const laudoOutcomeUnknown = () =>
+  new HttpError(503, "LAUDO_OUTCOME_UNKNOWN", "Não foi possível confirmar se o laudo foi emitido. Recarregue a vistoria antes de tentar novamente.");
 export const laudoNotFound = () => new HttpError(404, "LAUDO_NOT_FOUND", "Esta vistoria não tem laudo emitido.");
 export const assessmentVersionConflict = () =>
   new HttpError(409, "ASSESSMENT_VERSION_CONFLICT", "A avaliação técnica foi alterada por outra operação. Recarregue e tente novamente.");
@@ -110,6 +132,8 @@ export interface LaudoServiceOptions {
   prepareImage?: (bytes: Buffer) => Promise<ReportImage>;
   verificationCode?: () => string;
   limits?: Partial<{ maxConcurrent: number; maxQueued: number; imageConcurrency: number }>;
+  /** Esperas antes de cada conferência de um COMMIT sem resposta. */
+  outcomeCheckDelaysMs?: readonly number[];
 }
 
 const toAssessmentView = (assessment: StoredAssessment): AssessmentView => ({ ...assessment });
@@ -122,6 +146,7 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
   const prepareImage = options.prepareImage ?? prepareReportImage;
   const verificationCode = options.verificationCode ?? (() => buildVerificationCode());
   const limits = { maxConcurrent: 2, maxQueued: 4, imageConcurrency: 4, ...options.limits };
+  const outcomeCheckDelays = options.outcomeCheckDelaysMs ?? [250, 1_000, 3_000];
   const gate = createGenerationGate(limits.maxConcurrent, limits.maxQueued, laudoBusy);
 
   /** Tudo o que a conclusão e a visão geral precisam, lido na transação do escopo. */
@@ -145,6 +170,44 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
       laudo: stored?.laudo ?? null,
       requirements: editable ? { ready: missing.length === 0, missing } : { ready: false, missing: [] },
     };
+  }
+
+  /** Vistoria em condições de emitir (404, 409, 422). Com `lock`, bloqueada até o fim da transação. */
+  async function readyToIssue(tx: TenantTransaction, inspectionId: string, rowVersion: number, lock: boolean) {
+    const inspection = lock ? (await lockInspection(tx, inspectionId))?.view : await findInspectionById(tx, inspectionId);
+    if (!inspection) throw inspectionNotFound();
+    if (inspection.status !== "DRAFT") throw inspectionInvalidState();
+    if (inspection.rowVersion !== rowVersion) throw inspectionVersionConflict();
+    const content = await snapshot(tx, inspection);
+    if (content.missing.length > 0) throw inspectionIncomplete(content.missing);
+    return { inspection, ...content };
+  }
+
+  /**
+   * COMMIT sem resposta: confere a emissão. `pending` lida com o bloqueio prova que a transação terminou sem
+   * confirmar. Banco fora do ar ou emissão ainda bloqueada: desconhecido.
+   */
+  async function commitOutcome(scope: TenantScope, laudoId: string): Promise<"confirmed" | "not_confirmed" | "unknown"> {
+    for (const wait of outcomeCheckDelays) {
+      await delay(wait);
+      try {
+        const state = await withTenantTransaction(db, scope, (tx) => readLaudoEmission(tx, laudoId));
+        if (state !== null) return state === "confirmed" ? "confirmed" : "not_confirmed";
+      } catch {
+        // Banco ainda fora do ar: próxima espera.
+      }
+    }
+    return "unknown";
+  }
+
+  /** Comprovadamente não emitido: remove o arquivo e encerra a emissão. Se algo falhar, a conciliação apura. */
+  async function discardEmission(scope: TenantScope, storage: PhotoStorage, laudoId: string, storedKey: string | null): Promise<void> {
+    try {
+      if (storedKey) await storage.delete(storedKey);
+      await withTenantTransaction(db, scope, (tx) => settleLaudoEmission(tx, laudoId, "discarded"));
+    } catch {
+      logger.warn({ code: "LAUDO_EMISSION_NOT_DISCARDED", laudoId }, "emissão interrompida não encerrada; fica para a conciliação");
+    }
   }
 
   return {
@@ -176,19 +239,25 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
       const storage = options.storage;
       if (!storage) throw laudoStorageUnavailable();
       await gate.enter();
+      const laudoId = randomUUID();
+      const objectKey = laudoObjectKey(scope.tenantId, inspectionId, laudoId);
+      let registered = false;
       let storedKey: string | null = null;
+      /** O PUT foi tentado e falhou: o arquivo pode ter sido gravado mesmo assim. */
+      let storeUncertain = false;
+      const issued: { value?: CompletedInspection } = {};
       try {
+        await withTenantTransaction(db, scope, async (tx) => {
+          await readyToIssue(tx, inspectionId, rowVersion, false);
+          await insertLaudoEmission(tx, { id: laudoId, inspectionId, objectKey });
+        });
+        registered = true;
+
         return await withTenantTransaction(db, scope, async (tx) => {
-          const locked = await lockInspection(tx, inspectionId);
-          if (!locked) throw inspectionNotFound();
-          if (locked.view.status !== "DRAFT") throw inspectionInvalidState();
-          if (locked.view.rowVersion !== rowVersion) throw inspectionVersionConflict();
-          const inspection = locked.view;
-          const { categories, assessment, photos, missing } = await snapshot(tx, inspection);
-          if (missing.length > 0) throw inspectionIncomplete(missing);
+          const { inspection, categories, assessment, photos } = await readyToIssue(tx, inspectionId, rowVersion, true);
+          if (!(await lockLaudoEmission(tx, laudoId))) throw laudoGenerationFailed(); // apurada pela conciliação: tarde demais
 
           const issuedAt = await transactionNow(tx, inspection.id);
-          const laudoId = randomUUID();
           const laudoNumber = formatLaudoNumber(inspection.number, issuedAt);
           const code = verificationCode();
           const inspectionTypeName = await findReportInspectionTypeName(tx, inspection.inspectionTypeId);
@@ -238,11 +307,11 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
             throw laudoGenerationFailed();
           }
 
-          const objectKey = laudoObjectKey(scope.tenantId, inspection.id, laudoId);
           const sha256 = createHash("sha256").update(pdf).digest("hex");
           try {
             await storage.put(objectKey, pdf, "application/pdf", sha256);
           } catch (error) {
+            storeUncertain = true;
             logger.warn({ code: "LAUDO_STORE_FAILED", laudoId, storage: error instanceof PhotoStorageError ? error.code : "unexpected" }, "PDF do laudo não gravado");
             throw laudoStorageUnavailable();
           }
@@ -252,14 +321,19 @@ export function createLaudoService(options: LaudoServiceOptions): LaudoService {
           const completed = await completeDraft(tx, inspection.id, rowVersion);
           if (!completed) throw inspectionVersionConflict(); // defensivo: a vistoria está bloqueada
           await insertInspectionEvent(tx, { inspectionId: inspection.id, event: "completed", fromStatus: "DRAFT", toStatus: "COMPLETED", changedFields: [], rowVersion: completed.rowVersion });
-          return { inspection: completed, laudo: laudo.laudo };
+          if (!(await settleLaudoEmission(tx, laudoId, "confirmed"))) throw laudoGenerationFailed(); // defensivo: a emissão está bloqueada
+          return (issued.value = { inspection: completed, laudo: laudo.laudo });
         });
       } catch (error) {
-        // A transação foi desfeita: o arquivo gravado não pode ficar sem registro.
-        if (storedKey) {
-          const key = storedKey;
-          await storage.delete(key).catch(() => logger.error({ code: "LAUDO_ORPHAN_NOT_REMOVED" }, "PDF do laudo sem registro não removido"));
+        if (registered && error instanceof DatabaseCommitUncertainError) {
+          // Nunca remover o arquivo: o laudo pode ter sido confirmado.
+          const outcome = await commitOutcome(scope, laudoId);
+          logger.error({ code: "LAUDO_COMMIT_UNCERTAIN", laudoId, outcome }, "COMMIT da emissão sem resposta; arquivo preservado");
+          if (outcome === "confirmed" && issued.value) return issued.value;
+          throw outcome === "not_confirmed" ? laudoGenerationFailed() : laudoOutcomeUnknown();
         }
+        // Gravação do arquivo sem resposta: ele ainda pode aparecer. A emissão continua pendente para a conciliação.
+        if (registered && !storeUncertain) await discardEmission(scope, storage, laudoId, storedKey);
         throw error;
       } finally {
         gate.leave();

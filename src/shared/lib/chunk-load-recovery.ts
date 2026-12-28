@@ -39,6 +39,23 @@ export function reloadOnceOnChunkLoadError(error: unknown): boolean {
   return false;
 }
 
+/**
+ * Um deploy novo apaga os chunks antigos; uma aba aberta desde antes tenta
+ * baixá-los e quebra. Recarregar uma única vez resolve sem loop de reload.
+ */
+export function installChunkRecovery(): void {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    reloadOnceOnChunkLoadError(event.payload);
+  });
+
+  window.addEventListener("unhandledrejection", (event) => {
+    if (reloadOnceOnChunkLoadError(event.reason)) {
+      event.preventDefault();
+    }
+  });
+}
+
 export function clearChunkReloadFlag(): void {
   if (typeof window === "undefined") return;
   sessionStorage.removeItem(CHUNK_RELOAD_KEY);

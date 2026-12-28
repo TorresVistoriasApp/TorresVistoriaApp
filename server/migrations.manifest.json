@@ -141,6 +141,10 @@
     {
       "name": "20261227090000005_enforce-mfa-reset-retention",
       "sha256": "674ccd7c5d3fc2f0a2cb275f12d285667d115548962d3b0878de0cb056631e61"
+    },
+    {
+      "name": "20261228120000000_create-vistoria-laudo-emissions",
+      "sha256": "67220020f42c09c2e518eab74477d0a1ebc4875b35f3ea84fe12cad11c52f6e0"
     }
   ]
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=Torres Vistoria: limpeza da autenticação, uma vez por dia
+
+[Timer]
+# 04:30 em Brasília. Persistent: se o servidor estava desligado na hora, roda ao voltar.
+OnCalendar=*-*-* 04:30:00 America/Sao_Paulo
+RandomizedDelaySec=10min
+Persistent=true
+Unit=torres-job@auth-cleanup.service
+
+[Install]
+WantedBy=timers.target

@@ -23,6 +23,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist",
+      "dist-torres",
       "coverage",
       "playwright-report",
       "test-results",

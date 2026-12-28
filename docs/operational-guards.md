@@ -156,6 +156,7 @@ Não usa `TORRES_ENV` para inferir destino.
 | `npm run dev` com `VITE_AUTH_PROVIDER=torres` | Igual; o provedor é fixado no processo do Vite | `run-dev-guard` → `resolveDevLaunch` | **Permitido**: o modo Torres não alcança o cliente Supabase |
 | `npm run dev:staging` | **Somente** vars injetadas de `.env.staging.local`; `envDir` vazio (`TORRES_STAGING_DEV=1`) | `run-dev-staging` → `staging-env` | Bloqueia; sem fallback para `.env.local` |
 | `npm run build` | `.env`, `.env.local`, `.env.[mode]`, `.env.[mode].local` + shell `VITE_*` | `run-build-guard` → `frontend-build-env` | **Permitido** em modo `production` (deploy legítimo). Com `TORRES_STAGING_BUILD=1` ou `--mode staging`, exige backend ≠ produção |
+| `npm run build:torres` | Nenhum arquivo: `envDir` vazio; só `VITE_APP_NAME` e `VITE_APP_URL` do shell | `scripts/lib/torres-build.mjs` + varredura do resultado | Não se aplica: recusa qualquer variável do Supabase |
 | `npm run preview` | Não recarrega backend — usa bundle em `dist/` | `run-preview-guard` (scan de secrets) | Depende do último build; não valida URL |
 
 `TORRES_ENV=development` **não** autoriza conexão com produção.
@@ -188,7 +189,7 @@ exceção. Testes: `tests/unit/config/dev-launch.test.ts`.
 ### Bypass
 
 - `npx vite`, `vite build` ou `vite preview` diretos contornam os guards.
-- CI sem `.github` no repo: qualquer pipeline deve usar os scripts `npm run` documentados (**não confirmado** neste repositório).
+- O CI (`.github/workflows/ci.yml`) usa os scripts `npm run`, com endereço e chave fictícios no build padrão.
 
 ## E2E (Playwright)
 

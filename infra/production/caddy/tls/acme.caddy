@@ -1,0 +1,2 @@
+# Certificado público emitido e renovado pelo Caddy (Let's Encrypt). Exige DNS apontado e as portas 80 e 443 abertas.
+tls {$TORRES_ACME_EMAIL}

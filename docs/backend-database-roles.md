@@ -45,6 +45,7 @@ Levantados das consultas atuais em `server/src` (nenhum além do necessário):
 | `vistoria.inspection_counters` | `SELECT`, `INSERT`; `UPDATE (last_number, updated_at)` | numeração |
 | `vistoria.inspections` | `SELECT`, `INSERT`, `UPDATE` | rascunho, edição, arquivamento, exclusão **lógica** |
 | `vistoria.inspection_events` | `INSERT` | trilha só de acréscimo |
+| `vistoria.inspection_laudo_emissions` | `SELECT`, `INSERT` e `UPDATE` por coluna (migration `create-vistoria-laudo-emissions`) | registro da emissão antes do PDF e seu encerramento; um gatilho recusa estado que contradiga o laudo |
 
 Fica de fora, de propósito:
 - `DELETE` e `TRUNCATE` em qualquer tabela. A limpeza dos cadastros TOTP abandonados (P1.5.2.3, M7) é
@@ -301,6 +302,10 @@ com conexão própria (`MAINTENANCE_DATABASE_URL`). O grupo `torres_maintenance`
   tipo, tamanho ou autor) e `UPDATE` só de `deleted_at`, `purged_at`, `purge_attempts`, `purge_next_at` e
   `purge_failure`.
 
+A migration `create-vistoria-laudo-emissions` acrescenta a conciliação dos laudos (`docs/laudo-oficial.md`): `SELECT` e `UPDATE` das
+colunas de estado de `vistoria.inspection_laudo_emissions` e `SELECT` só de `id`, `tenant_id`, `object_key`, `size_bytes` e `sha256`
+de `vistoria.inspection_laudos`. O código de validação e o autor continuam fora do alcance.
+
 Sem `INSERT`, `DELETE`, `TRUNCATE`, sem vistorias, contas ou sessões. A RLS (`ENABLE` + `FORCE`) continua
 valendo: a rotina só vê e altera fotos da empresa do contexto da transação. Os gatilhos também.
 
@@ -409,7 +414,7 @@ DROP ROLE torres_laudo_verifier;
 A verificação de inicialização da API continua valendo: `torres_app` não pode ser dono nem membro do dono de nenhuma
 função (`object_owner`), então o papel da API nunca é `torres_laudo_verifier`.
 
-## Produção (planejado; nada disso está provisionado)
+## Produção (automatizado em `infra/production`; nenhum servidor real provisionado)
 
 PostgreSQL **autogerenciado em Docker**, num servidor próprio (não é o PostgreSQL gerenciado do provedor). O
 superusuário da imagem existe e é responsabilidade nossa: não há um administrador do provedor no lugar dele.
@@ -445,7 +450,9 @@ etapa própria.
 
 ### Provisionamento
 
-Uma vez, como `postgres`, no próprio servidor. As senhas são digitadas no prompt oculto (`\password`).
+Feito por `infra/production/postgres/provision-roles.sh` (`docs/backend-production-infra.md`, "Primeira subida"), que é
+idempotente, tira a senha de cada login do segredo com a URL do processo e recusa pertencimento de papel fora do previsto. O
+equivalente manual, como `postgres`, no próprio servidor, com as senhas no prompt oculto (`\password`):
 
 ```sql
 CREATE ROLE torres_runtime        NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;

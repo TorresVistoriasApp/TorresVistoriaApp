@@ -2,11 +2,14 @@
 #
 # Verificações: instalação reproduzível (npm ci com o lockfile da raiz),
 # fronteiras de arquitetura, lint, typecheck do frontend e do backend,
-# testes do backend, suíte completa (Vitest) e build do backend.
+# testes do backend, suíte completa (Vitest), integridade das migrations,
+# dependências, build do backend e os dois builds do frontend (padrão e Torres).
+# Imagens de produção: geradas, inspecionadas, varridas e homologadas com
+# certificados temporários e R2 simulado. Nada é publicado.
 #
 # Fora deste pipeline (exigem serviços externos ou ambiente específico):
-# testes E2E (Playwright), testes de banco (supabase test db) e o build do
-# frontend (guard que depende de variáveis de ambiente do Vite).
+# testes E2E (Playwright), testes de banco (supabase test db) e a integração
+# com PostgreSQL do Vitest (exige os papéis de docs/backend-database-roles.md).
 name: CI
 
 on:
@@ -63,5 +66,61 @@ jobs:
       - name: Suíte completa (Vitest)
         run: npx vitest run
 
+      - name: Manifesto das migrations em dia
+        run: npm run api:migrate:manifest && git diff --exit-code -- server/migrations.manifest.json
+
+      - name: Dependências do backend sem falha alta ou crítica conhecida
+        run: npm audit --omit=dev --workspace=server --audit-level=high
+
+      # Só informa: hoje acusa exceljs/unzipper, usado apenas no frontend atual e sem correção compatível.
+      - name: Dependências do projeto inteiro (informativo)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Build do backend
         run: npm run api:build
+
+      # Endereço e chave fictícios: só provam que o build padrão continua funcionando.
+      - name: Build padrão do frontend (Vercel/Supabase)
+        env:
+          VITE_SUPABASE_URL: https://exemplo-ci.supabase.co
+          VITE_SUPABASE_ANON_KEY: chave-ficticia-do-ci
+        run: npm run build
+
+      # Recusa sozinho Supabase, segredo ou mapa de código no resultado.
+      - name: Build de produção Torres
+        run: npm run build:torres
+
+  images:
+    name: Imagens de produção
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE: ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Instalar dependências (lockfile)
+        run: npm ci --no-audit --no-fund
+
+      - name: Gerar as imagens
+        run: bash infra/production/scripts/build-images.sh "$RELEASE"
+
+      - name: Usuário, conteúdo e segredos das imagens
+        run: node infra/production/scripts/inspect-images.mjs "$RELEASE"
+
+      # Reprova só falha crítica que já tenha correção. O resto fica no log, para acompanhamento.
+      - name: Vulnerabilidades
+        run: bash infra/production/scripts/scan-images.sh "$RELEASE"
+
+      - name: Homologação da stack
+        run: node infra/production/homologation/homologate.mjs "$RELEASE" --browser

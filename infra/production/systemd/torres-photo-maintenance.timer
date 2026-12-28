@@ -1,0 +1,11 @@
+[Unit]
+Description=Torres Vistoria: limpeza das fotos e conciliação dos laudos, a cada 30 minutos
+
+[Timer]
+OnCalendar=*:07/30
+RandomizedDelaySec=2min
+Persistent=true
+Unit=torres-job@photo-maintenance.service
+
+[Install]
+WantedBy=timers.target

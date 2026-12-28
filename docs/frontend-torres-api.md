@@ -12,17 +12,17 @@ Código em `src/infra/torres-api/` e `src/config/torres-api.ts`.
 | Variável | Obrigatória | Uso |
 |---|---|---|
 | `VITE_TORRES_API_BASE_URL` | Não | Origem da API (`https://api.exemplo.com`). Ausente = mesma origem. Em produção, só `https`. |
-| `VITE_AUTH_PROVIDER` | Não | Provedor de autenticação (P1.4.3.4a). Ausente = `supabase` (padrão). `torres` = modo experimental e isolado, aceito só no servidor de desenvolvimento do Vite; todo build o recusa. |
+| `VITE_AUTH_PROVIDER` | Não | Provedor de autenticação (P1.4.3.4a). Ausente = `supabase` (padrão). `torres` = modo isolado, aceito no servidor de desenvolvimento do Vite e no build próprio (`npm run build:torres`); o build padrão o recusa. |
 
 Não confundir com `VITE_API_URL`, que é o Supabase.
 
 ### Modo de autenticação (`VITE_AUTH_PROVIDER`, P1.4.3.4a)
 
 `src/config/auth-mode.ts` resolve o provedor com uma função pura, sem acesso
-ao navegador: `resolveAuthProvider(raw, { prod })`. `getAuthProvider()` aplica
+ao navegador: `resolveAuthProvider(raw, { prod, torresBuild })`. `getAuthProvider()` aplica
 a mesma função às variáveis do build.
 
-| Valor | Servidor de desenvolvimento (`vite`) | Qualquer build (`npm run build`, `vite build`, qualquer `--mode`) |
+| Valor | Servidor de desenvolvimento (`vite`) | Build padrão (`npm run build`, `vite build`, qualquer `--mode`) |
 |---|---|---|
 | ausente | `supabase` | `supabase`; o build funciona normalmente |
 | `supabase` | `supabase` | `supabase`; o build funciona normalmente |
@@ -51,13 +51,32 @@ a mesma função às variáveis do build.
   empacotamento**. Isso vale para qualquer `--mode`, inclusive `staging` e
   `development`. A mensagem cita só o nome da variável e o valor recusado;
   nenhum outro valor de ambiente é impresso.
-- **Onde o modo Torres funciona:** só no servidor de desenvolvimento do Vite
-  (`vite`/`npm run dev`), que não é bloqueado.
+- **Onde o modo Torres funciona:** no servidor de desenvolvimento do Vite
+  (`vite`/`npm run dev`) e no build de produção próprio (seção seguinte).
 - **Build padrão:** sem a variável, ou com qualquer valor diferente de
   `torres`, o build continua exatamente como antes.
 - **Testes:** `tests/unit/config/auth-mode.test.ts` (função) e
   `tests/unit/config/vite-auth-mode-build.test.ts` (configuração real do Vite
   e `vite build` pela CLI).
+
+### Build de produção Torres (`npm run build:torres`)
+
+Gera `dist-torres/`, usado pela imagem do proxy (`docs/backend-production-infra.md`). O build padrão não muda.
+
+- Exige `TORRES_PRODUCTION_BUILD=1` **e** `VITE_AUTH_PROVIDER=torres`, que o script define. Uma sem a outra é recusada, e
+  outro valor na primeira também.
+- Não lê nenhum `.env`. Além do provedor, só aceita `VITE_APP_NAME` e `VITE_APP_URL`; qualquer outra `VITE_*` é recusada.
+- Usa a entrada `main-torres.tsx`, com service worker e recuperação de chunks. A API é a da mesma origem.
+- No fim, varre os arquivos: endereço, SDK ou chave do Supabase, JWT, segredo do servidor, chave privada ou mapa de código
+  reprovam e apagam o resultado.
+- Navegadores: Chrome e Edge 89, Firefox 89 e Safari 15 em diante (a entrada usa `await` no nível do módulo).
+
+**Ainda sem integração neste build** (o menu mostra "Ainda não disponível"): recuperação, redefinição e troca de senha; cadastro e
+aprovação de vistoriador; financeiro, receitas e despesas; relatórios gerenciais; usuários; cadastros pendentes; auditoria;
+administração de empresas e vistoriadores; e toda a área autenticada do Torres Consulta. As páginas institucionais funcionam,
+mas os textos de "Sobre" e "Ajuda" ainda dizem que a autenticação é do Supabase.
+
+Testes: `tests/unit/config/torres-build.test.ts`.
 
 - **Mesma origem (recomendado, topologia A1).** O frontend chama
   `/api/v1/...`. Em desenvolvimento, o Vite repassa `/api` para
@@ -727,7 +746,7 @@ administrador da plataforma ou `SUPER_ADMIN`. Contrato em `docs/backend-mfa.md`,
 - Segredo e códigos ficam só na memória da tela: nada em armazenamento, URL ou cache. Recarregar a página os perde.
 - Sair da tela com o cadastro em andamento pede confirmação.
 - Se a confirmação ficar sem resposta, a tela avisa que o autenticador pode já estar ativo e orienta a tentar o login.
-- O build de produção continua recusando o modo Torres, então esta tela não existe em produção.
+- Existe no build de produção Torres; o build padrão não a tem.
 
 Testes: `tests/unit/shared/qr-code.test.ts`, `tests/unit/app/torres/torres-first-access.test.ts`,
 `tests/integration/torres-first-access.test.ts` e, no Chrome (`TORRES_BROWSER_TESTS=1`),

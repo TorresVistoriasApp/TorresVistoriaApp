@@ -1,5 +1,7 @@
 # Configuração e segredos por processo (production)
 
+Imagens, Compose, proxy e agendamento: `docs/backend-production-infra.md`.
+
 Cada processo recebe só o que usa. A validação está em `server/src/config/env.ts`; a leitura dos segredos, por
 variável ou por arquivo, em `server/src/config/secrets.ts`. Este documento não contém valores reais.
 
@@ -94,8 +96,8 @@ Sem build, na raiz do repositório: `npm run api:admin:remote -- status`.
 7. Cada pessoa cadastra o próprio MFA com a senha e o código (`docs/backend-mfa.md`, "Primeiro acesso com
    autorização de bootstrap") e depois entra normalmente.
 
-**Em produção ainda não há tela para o passo 7.** A API tem as rotas, mas a tela `/primeiro-acesso` existe só no modo
-Torres, que o build de produção recusa. O passo exige a migration `20261227090000003_audit-mfa-bootstrap-consumption`;
+O passo 7 é feito em `/primeiro-acesso`, que existe no build de produção Torres (`npm run build:torres`) e não no build padrão
+(Vercel/Supabase). Ele exige a migration `20261227090000003_audit-mfa-bootstrap-consumption`;
 sem ela, a confirmação falha sem gravar nada. Emita a autorização só quando a pessoa puder usá-la: ela vence em pouco
 tempo.
 
@@ -206,12 +208,10 @@ O papel da limpeza continua limitado a cadastros com mais de 7 dias. **Não** s�
 | 1 | Não executou: configuração, papel recusado ou banco indisponível | sim |
 | 2 | Incompleta: falha em um lote, trava perdida ou retenção não definida | se repetir |
 
-**Agendamento externo.** A API não agenda nada, e nenhum agendador está configurado. Sugestão: uma vez por dia, fora do
-horário de pico, num processo próprio só com as variáveis da matriz. Exemplo de linha do cron, a adaptar no servidor:
+**Parada:** SIGTERM, SIGINT ou 15 minutos de execução. O lote em andamento termina, nenhum outro começa, e o código é 2.
 
-```cron
-30 4 * * * <executar o container da limpeza com: node dist/auth-cleanup.js>
-```
+**Agendamento externo.** A API não agenda nada. As unidades do systemd estão em `infra/production/systemd` e ainda não foram
+instaladas em nenhum servidor (`docs/backend-production-infra.md`, "Processos periódicos").
 
 ## Credenciais que nunca são compartilhadas
 

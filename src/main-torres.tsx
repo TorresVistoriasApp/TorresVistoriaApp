@@ -2,14 +2,16 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { TorresAuthRuntime } from "@/app/torres";
 import { getAuthProvider } from "@/config/auth-mode";
+import { clearChunkReloadFlag, installChunkRecovery } from "@/shared/lib/chunk-load-recovery";
 import "@/styles/globals.css";
 
 /**
  * Entrada do aplicativo no modo de autenticação Torres (P1.4.3.4c.2; aplicativo
  * completo na P1.5.3.3, regra B1 revisada).
  *
- * Carregada SÓ pelo servidor de desenvolvimento com `VITE_AUTH_PROVIDER=torres`
- * (plugin `torres:auth-entry` em vite.config.ts, que troca a entrada no HTML).
+ * Carregada SÓ com `VITE_AUTH_PROVIDER=torres`, no servidor de desenvolvimento ou no build
+ * de produção próprio (`npm run build:torres`). O plugin `torres:auth-entry` de vite.config.ts
+ * troca a entrada no HTML.
  * Usa o roteador, os layouts e os guards do aplicativo, mas NUNCA alcança o
  * Supabase, nem por import dinâmico (tests/unit/config/main-torres-entry.test.ts).
  *
@@ -25,7 +27,14 @@ import "@/styles/globals.css";
  */
 
 if (getAuthProvider() !== "torres") {
-  throw new Error("src/main-torres.tsx só pode ser carregada com VITE_AUTH_PROVIDER=torres no servidor de desenvolvimento.");
+  throw new Error("src/main-torres.tsx só pode ser carregada com VITE_AUTH_PROVIDER=torres (desenvolvimento ou npm run build:torres).");
+}
+
+if (import.meta.env.PROD) {
+  installChunkRecovery();
+  clearChunkReloadFlag();
+  // Sem service worker o aplicativo funciona igual: a falha não impede a abertura.
+  void import("@/app/torres/torres-pwa").then((pwa) => pwa.registerTorresServiceWorker()).catch(() => undefined);
 }
 
 const { createTorresAuthRuntime, TorresApp, TorresAuthProvider } = await import("@/app/torres");

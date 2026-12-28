@@ -3,6 +3,7 @@ import { verifyAuthCleanupDatabaseRole } from "./infra/database/auth-cleanup-rol
 import { createPostgresDatabase, tlsOptions } from "./infra/database/postgres.ts";
 import { createSessionAdvisoryLock } from "./infra/database/session-advisory-lock.ts";
 import { sanitizeLogObject, serializeError } from "./infra/logging/sanitize.ts";
+import { installJobStop } from "./infra/process/job-stop.ts";
 import { AUTH_CLEANUP_LOCK_KEY, authCleanupExitCode, runAuthCleanup, type AuthCleanupLogger } from "./modules/auth/cleanup/auth-cleanup.ts";
 
 /**
@@ -17,7 +18,8 @@ import { AUTH_CLEANUP_LOCK_KEY, authCleanupExitCode, runAuthCleanup, type AuthCl
  * Saída: uma linha JSON por evento, a última com o resumo (`AUTH_CLEANUP_FINISHED`), só com contagens. Código de saída:
  *   0 → concluída, ou outra execução já estava em andamento;
  *   1 → não executou (configuração, papel recusado ou banco indisponível);
- *   2 → incompleta (falha em um lote, trava perdida ou retenção não definida). A próxima execução continua.
+ *   2 → incompleta (falha em um lote, trava perdida, parada pedida ou retenção não definida). A próxima execução continua.
+ * SIGTERM, SIGINT ou 15 minutos de execução: termina o lote em andamento e para (job-stop.ts).
  */
 
 function write(level: "info" | "error", object: Record<string, unknown>, message: string): void {
@@ -31,6 +33,7 @@ const logger: AuthCleanupLogger = {
 };
 
 async function run(config: AuthCleanupConfig): Promise<number> {
+  const stop = installJobStop({ onStop: (reason) => logger.error({ code: "AUTH_CLEANUP_STOP_REQUESTED", reason }, "parada da limpeza pedida") });
   const db = createPostgresDatabase(config.database, { logger: { error: (object, message) => logger.error(object, message) } });
   try {
     const verdict = await verifyAuthCleanupDatabaseRole(db);
@@ -48,8 +51,9 @@ async function run(config: AuthCleanupConfig): Promise<number> {
         ssl: tlsOptions(config.database),
       },
     });
-    return authCleanupExitCode(await runAuthCleanup({ db, lock, logger, batchSize: config.batchSize }));
+    return authCleanupExitCode(await runAuthCleanup({ db, lock, logger, batchSize: config.batchSize, stopRequested: stop.requested }));
   } finally {
+    stop.dispose();
     await db.close();
   }
 }

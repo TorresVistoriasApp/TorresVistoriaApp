@@ -97,7 +97,7 @@ export interface BuildAppOptions {
   /** Relatório em PDF (P1.6.9): impressão e limites substituíveis nos testes. Ausente: os de produção. */
   reportOptions?: Pick<InspectionReportServiceOptions, "render" | "prepareImage" | "limits">;
   /** Laudo (P1.6.10): impressão, código e limites substituíveis nos testes. Ausente: os de produção. */
-  laudoOptions?: Pick<LaudoServiceOptions, "render" | "prepareImage" | "verificationCode" | "limits">;
+  laudoOptions?: Pick<LaudoServiceOptions, "render" | "prepareImage" | "verificationCode" | "limits" | "outcomeCheckDelaysMs">;
   /** Validação pública do laudo (P1.7.4): limites substituíveis nos testes. Ausente: os de produção. */
   laudoVerificationOptions?: Pick<LaudoVerificationServiceOptions, "limits">;
 }

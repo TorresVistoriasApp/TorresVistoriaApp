@@ -43,7 +43,11 @@ import {
   GET_ASSESSMENT_SQL,
   GET_LAUDO_SQL,
   INSERT_ASSESSMENT_SQL,
+  INSERT_LAUDO_EMISSION_SQL,
   INSERT_LAUDO_SQL,
+  LOCK_LAUDO_EMISSION_SQL,
+  READ_LAUDO_EMISSION_SQL,
+  SETTLE_LAUDO_EMISSION_SQL,
   TRANSACTION_NOW_SQL,
   UPDATE_ASSESSMENT_SQL,
 } from "../../server/src/modules/vistoria/laudos/laudo-repository.ts";
@@ -185,6 +189,7 @@ export async function createInspectionsServer(
   const activeTypes: Array<{ id: string; tenant_id: string; name: string; price: string; sort_order: number }> = [];
   /** Avaliação técnica e laudos (P1.6.10), como as tabelas vistoria.inspection_assessments e inspection_laudos. */
   const assessments: Array<{ tenant_id: string; inspection_id: string; opinion: string | null; technical_notes: string | null; row_version: number; updated_at: string }> = [];
+  const emissions: Array<{ tenant_id: string; id: string; inspection_id: string; object_key: string; state: string }> = [];
   const laudos: Array<Record<string, unknown> & { tenant_id: string; inspection_id: string; id: string }> = [];
   /** Nome de exibição das empresas (tenancy.tenants.display_name), quando houver. */
   const tenantNames = new Map<string, string>();
@@ -304,6 +309,21 @@ export async function createInspectionsServer(
           }
           if (text === GET_LAUDO_SQL) {
             return result(laudos.filter((entry) => entry.tenant_id === values[0] && entry.tenant_id === context && entry.inspection_id === values[1]).map((entry) => ({ ...entry })));
+          }
+          if (text === INSERT_LAUDO_EMISSION_SQL) {
+            const [tenantId, id, inspectionId, objectKey] = values as string[];
+            emissions.push({ tenant_id: tenantId!, id: id!, inspection_id: inspectionId!, object_key: objectKey!, state: "pending" });
+            return result([]);
+          }
+          if (text === LOCK_LAUDO_EMISSION_SQL || text === READ_LAUDO_EMISSION_SQL) {
+            return result(emissions.filter((entry) => entry.tenant_id === values[0] && entry.id === values[1] && (text === READ_LAUDO_EMISSION_SQL || entry.state === "pending")).map((entry) => ({ ...entry })));
+          }
+          if (text === SETTLE_LAUDO_EMISSION_SQL) {
+            const emission = emissions.find((entry) => entry.tenant_id === values[0] && entry.id === values[1] && entry.state === "pending");
+            if (!emission) return result([]);
+            if ((values[2] === "confirmed") !== laudos.some((entry) => entry.id === emission.id)) throw new DatabaseQueryError("23514");
+            emission.state = values[2] as string;
+            return result([{ id: emission.id }]);
           }
           if (text === TRANSACTION_NOW_SQL) return result(ownInspection(values[0], values[1]) ? [{ now: new Date() }] : []);
           if (text === INSERT_LAUDO_SQL) {
@@ -539,6 +559,8 @@ export async function createInspectionsServer(
     /** Avaliações técnicas e laudos emitidos (todas as empresas), P1.6.10. */
     assessments,
     laudos,
+    /** Emissões de laudo (Bloco 4A), como vistoria.inspection_laudo_emissions. */
+    laudoEmissions: emissions,
     /** Nome de exibição da empresa (aparece no relatório em PDF). */
     tenantName(tenant: keyof typeof tenants, name: string): void {
       tenantNames.set(tenants[tenant], name);

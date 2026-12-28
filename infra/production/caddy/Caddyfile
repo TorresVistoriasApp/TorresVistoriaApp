@@ -1,0 +1,139 @@
+# Proxy de produção: único serviço com portas publicadas. Entrega o frontend e repassa /api, na mesma origem.
+{
+	admin off
+	persist_config off
+	http_port 8080
+	https_port 8443
+	grace_period 100s
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(self), geolocation=(self), microphone=()"
+		-Server
+		-Via
+	}
+}
+
+{$TORRES_SITE_ADDRESS} {
+	import tls/{$TORRES_TLS_MODE:files}.caddy
+	import security_headers
+	encode zstd gzip
+
+	log {
+		# Sem cabeçalhos (cookies), sem a query, que pode trazer nome ou placa pesquisados, e sem o código do laudo.
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				resp_headers delete
+				request>uri regexp "(/public/laudos/|/validar/).*$|\?.*$" "$1"
+			}
+		}
+	}
+
+	# Saúde pública: só "ok" ou "unavailable". Os detalhes ficam na rede interna.
+	handle /healthz {
+		rewrite * /health/ready
+		reverse_proxy api:3333 {
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 5s
+			}
+			@up status 200
+			handle_response @up {
+				header Cache-Control no-store
+				respond "ok" 200
+			}
+			handle_response {
+				header Cache-Control no-store
+				respond "unavailable" 503
+			}
+		}
+	}
+
+	handle /api/* {
+		# Maior corpo legítimo: foto de 2 MiB em base64, cerca de 2,8 MiB.
+		request_body {
+			max_size 4MiB
+		}
+		reverse_proxy api:3333 {
+			# O Caddy descarta X-Forwarded-* vindos de fora e grava o IP da conexão. Os demais cabeçalhos de origem
+			# não são usados pela API; são removidos para nunca virarem uma porta de entrada.
+			header_up -Forwarded
+			header_up -X-Real-IP
+			header_up -True-Client-IP
+			header_up -CF-Connecting-IP
+			header_up -X-Request-Id
+			transport http {
+				dial_timeout 5s
+				# Laudo e relatório levam até 90 s.
+				response_header_timeout 110s
+			}
+		}
+	}
+
+	# Rotas internas da API nunca caem no aplicativo nem são publicadas.
+	@internal path /health /health/* /docs /docs/* /api
+	handle @internal {
+		respond 404
+	}
+
+	handle {
+		root * /srv/app
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+
+		# Arquivo com hash ou imagem que não existe é 404, nunca o index.html.
+		@assets path /assets/*
+		handle @assets {
+			header Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+		@files path /images/* /fonts/* *.js *.webmanifest
+		handle @files {
+			header Cache-Control "public, max-age=0, must-revalidate"
+			file_server
+		}
+		handle {
+			header Cache-Control "public, max-age=0, must-revalidate"
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	handle_errors {
+		header -Cache-Control
+		header Cache-Control no-store
+		@api path /api/*
+		handle @api {
+			header Content-Type "application/json; charset=utf-8"
+			@large expression {err.status_code} == 413
+			respond @large `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"Conteúdo maior que o permitido.","requestId":"proxy"}}` 413
+			respond `{"error":{"code":"SERVICE_UNAVAILABLE","message":"Serviço indisponível. Tente novamente em instantes.","requestId":"proxy"}}` {err.status_code}
+		}
+		@health path /healthz /health/ready
+		respond @health "unavailable" 503
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}
+
+# Healthcheck do container: só no loopback dele.
+http://127.0.0.1:2020 {
+	respond /healthz 200
+}
