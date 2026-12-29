@@ -1,56 +1,52 @@
-import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
+import { imageSrcSet, PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { HeroConsultaForm } from "./hero-consulta-form";
 
-const HERO_IMAGE = PUBLIC_IMAGES.consultations.hero;
-const HERO_SRCSET =
-  "/images/consultations/hero-bg-768.webp 768w, /images/consultations/hero-bg-1280.webp 1280w, /images/consultations/hero-bg-1920.webp 1920w";
+const { hero, heroMobile } = PUBLIC_IMAGES.studio;
 
 /**
- * Hero da landing (cabeçalho visual da página).
- * Composição única: marca, uma promessa, uma frase e a busca.
+ * Hero da landing: promessa e busca à esquerda, carro à direita.
+ * A placa do carro é a mesma do relatório de exemplo, e o campo de busca é uma placa.
  */
 export function HeroSection() {
   return (
     <section
       id="inicio"
-      className="landing-hero-cinematic relative flex min-h-[100svh] flex-col overflow-hidden"
+      className="landing-hero-cinematic on-dark relative flex flex-col overflow-hidden pt-16 sm:pt-[4.5rem] lg:min-h-[min(100svh,54rem)]"
     >
-      <div className="pointer-events-none absolute inset-0" aria-hidden>
-        <img
-          src={HERO_IMAGE}
-          srcSet={HERO_SRCSET}
-          sizes="100vw"
-          alt=""
-          width={1920}
-          height={1280}
-          decoding="async"
-          fetchPriority="high"
-          className="landing-hero-photo absolute inset-0 h-full w-full object-cover object-[center_58%]"
-        />
-        <div className="landing-hero-cinematic-veil absolute inset-0" />
+      <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center px-4 pt-10 sm:px-6 sm:pt-16 lg:px-8 lg:py-16">
+        <div className="max-w-[36rem]">
+          <h1 className="landing-hero-enter text-balance text-[2.5rem] font-semibold leading-[1.04] sm:text-[3.5rem] lg:text-[4rem]">
+            O passado do carro, antes de você fechar negócio.
+          </h1>
+          <p className="landing-hero-enter landing-hero-enter-delay-2 mt-5 max-w-[30rem] text-pretty text-base leading-relaxed text-ink-muted sm:mt-6 sm:text-lg">
+            Leilão, sinistro, roubo e restrições em um relatório claro. Informe a placa ou o chassi
+            e pague só pela consulta que precisar.
+          </p>
+          <div className="landing-hero-enter landing-hero-enter-delay-4 mt-8 sm:mt-10">
+            <HeroConsultaForm />
+          </div>
+        </div>
       </div>
 
-      <div className="relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 pb-16 pt-28 text-center sm:px-6 sm:pb-20 sm:pt-32">
-        <p className="landing-hero-enter landing-hero-enter-delay-1 text-[2rem] font-bold tracking-[-0.03em] text-white drop-shadow-[0_2px_16px_rgb(0_0_0_/_0.45)] sm:text-[2.5rem] lg:text-[2.75rem]">
-          Torres <span className="text-primary">Consulta</span>
-        </p>
-
-        <p className="landing-hero-enter landing-hero-enter-delay-2 mt-4 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#ff9a5c] sm:text-xs">
-          A consulta que protege sua compra
-        </p>
-
-        <h1 className="landing-hero-enter landing-hero-enter-delay-3 mt-5 max-w-2xl text-balance text-[1.625rem] font-bold leading-[1.12] tracking-[-0.025em] text-white drop-shadow-[0_2px_14px_rgb(0_0_0_/_0.4)] sm:mt-6 sm:text-[2.125rem] lg:text-[2.5rem]">
-          Saiba tudo sobre o veículo antes de fechar negócio
-        </h1>
-
-        <p className="landing-hero-enter landing-hero-enter-delay-4 mt-4 max-w-md text-pretty text-[15px] font-medium leading-[1.65] text-white/85 drop-shadow-[0_1px_10px_rgb(0_0_0_/_0.45)] sm:text-base">
-          Leilão, sinistro, roubo e restrições em um relatório claro. Digite a placa ou o chassi e
-          receba o resultado na hora.
-        </p>
-
-        <div className="landing-hero-enter landing-hero-enter-delay-5 mt-9 w-full max-w-xl sm:mt-11">
-          <HeroConsultaForm />
-        </div>
+      <div
+        className="pointer-events-none relative -mt-2 sm:mx-auto sm:max-w-2xl lg:absolute lg:inset-0 lg:mt-0 lg:max-w-none"
+        aria-hidden
+      >
+        <picture>
+          <source media="(min-width: 64rem)" srcSet={imageSrcSet(hero)} sizes="100vw" type="image/webp" />
+          <img
+            src={hero[1600]}
+            srcSet={imageSrcSet(heroMobile)}
+            sizes="(min-width: 40rem) 42rem, 100vw"
+            alt=""
+            width={1200}
+            height={960}
+            decoding="async"
+            fetchPriority="high"
+            className="landing-hero-photo h-auto w-full lg:h-full lg:object-cover lg:object-[25%_50%]"
+          />
+        </picture>
+        <div className="landing-hero-cinematic-veil absolute inset-0 hidden lg:block" />
       </div>
     </section>
   );

@@ -20,18 +20,18 @@ export const evaluationSpan2 = "sm:col-span-2";
 export const evaluationSpan3 = "lg:col-span-3 sm:col-span-2";
 
 export const selectInputClass = cn(
-  "flex h-11 w-full min-h-[44px] rounded-xl border border-border bg-card px-4 text-sm shadow-soft touch-target",
+  "flex h-11 w-full min-h-[44px] rounded-md border border-border-strong bg-card px-3.5 text-base text-foreground touch-target sm:text-sm",
   "transition-colors duration-150 focus-visible:border-primary focus-visible:outline-none",
-  "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+  "focus-visible:ring-3 focus-visible:ring-ring/25",
   "disabled:cursor-not-allowed disabled:opacity-60",
 );
 
 export const textareaInputClass = cn(
-  "w-full min-h-[120px] rounded-xl border border-border bg-card px-4 py-3 text-sm leading-relaxed shadow-soft",
-  "placeholder:text-muted-foreground",
+  "w-full min-h-[120px] rounded-md border border-border-strong bg-card px-3.5 py-3 text-base leading-relaxed text-foreground sm:text-sm",
+  "placeholder:text-subtle-foreground",
   "transition-colors duration-150 focus-visible:border-primary focus-visible:outline-none",
-  "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+  "focus-visible:ring-3 focus-visible:ring-ring/25",
 );
 
 export const formIntroClass =
-  "rounded-xl border border-brand-border bg-brand-subtle px-4 py-3 sm:px-5 sm:py-3.5";
+  "border-l-2 border-primary bg-muted px-4 py-3 text-sm sm:px-5 sm:py-3.5";

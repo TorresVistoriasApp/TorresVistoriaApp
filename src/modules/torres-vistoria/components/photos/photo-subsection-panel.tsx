@@ -10,7 +10,7 @@ interface PhotoSubsectionPanelProps {
 export function PhotoSubsectionPanel({ title, children, className }: PhotoSubsectionPanelProps) {
   return (
     <section className={cn("space-y-2", className)}>
-      <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-xs">
+      <h4 className="text-xs font-semibold text-muted-foreground">
         {title}
       </h4>
       {children}

@@ -65,7 +65,10 @@ export const PRICING_PLANS = [
 
 type Plan = (typeof PRICING_PLANS)[number];
 
-const DEFAULT_INDEX = Math.max(0, PRICING_PLANS.findIndex((plan) => plan.highlighted));
+const DEFAULT_INDEX = Math.max(
+  0,
+  PRICING_PLANS.findIndex((plan) => plan.highlighted),
+);
 
 function toNumber(value: string) {
   return Number.parseFloat(value.replace(",", "."));
@@ -78,80 +81,65 @@ function PlanCard({ plan }: { plan: Plan }) {
     ? (toNumber(plan.originalPrice) - toNumber(plan.price)).toFixed(2).replace(".", ",")
     : null;
 
+  const highlighted = plan.highlighted;
+
   return (
     <article
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-2xl border bg-card",
-        plan.highlighted
-          ? "border-primary/30 shadow-[0_20px_48px_rgb(16_21_28_/_0.08)]"
-          : "border-[rgb(16_21_28_/_0.08)]",
+        "flex h-full flex-col rounded-xl border p-6 sm:p-7",
+        highlighted ? "on-dark border-ink bg-ink" : "border-border-strong bg-card",
       )}
     >
-      <div
-        className={cn(
-          "flex items-center justify-between gap-2 border-b px-6 py-4",
-          plan.highlighted
-            ? "border-primary/10 bg-brand-subtle/50"
-            : "border-[rgb(16_21_28_/_0.06)]",
-        )}
-      >
-        <span className="flex items-center gap-2.5 text-sm font-bold tracking-tight text-foreground">
-          <Icon
-            className={cn("h-4 w-4", plan.highlighted ? "text-primary" : "text-subtle-foreground")}
-            strokeWidth={1.5}
-            aria-hidden
-          />
+      <div className="flex min-h-7 items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2.5 text-xl font-semibold">
+          <Icon className="h-5 w-5 text-primary" strokeWidth={1.75} aria-hidden />
           {plan.name}
-        </span>
-        {plan.highlighted && (
-          <span className="rounded-md bg-primary px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] text-primary-foreground">
+        </h3>
+        {highlighted && (
+          <span className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
             Mais popular
           </span>
         )}
       </div>
+      <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">{plan.description}</p>
 
-      <div className="flex flex-1 flex-col p-6 sm:p-7">
-        <p className="text-[15px] leading-[1.65] text-muted-foreground">{plan.description}</p>
-
-        <div className="mt-6 flex items-end gap-1.5">
-          <span className="pb-1.5 text-sm font-medium text-muted-foreground">R$</span>
-          <span className="tabular text-[2.375rem] font-bold leading-none tracking-[-0.03em] text-foreground">
-            {plan.price}
-          </span>
-          <span className="pb-1.5 text-sm text-muted-foreground">por consulta</span>
-        </div>
-
-        {plan.originalPrice && (
-          <p className="mt-2 text-xs">
-            <span className="text-subtle-foreground line-through">R$ {plan.originalPrice}</span>
-            <span className="ml-2 font-semibold text-success">economize R$ {discount}</span>
-          </p>
-        )}
-
-        <ul className="mt-6 flex-1 space-y-3 border-t border-[rgb(16_21_28_/_0.06)] pt-6">
-          {features.map((feature) => (
-            <li key={feature} className="flex items-start gap-2.5 text-sm font-medium text-foreground">
-              <Check
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary"
-                strokeWidth={2.5}
-                aria-hidden
-              />
-              {feature}
-            </li>
-          ))}
-        </ul>
-
-        <Button
-          variant={plan.highlighted ? "default" : "outline"}
-          className={cn("mt-7 w-full tracking-wide", plan.highlighted && "shadow-glow")}
-          asChild
-        >
-          <Link to={ROUTES.consultar}>
-            {plan.highlighted ? "Quero este plano" : "Escolher este plano"}
-            <ArrowRight className="h-4 w-4" aria-hidden />
-          </Link>
-        </Button>
+      <div className="mt-6 flex items-end gap-1.5">
+        <span className="pb-1.5 text-base font-medium text-muted-foreground">R$</span>
+        <span className="ui-metric text-[3.25rem] font-semibold leading-none text-foreground">
+          {plan.price}
+        </span>
+        <span className="pb-1.5 text-sm text-muted-foreground">por consulta</span>
       </div>
+
+      <p className="mt-2 min-h-5 text-sm">
+        {plan.originalPrice && (
+          <>
+            <span className="text-muted-foreground line-through">R$ {plan.originalPrice}</span>
+            <span className="ml-2 font-medium text-foreground">economize R$ {discount}</span>
+          </>
+        )}
+      </p>
+
+      <ul className="mt-6 flex-1 space-y-3 border-t border-border pt-6">
+        {features.map((feature) => (
+          <li key={feature} className="flex items-start gap-3 text-[15px] text-foreground">
+            <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" strokeWidth={2.5} aria-hidden />
+            {feature}
+          </li>
+        ))}
+      </ul>
+
+      <Button
+        variant={highlighted ? "default" : "outline"}
+        size="lg"
+        className="mt-8 w-full"
+        asChild
+      >
+        <Link to={ROUTES.consultar}>
+          {highlighted ? "Quero este plano" : "Escolher este plano"}
+          <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+      </Button>
     </article>
   );
 }
@@ -165,7 +153,10 @@ function PricingScrollerMobile() {
     const scroller = scrollerRef.current;
     const slide = scroller?.children[index] as HTMLElement | undefined;
     if (!scroller || !slide) return;
-    scroller.scrollTo({ left: slide.offsetLeft - scroller.offsetLeft, behavior: "smooth" });
+    scroller.scrollTo({
+      left: slide.offsetLeft - scroller.offsetLeft,
+      behavior: "smooth",
+    });
   }, []);
 
   useEffect(() => {
@@ -183,7 +174,9 @@ function PricingScrollerMobile() {
     let nearest = 0;
     let smallest = Number.POSITIVE_INFINITY;
     slides.forEach((slide, index) => {
-      const distance = Math.abs(slide.offsetLeft - scroller.offsetLeft + slide.offsetWidth / 2 - center);
+      const distance = Math.abs(
+        slide.offsetLeft - scroller.offsetLeft + slide.offsetWidth / 2 - center,
+      );
       if (distance < smallest) {
         smallest = distance;
         nearest = index;
@@ -207,19 +200,19 @@ function PricingScrollerMobile() {
         ))}
       </div>
 
-      <div className="mt-4 flex items-center justify-center gap-2">
+      <div className="mt-3 flex items-center justify-center">
         {PRICING_PLANS.map((plan, index) => (
           <button
             key={plan.name}
             type="button"
             onClick={() => scrollToIndex(index)}
-            className="flex h-8 min-h-8 w-6 items-center justify-center"
+            className="flex h-11 w-11 items-center justify-center"
             aria-label={`Ver plano ${plan.name}`}
             aria-current={activeIndex === index}
           >
             <span
               className={cn(
-                "h-1.5 rounded-full transition-all duration-200",
+                "h-1.5 rounded-full ",
                 activeIndex === index ? "w-5 bg-primary" : "w-1.5 bg-border-strong",
               )}
             />

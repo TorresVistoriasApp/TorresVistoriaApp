@@ -49,12 +49,13 @@ export function ConsultaForm({ onSubmit, submitting }: ConsultaFormProps) {
   return (
     <form onSubmit={handleSubmit((data) => onSubmit(toConsultaRequest(data)))} className="space-y-6">
       <div className="space-y-3">
-        <div className="inline-flex rounded-xl border border-border bg-muted/40 p-1">
+        <div className="landing-segment inline-flex!">
           {SEARCH_MODES.map((mode) => (
             <button
               key={mode.id}
               type="button"
               onClick={() => switchMode(mode.id)}
+              aria-pressed={searchBy === mode.id}
               className={cn(
                 "rounded-lg px-4 py-2 text-sm font-semibold transition-colors",
                 searchBy === mode.id

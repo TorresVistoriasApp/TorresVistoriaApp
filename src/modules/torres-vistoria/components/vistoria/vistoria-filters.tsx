@@ -46,20 +46,28 @@ export function VistoriaFilters({ filters, onChange }: VistoriaFiltersProps) {
         aria-expanded={open}
       >
         <div className="flex items-center gap-2">
-          <SlidersHorizontal className="h-4 w-4 text-primary" />
-          <span className="text-sm font-bold">Filtros</span>
+          <SlidersHorizontal className="h-4 w-4 text-muted-foreground" />
+          <span className="font-display text-base font-semibold">Filtros</span>
           {activeCount > 0 && (
-            <span className="ui-metric rounded-full bg-primary px-2 py-0.5 text-[10px] font-bold text-primary-foreground">
+            <span className="ui-metric rounded-sm bg-primary px-1.5 py-0.5 text-xs font-semibold text-primary-foreground">
               {activeCount}
             </span>
           )}
         </div>
         <ChevronDown
-          className={cn("h-4 w-4 text-muted-foreground transition-transform lg:hidden", open && "rotate-180")}
+          className={cn(
+            "h-4 w-4 text-muted-foreground transition-transform lg:hidden",
+            open && "rotate-180",
+          )}
         />
       </button>
 
-      <div className={cn("border-t border-border px-4 pb-4 sm:px-5 sm:pb-5", !open && "hidden lg:block")}>
+      <div
+        className={cn(
+          "border-t border-border px-4 pb-4 sm:px-5 sm:pb-5",
+          !open && "hidden lg:block",
+        )}
+      >
         <div className="grid gap-4 pt-4 sm:grid-cols-2 xl:grid-cols-4">
           <div className="sm:col-span-2 xl:col-span-2">
             <Label htmlFor="filter-search" className="mb-2 block">
@@ -94,10 +102,10 @@ export function VistoriaFilters({ filters, onChange }: VistoriaFiltersProps) {
                       })
                     }
                     className={cn(
-                      "touch-target rounded-md px-3 py-2.5 text-xs font-semibold transition-colors duration-150 sm:rounded-full sm:py-1.5",
+                      "touch-target rounded-md px-3 py-2.5 text-sm font-medium transition-colors duration-150 sm:px-4",
                       isActive
-                        ? "bg-primary text-primary-foreground shadow-soft"
-                        : "bg-card text-muted-foreground hover:bg-brand-subtle hover:text-primary sm:border sm:border-border",
+                        ? "bg-ink text-white"
+                        : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground sm:border sm:border-border-strong",
                     )}
                   >
                     {opt.label}
@@ -150,7 +158,13 @@ export function VistoriaFilters({ filters, onChange }: VistoriaFiltersProps) {
 
         {activeCount > 0 && (
           <div className="mt-4 flex justify-stretch sm:justify-end">
-            <Button type="button" variant="ghost" size="sm" className="w-full touch-target sm:w-auto" onClick={clear}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full touch-target sm:w-auto"
+              onClick={clear}
+            >
               <X className="h-3.5 w-3.5" />
               Limpar filtros
             </Button>

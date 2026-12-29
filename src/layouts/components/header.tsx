@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Car, ChevronDown, LogOut, Menu } from "lucide-react";
+import { ChevronDown, LogOut, Menu } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { ProductCrossLink } from "@/modules/torres-consulta/components/landing/product-cross-link";
 import { isEnabled } from "@/core/feature-flags";
@@ -38,8 +38,7 @@ export function Header({ actions }: { actions?: ReactNode }) {
             >
               <Menu className="h-5 w-5" />
             </Button>
-            <Car className="h-5 w-5 shrink-0 text-primary max-[360px]:hidden" aria-hidden />
-            <p className="truncate text-sm font-semibold text-foreground">
+            <p className="truncate font-display text-base font-medium text-foreground">
               Boas vindas, {displayName}!
             </p>
           </div>
@@ -48,7 +47,7 @@ export function Header({ actions }: { actions?: ReactNode }) {
             <ProductCrossLink
               to={consultaEnabled ? ROUTES.consultaNew : ROUTES.consultaLanding}
               label={consultaEnabled ? "Torres Consulta" : "Conhecer Torres Consulta"}
-              className="hidden rounded-lg border border-border bg-card px-3 py-1.5 text-xs sm:inline-flex"
+              className="hidden min-h-11 px-3 text-sm font-medium lg:inline-flex"
             />
             {actions}
             <DropdownMenu>
@@ -57,16 +56,15 @@ export function Header({ actions }: { actions?: ReactNode }) {
                   type="button"
                   aria-label="Abrir menu da conta"
                   className={cn(
-                    "group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5",
+                    "group flex items-center gap-2 rounded-md px-1.5 py-1",
                     "transition-colors duration-150 hover:bg-muted",
                     "data-[state=open]:bg-muted",
-                    "sm:gap-3 sm:px-3",
+                    "sm:gap-2.5 sm:px-2",
                   )}
                 >
                   <UserAvatar name={fullName ?? email} avatarUrl={avatarUrl} size="sm" />
-                  <div className="hidden min-w-0 text-left md:block">
-                    <p className="truncate text-sm font-semibold">{displayName}</p>
-                    <p className="text-[10px] text-muted-foreground">Online</p>
+                  <div className="hidden min-w-0 max-w-44 text-left xl:block">
+                    <p className="truncate text-sm font-medium">{displayName}</p>
                   </div>
                   <ChevronDown
                     className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180"

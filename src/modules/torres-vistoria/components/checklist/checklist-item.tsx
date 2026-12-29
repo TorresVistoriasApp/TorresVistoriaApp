@@ -158,7 +158,7 @@ export function ChecklistItemRow({ item, index, disabled, onUpdate }: ChecklistI
         </div>
 
         <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <p className="text-xs font-semibold text-muted-foreground">
             Resultado da inspeção
           </p>
           <ChecklistStatusToggle
@@ -194,7 +194,7 @@ export function ChecklistItemRow({ item, index, disabled, onUpdate }: ChecklistI
               type="button"
               disabled={disabled}
               onClick={closeOptionalNotes}
-              className="shrink-0 text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+              className="shrink-0 text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
             >
               Fechar
             </button>
@@ -222,7 +222,7 @@ export function ChecklistItemRow({ item, index, disabled, onUpdate }: ChecklistI
             onClick={() => setShowOptionalNotes(true)}
             className={cn(
               "mt-3 flex w-full items-center gap-3 rounded-lg border border-dashed border-border bg-muted px-3 py-3 text-left transition-colors duration-150",
-              "hover:bg-brand-subtle disabled:opacity-50",
+              "hover:bg-muted disabled:opacity-50",
             )}
           >
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground shadow-soft">
@@ -232,7 +232,7 @@ export function ChecklistItemRow({ item, index, disabled, onUpdate }: ChecklistI
               <span className="block text-xs font-semibold text-foreground">
                 Observações técnicas
               </span>
-              <span className="mt-0.5 block text-[11px] text-muted-foreground">
+              <span className="mt-0.5 block text-xs text-muted-foreground">
                 Opcional. Toque para registrar achados ou apontamentos.
               </span>
             </span>

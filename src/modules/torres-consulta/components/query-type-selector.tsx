@@ -20,18 +20,18 @@ export function QueryTypeSelector({ value, onChange }: QueryTypeSelectorProps) {
             onClick={() => onChange(item.type)}
             aria-pressed={selected}
             className={cn(
-              "flex flex-col gap-2 rounded-xl border p-4 text-left transition-all",
+              "flex flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-150",
               selected
-                ? "border-primary/50 bg-primary/5 shadow-glow"
-                : "border-border bg-card hover:border-primary/30 hover:bg-primary/5",
-              item.highlighted && !selected && "border-primary/25",
+                ? "border-primary bg-brand-subtle ring-1 ring-primary"
+                : "border-border bg-card hover:border-border-strong hover:bg-muted",
+              item.highlighted && !selected && "border-border-strong",
             )}
           >
             <div className="flex items-start justify-between gap-2">
-              <span className="text-sm font-bold tracking-tight">{item.label}</span>
+              <span className="text-[15px] font-semibold">{item.label}</span>
               {selected && <Check className="h-4 w-4 shrink-0 text-primary" />}
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">{item.description}</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">{item.description}</p>
           </button>
         );
       })}

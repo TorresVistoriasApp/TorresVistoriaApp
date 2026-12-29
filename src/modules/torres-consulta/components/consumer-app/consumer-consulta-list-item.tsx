@@ -9,61 +9,69 @@ import {
   getConsumerConsultaStatusClass,
   getConsumerConsultaStatusLabel,
 } from "@/modules/torres-consulta/utils/consumer-consulta-presentation";
-import { cn } from "@/shared/lib/utils";
+import { PlateTag } from "@/shared/components/plate-tag";
 
 interface ConsumerConsultaListItemProps {
   consulta: ConsumerConsulta;
-  variant?: "card" | "flat";
 }
 
-export function ConsumerConsultaListItem({
-  consulta,
-  variant = "card",
-}: ConsumerConsultaListItemProps) {
+/** Linha de consulta: a linha inteira abre o detalhe; o download é uma ação à parte. */
+export function ConsumerConsultaListItem({ consulta }: ConsumerConsultaListItemProps) {
   const identifier = getConsumerConsultaIdentifier(consulta);
   const downloadable = canDownloadConsumerConsulta(consulta);
 
   return (
-    <article
-      className={cn(
-        "group p-5 transition-colors duration-150 sm:p-6",
-        variant === "card" ? "ui-panel ui-panel-interactive" : "hover:bg-brand-subtle",
+    <article className="group relative flex items-center gap-4 px-5 py-4 transition-colors duration-150 hover:bg-muted sm:gap-6 sm:px-6">
+      {consulta.plate ? (
+        <PlateTag plate={identifier} size="sm" className="w-[5.75rem]" />
+      ) : (
+        <span className="w-[5.75rem] shrink-0 truncate font-mono text-[13px] font-semibold text-foreground">
+          {identifier}
+        </span>
       )}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="font-mono text-base font-bold uppercase tracking-[0.08em] text-foreground">
-            {identifier}
-          </p>
-          <p className="mt-0.5 text-[13px] text-muted-foreground">
-            {formatConsumerConsultaDate(consulta.createdAt)} · {consulta.planName}
-          </p>
-        </div>
-        <span className={cn("shrink-0", getConsumerConsultaStatusClass(consulta.status))}>
-          {getConsumerConsultaStatusLabel(consulta.status)}
+
+      <div className="min-w-0 flex-1">
+        <Link
+          to={ROUTES.consultaAppConsultaDetail(consulta.id)}
+          aria-label={`Ver detalhes da consulta ${identifier}`}
+          className="block truncate text-[15px] font-semibold text-foreground after:absolute after:inset-0"
+        >
+          Plano {consulta.planName}
+        </Link>
+        <p className="mt-0.5 text-sm tabular-nums text-muted-foreground">
+          {formatConsumerConsultaDate(consulta.createdAt)}
+        </p>
+        <span className="mt-2 block sm:hidden">
+          <span className={getConsumerConsultaStatusClass(consulta.status)}>
+            {getConsumerConsultaStatusLabel(consulta.status)}
+          </span>
         </span>
       </div>
 
-      <div className="mt-4 flex items-center gap-2">
-        <Link
-          to={ROUTES.consultaAppConsultaDetail(consulta.id)}
-          className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-muted px-3 text-sm font-semibold text-foreground transition-colors hover:bg-border"
-        >
-          Ver detalhes
-          <ChevronRight className="h-4 w-4 text-subtle-foreground" aria-hidden />
-        </Link>
+      <span className="hidden shrink-0 sm:block">
+        <span className={getConsumerConsultaStatusClass(consulta.status)}>
+            {getConsumerConsultaStatusLabel(consulta.status)}
+          </span>
+      </span>
+
+      <div className={downloadable ? "w-11 shrink-0" : "hidden w-11 shrink-0 sm:block"}>
         {downloadable && (
           <a
             href={consulta.documentUrl!}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-primary transition-colors hover:bg-brand-subtle"
+            className="relative z-10 inline-flex h-11 w-11 items-center justify-center rounded-md border border-border-strong bg-card text-foreground transition-colors duration-150 hover:border-foreground/40 hover:text-primary"
             aria-label={`Baixar relatório ${identifier}`}
           >
-            <Download className="h-4 w-4" aria-hidden />
+            <Download className="h-[18px] w-[18px]" aria-hidden />
           </a>
         )}
       </div>
+
+      <ChevronRight
+        className="hidden h-5 w-5 shrink-0 text-subtle-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground sm:block"
+        aria-hidden
+      />
     </article>
   );
 }

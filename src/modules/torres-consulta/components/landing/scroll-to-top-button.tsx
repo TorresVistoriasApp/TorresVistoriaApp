@@ -20,7 +20,7 @@ export function ScrollToTopButton() {
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}
       className={cn(
-        "fixed bottom-5 right-5 z-40 flex h-11 w-11 items-center justify-center rounded-full",
+        "fixed bottom-5 right-5 z-40 flex h-11 w-11 items-center justify-center rounded-md",
         "border border-border bg-card text-foreground shadow-elevated",
         "transition-opacity duration-200 hover:bg-muted",
         visible ? "opacity-100" : "pointer-events-none opacity-0",

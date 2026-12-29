@@ -10,7 +10,6 @@ import {
 } from "@/shared/lib/chart-theme";
 import { ChartResponsiveContainer } from "@/shared/components/charts/chart-responsive-container";
 import { MonthlyChartNavigation } from "@/shared/components/charts/monthly-chart-navigation";
-import { useSvgGradientRef } from "@/shared/hooks/use-svg-gradient";
 
 export type MonthlyChartPoint = {
   month: string;
@@ -37,7 +36,6 @@ export function RevenueChart({
   onPrevious,
   onNext,
 }: RevenueChartProps) {
-  const barGradient = useSvgGradientRef("revenueBar");
   const chartData = data.map((row) => ({
     ...row,
     label: formatMonthLabel(row.month),
@@ -84,15 +82,15 @@ export function RevenueChart({
       {navigation}
       <div className="chart-responsive">
         <ChartResponsiveContainer>
-          <BarChart data={visibleData} margin={{ top: 12, right: 12, left: 0, bottom: 4 }}>
-            <defs>
-              <linearGradient id={barGradient.id} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={CHART_COLORS.primaryLight} />
-                <stop offset="100%" stopColor={CHART_COLORS.primary} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="label" {...chartAxisStyle} interval={0} dy={8} />
+          <BarChart data={visibleData} margin={{ top: 12, right: 16, left: 0, bottom: 4 }}>
+            <CartesianGrid stroke={CHART_COLORS.grid} vertical={false} />
+            <XAxis
+              dataKey="label"
+              {...chartAxisStyle}
+              interval={0}
+              dy={8}
+              tickFormatter={(value: string) => value.slice(0, 3)}
+            />
             <YAxis
               {...chartAxisStyle}
               domain={[0, yMax]}
@@ -106,14 +104,14 @@ export function RevenueChart({
               {...chartTooltipStyle}
               formatter={(value: number) => [formatCurrency(value), "Receita"]}
               labelFormatter={(label) => `Mês: ${label}`}
-              cursor={{ fill: CHART_COLORS.primarySoft, radius: 8 }}
+              cursor={{ fill: CHART_COLORS.hover }}
             />
             <Bar
               dataKey="revenue"
-              fill={barGradient.url}
+              fill={CHART_COLORS.primary}
               name="Receita"
-              radius={[8, 8, 0, 0]}
-              maxBarSize={44}
+              radius={[4, 4, 0, 0]}
+              maxBarSize={36}
             />
           </BarChart>
         </ChartResponsiveContainer>

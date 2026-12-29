@@ -43,27 +43,27 @@ export function ConsultaServicesPage() {
             <CardHeader>
               <CardTitle>Tabela de valores</CardTitle>
             </CardHeader>
-            <CardContent className="divide-y divide-border/50 p-0">
+            <CardContent className="divide-y divide-border p-0">
               {services.map((service) => (
                 <div
                   key={service.id}
                   className="flex items-center justify-between gap-4 px-5 py-3.5 md:px-6"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold">{service.name}</p>
-                    <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-wider text-primary">
+                    <p className="text-[15px] font-semibold">{service.name}</p>
+                    <p className="mt-0.5 text-sm text-foreground">
                       {service.includes_vehicle_consultation
                         ? "Laudo + consulta"
                         : "Somente laudo"}
                     </p>
-                    <p className="truncate text-xs text-muted-foreground">
+                    <p className="truncate text-sm text-muted-foreground">
                       {service.description ??
                         (service.includes_vehicle_consultation
                           ? "Laudo cautelar com consulta veicular."
                           : "Somente laudo cautelar.")}
                     </p>
                   </div>
-                  <span className="shrink-0 text-sm font-bold text-primary">
+                  <span className="ui-metric shrink-0 text-lg font-semibold text-foreground">
                     {formatServicePrice(service.base_price, service.currency)}
                   </span>
                 </div>

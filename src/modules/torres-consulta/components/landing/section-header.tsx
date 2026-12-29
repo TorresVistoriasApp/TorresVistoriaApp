@@ -26,12 +26,9 @@ export function SectionHeader({
       <h2
         id={titleId}
         className={cn(
-          "text-balance font-bold leading-[1.1] tracking-[-0.025em]",
+          "text-balance text-[2rem] font-semibold leading-[1.08] sm:text-[2.5rem] lg:text-[3rem]",
           onDark ? "text-white" : "text-foreground",
-          eyebrow && "mt-3.5",
-          align === "center"
-            ? "text-[1.875rem] sm:text-[2.125rem] lg:text-[2.5rem]"
-            : "text-[1.75rem] sm:text-[2rem] lg:text-[2.25rem]",
+          eyebrow && "mt-3",
         )}
       >
         {title}
@@ -39,9 +36,9 @@ export function SectionHeader({
       {description && (
         <p
           className={cn(
-            "mt-4 max-w-xl text-pretty text-[15px] font-medium leading-[1.7] sm:text-base",
+            "mt-4 max-w-xl text-pretty text-base leading-relaxed sm:text-lg",
             align === "center" && "mx-auto",
-            onDark ? "text-white/55" : "text-muted-foreground",
+            onDark ? "text-ink-muted" : "text-muted-foreground",
           )}
         >
           {description}

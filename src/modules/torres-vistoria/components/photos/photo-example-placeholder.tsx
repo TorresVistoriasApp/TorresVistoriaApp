@@ -22,7 +22,7 @@ export function PhotoExamplePlaceholder({
           alt={`Exemplo — ${categoryName}`}
           className="aspect-[16/9] w-full object-cover"
         />
-        <p className="border-t border-border px-2 py-1 text-[8px] font-semibold text-muted-foreground">
+        <p className="border-t border-border px-2 py-1 text-xs font-semibold text-muted-foreground">
           Foto modelo de referência
         </p>
       </div>
@@ -38,7 +38,7 @@ export function PhotoExamplePlaceholder({
       style={{ borderColor: GUIDE_COLORS.border }}
     >
       <ImageIcon className="size-4 text-subtle-foreground" strokeWidth={1.25} />
-      <span className="px-2 text-center text-[8px] font-semibold leading-tight text-subtle-foreground">
+      <span className="px-2 text-center text-xs font-semibold leading-tight text-subtle-foreground">
         Foto modelo — em breve
       </span>
     </div>

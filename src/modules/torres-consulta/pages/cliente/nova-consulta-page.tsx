@@ -1,14 +1,10 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Search, ShieldCheck } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { getErrorMessage } from "@/core/errors/app-error";
 import { ConsumerConsultaForm } from "@/modules/torres-consulta/components/consumer-consulta-form";
 import { ConsumerPageHeader } from "@/modules/torres-consulta/components/consumer-app/consumer-page-header";
-import {
-  ConsumerSurface,
-  ConsumerSurfaceHeader,
-} from "@/modules/torres-consulta/components/consumer-app/consumer-surface";
+import { ConsumerSurface } from "@/modules/torres-consulta/components/consumer-app/consumer-surface";
 import { IntegrationPendingNotice } from "@/modules/torres-consulta/components/integration-pending-notice";
 import { useRequestConsumerConsulta } from "@/modules/torres-consulta/hooks/use-consumer-consultas";
 import { isConsultaAvailable } from "@/modules/torres-consulta/domain/services/consulta-availability";
@@ -47,48 +43,32 @@ export function ConsultaAppNovaConsultaPage() {
   };
 
   return (
-    <div className="mx-auto max-w-lg space-y-6 md:max-w-2xl">
+    <div className="mx-auto max-w-3xl space-y-6">
       <ConsumerPageHeader
         title="Nova consulta"
-        subtitle="Pagamento avulso · escolha o plano ideal"
+        subtitle="Informe o veículo, escolha o plano e pague só por esta consulta."
         backTo={ROUTES.consultaApp}
         backLabel="Início"
-        badge="Avulsa"
       />
 
-      <ConsumerSurface padding="none">
-        <ConsumerSurfaceHeader
-          icon={Search}
-          title="Consultar veículo"
-          description={
-            integrationAvailable
-              ? "Informe placa ou chassi e finalize o pagamento."
-              : "Registre agora — o relatório libera quando a integração estiver ativa."
-          }
-        />
+      {!integrationAvailable && <IntegrationPendingNotice />}
 
-        <div className="p-5 sm:p-6">
+      <ConsumerSurface padding="none">
+        <div className="p-5 sm:p-8">
           <ConsumerConsultaForm
             onSubmit={handleSubmit}
             submitting={requestConsulta.isPending}
             defaultPlanName={defaultPlanName}
           />
           {error && (
-            <p className="mt-4 rounded-lg border border-destructive-border bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
+            <p
+              role="alert"
+              className="mt-4 rounded-lg border border-destructive-border bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
               {error}
             </p>
           )}
         </div>
       </ConsumerSurface>
-
-      <div className="flex items-start gap-3 rounded-xl border border-success-border bg-success-subtle px-4 py-3.5">
-        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-success" />
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Compra avulsa por consulta, no cartão ou PIX.
-        </p>
-      </div>
-
-      {!integrationAvailable && <IntegrationPendingNotice />}
     </div>
   );
 }

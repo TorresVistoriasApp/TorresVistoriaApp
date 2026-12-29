@@ -1,6 +1,6 @@
 import { useUser } from "@/core/auth/user-context";
 import { UserAvatar } from "@/shared/components/user-avatar";
-import { RoleBadge } from "@/core/tenant/components/role-badge";
+import { getRoleLabel } from "@/core/rbac/roles";
 import { cn } from "@/shared/lib/utils";
 
 export function SidebarProfile({
@@ -15,19 +15,22 @@ export function SidebarProfile({
 
   if (collapsed) {
     return (
-      <div className={cn("flex justify-center", className)} title={name}>
+      <div
+        className={cn("flex justify-center border-t border-white/10 pt-4", className)}
+        title={name}
+      >
         <UserAvatar name={name} avatarUrl={avatarUrl} size="sm" />
       </div>
     );
   }
 
   return (
-    <div className={cn("flex items-center gap-3 rounded-lg border border-border bg-muted p-3", className)}>
-      <UserAvatar name={name} avatarUrl={avatarUrl} size="lg" />
-      <div className="min-w-0 flex-1 space-y-1">
-        <p className="truncate text-sm font-bold text-foreground">{name}</p>
+    <div className={cn("flex items-center gap-3 border-t border-white/10 px-2 pt-4", className)}>
+      <UserAvatar name={name} avatarUrl={avatarUrl} size="md" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold text-white">{name}</p>
         {role ? (
-          <RoleBadge role={role} className="max-w-full truncate" />
+          <p className="truncate text-[13px] text-ink-muted">{getRoleLabel(role)}</p>
         ) : (
           <p className="truncate text-xs text-muted-foreground">{loading ? "…" : "Sem perfil"}</p>
         )}

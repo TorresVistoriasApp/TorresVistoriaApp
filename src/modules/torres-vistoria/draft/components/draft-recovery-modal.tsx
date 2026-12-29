@@ -80,7 +80,7 @@ export function DraftRecoveryModal({
           </Button>
           <Button
             variant="outline"
-            className="w-full touch-target"
+            className="w-full touch-target h-auto min-h-11 whitespace-normal"
             onClick={onStartNew}
             disabled={isBusy}
           >

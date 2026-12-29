@@ -47,7 +47,7 @@ export function MarketingShell({
           tabIndex={-1}
           className={cn(
             "mx-auto px-4 py-12 sm:px-6 sm:py-14 lg:px-8",
-            fullWidth ? "max-w-6xl" : "max-w-4xl",
+            fullWidth ? "max-w-7xl" : "max-w-7xl [&>*]:max-w-4xl",
             contentClassName,
           )}
         >

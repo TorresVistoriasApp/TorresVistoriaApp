@@ -28,19 +28,19 @@ function SidebarNavLink({
       aria-label={collapsed ? label : undefined}
       className={({ isActive }) =>
         cn(
-          "flex items-center rounded-lg text-sm font-semibold transition-colors duration-150",
+          "relative flex items-center rounded-md text-sm font-medium transition-colors duration-150",
           collapsed
             ? cn(
-                "mx-auto h-10 w-10 justify-center p-0",
+                "mx-auto h-11 w-11 justify-center p-0",
                 isActive
-                  ? "bg-brand-subtle text-primary"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  ? "bg-white/10 text-primary"
+                  : "text-ink-muted hover:bg-white/5 hover:text-white",
               )
             : cn(
-                "gap-2.5 px-2.5 py-2",
+                "min-h-11 gap-3 px-3 py-2",
                 isActive
-                  ? "bg-brand-subtle text-brand-emphasis"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  ? "bg-white/10 text-white before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-sm before:bg-primary"
+                  : "text-ink-muted hover:bg-white/5 hover:text-white",
               ),
         )
       }
@@ -50,14 +50,11 @@ function SidebarNavLink({
           <Icon className="h-[18px] w-[18px]" strokeWidth={isActive ? 2.25 : 2} />
         ) : (
           <>
-            <span
-              className={cn(
-                "h-8 w-8 transition-colors",
-                isActive ? "ui-icon-box" : "ui-icon-box ui-icon-box-neutral",
-              )}
-            >
-              <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
-            </span>
+            <Icon
+              className={cn("h-[18px] w-[18px] shrink-0", isActive && "text-primary")}
+              strokeWidth={2}
+              aria-hidden
+            />
             {label}
           </>
         )
@@ -74,11 +71,11 @@ export function SidebarNav({ sections, collapsed, onNavigate }: SidebarNavProps)
           key={section.title}
           className={cn(
             "space-y-0.5",
-            index > 0 && (collapsed ? "mt-2 border-t border-border pt-2" : "mt-3 border-t border-border pt-2.5"),
+            index > 0 && (collapsed ? "mt-2 border-t border-white/10 pt-2" : "mt-5"),
           )}
         >
           {!collapsed && (
-            <p className="ui-microlabel mb-1.5 block px-2.5">{section.title}</p>
+            <p className="mb-1 px-3 text-xs font-medium text-ink-subtle">{section.title}</p>
           )}
 
           {section.items.map((item) => (

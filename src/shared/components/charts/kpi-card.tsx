@@ -30,25 +30,27 @@ export function KpiCard({
   return (
     <div
       className={cn(
-        "flex h-full min-h-[9.5rem] min-w-0 flex-col items-center justify-center gap-4 bg-card p-5 text-center sm:p-6",
-        standalone && "ui-panel ui-panel-interactive",
+        "relative flex h-full min-w-0 flex-col justify-center bg-card px-5 py-5 sm:px-6",
+        standalone && "ui-panel",
         className,
       )}
     >
       {Icon && (
-        <span className="ui-icon-box h-10 w-10">
-          <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} aria-hidden />
-        </span>
+        <Icon
+          className="absolute right-5 top-5 h-5 w-5 text-subtle-foreground"
+          strokeWidth={1.75}
+          aria-hidden
+        />
       )}
 
-      <div className="flex w-full min-w-0 flex-col items-center gap-2">
-        <p className="ui-microlabel">{heading}</p>
+      <div className="flex w-full min-w-0 flex-col items-start gap-2">
+        <p className={cn("ui-microlabel text-sm!", Icon && "pr-8")}>{heading}</p>
 
         {isLoading ? (
           <div className="h-8 w-28 rounded-md bg-muted" />
         ) : (
           <>
-            <p className="ui-metric text-[1.75rem] font-bold leading-none text-foreground sm:text-[2rem]">
+            <p className="ui-metric text-[2rem] font-semibold leading-none text-foreground sm:text-[2.25rem]">
               {value}
             </p>
             {trend && (

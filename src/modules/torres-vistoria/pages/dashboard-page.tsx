@@ -32,9 +32,9 @@ const MonthlyOverview = lazy(() =>
 const RevenueChart = lazy(() =>
   import("@/modules/torres-vistoria/components/charts/revenue-chart").then((m) => ({ default: m.RevenueChart })),
 );
-const InspectionsPieChart = lazy(() =>
-  import("@/modules/torres-vistoria/components/charts/inspections-pie-chart").then((m) => ({
-    default: m.InspectionsPieChart,
+const InspectionsByBrandChart = lazy(() =>
+  import("@/modules/torres-vistoria/components/charts/inspections-by-brand-chart").then((m) => ({
+    default: m.InspectionsByBrandChart,
   })),
 );
 
@@ -168,7 +168,7 @@ function DashboardCharts({
       </ChartWrapper>
 
       <ChartWrapper
-        className="xl:col-span-5"
+        className="xl:col-span-4"
         title="Vistorias por marca"
         description={
           isCompanyView ? "Participação por fabricante na empresa" : "Marcas das suas vistorias"
@@ -176,11 +176,11 @@ function DashboardCharts({
         icon={PieChart}
       >
         <Suspense fallback={<ChartFallback />}>
-          <InspectionsPieChart data={brands} />
+          <InspectionsByBrandChart data={brands} />
         </Suspense>
       </ChartWrapper>
 
-      <div className="xl:col-span-7">
+      <div className="xl:col-span-8">
         <RecentInspections />
       </div>
     </div>
@@ -215,7 +215,7 @@ export function DashboardPage() {
   const maxVisibleMonthStart = Math.max(monthly.length - MONTHLY_CHART_WINDOW_SIZE, 0);
 
   return (
-    <div className="min-w-0 space-y-6 lg:space-y-8">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         title="Dashboard"
         badge={isCompanyView ? "Empresa" : "Pessoal"}

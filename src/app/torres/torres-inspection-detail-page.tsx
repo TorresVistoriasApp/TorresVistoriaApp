@@ -126,14 +126,14 @@ function DetailSection({ title, fields }: InspectionSection) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="surface p-6">
-      <h2 id={titleId} className="mb-4 text-base font-bold text-foreground">
+      <h2 id={titleId} className="mb-4 text-lg font-semibold text-foreground">
         {title}
       </h2>
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {fields.map(([label, value]) => (
           <div key={label} className="min-w-0">
-            <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
-            <dd className="mt-1 break-words text-sm font-medium text-foreground">{value}</dd>
+            <dt className="text-sm text-muted-foreground">{label}</dt>
+            <dd className="mt-0.5 break-words text-[15px] font-medium text-foreground">{value}</dd>
           </div>
         ))}
       </dl>

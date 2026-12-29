@@ -56,7 +56,7 @@ export function PhotoGuideCard({
       )}
     >
       {isRecommended && !isCaptured && !syncBadge && (
-        <span className="absolute left-1.5 top-1.5 z-10 rounded-md bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-primary-foreground shadow-soft">
+        <span className="absolute left-1.5 top-1.5 z-10 rounded-md bg-primary px-1.5 py-0.5 text-xs font-bold text-primary-foreground shadow-soft">
           Próxima
         </span>
       )}
@@ -76,7 +76,7 @@ export function PhotoGuideCard({
               decoding="async"
             />
             {indexBadge != null ? (
-              <span className="ui-metric absolute left-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">
+              <span className="ui-metric absolute left-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                 {indexBadge}
               </span>
             ) : (
@@ -127,11 +127,11 @@ export function PhotoGuideCard({
           FOOTER_MIN_HEIGHT,
         )}
       >
-        <p className="line-clamp-2 w-full text-left text-[11px] font-semibold leading-snug text-foreground sm:text-xs">
+        <p className="line-clamp-2 w-full text-left text-xs font-semibold leading-snug text-foreground">
           {categoryName}
         </p>
         {subtitle && (
-          <p className="mt-0.5 line-clamp-1 w-full text-left text-[10px] text-muted-foreground">
+          <p className="mt-0.5 line-clamp-1 w-full text-left text-xs text-muted-foreground">
             {subtitle}
           </p>
         )}

@@ -14,15 +14,15 @@ import { ConsultaStatus, type Consulta } from "@/modules/torres-consulta/domain/
 const STATUS_STYLES: Record<ConsultaStatus, { label: string; className: string }> = {
   [ConsultaStatus.PROCESSING]: {
     label: "Processando",
-    className: "bg-amber-500/10 text-amber-700",
+    className: "ui-chip-warning",
   },
   [ConsultaStatus.COMPLETED]: {
     label: "Concluída",
-    className: "bg-emerald-500/10 text-emerald-700",
+    className: "ui-chip-positive",
   },
   [ConsultaStatus.FAILED]: {
     label: "Falhou",
-    className: "bg-destructive/10 text-destructive",
+    className: "ui-chip-negative",
   },
 };
 
@@ -37,30 +37,27 @@ export function ConsultaHistoryList({ consultas }: { consultas: Consulta[] }) {
   }
 
   return (
-    <ul className="space-y-2">
+    <ul className="ui-panel divide-y divide-border overflow-hidden">
       {consultas.map((consulta) => {
         const status = STATUS_STYLES[consulta.status];
         return (
           <li key={consulta.id}>
             <Link
               to={ROUTES.consultaDetail(consulta.id)}
-              className="flex items-center gap-4 rounded-xl border border-border bg-card px-4 py-3 shadow-soft transition-colors hover:border-primary/30 hover:bg-primary/5"
+              className="flex items-center gap-4 px-5 py-4 transition-colors duration-150 hover:bg-muted md:px-6"
             >
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-sm font-semibold tracking-wider">
+                <p className="truncate font-mono text-[15px] font-semibold tracking-wider">
                   {consulta.plate
                     ? formatPlate(consulta.plate)
                     : maskChassisForDisplay(consulta.chassis ?? "")}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p className="mt-0.5 truncate text-sm text-muted-foreground">
                   {getQueryLabel(consulta.type)} · {formatDateTime(consulta.createdAt)}
                 </p>
               </div>
               <span
-                className={cn(
-                  "shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                  status.className,
-                )}
+                className={cn("shrink-0", status.className)}
               >
                 {status.label}
               </span>

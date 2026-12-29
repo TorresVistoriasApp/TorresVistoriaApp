@@ -146,7 +146,7 @@ function InspectionsFilters({ api, filters, draft, onDraft, onChange }: Inspecti
             key={label}
             type="button"
             size="sm"
-            variant={filters.status === value ? "default" : "outline"}
+            variant={filters.status === value ? "ink" : "outline"}
             aria-pressed={filters.status === value}
             onClick={() => {
               const { status: _previous, ...rest } = filters;
@@ -337,7 +337,7 @@ export function InspectionsResults({ data, error, filtered, onPage, onRetry }: I
   const { from, to, total, previousOffset, nextOffset, beyondLimit } = inspectionsPagination(data);
   return (
     <div className="space-y-4">
-      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Vistorias">
+      <ul className="ui-panel divide-y divide-border overflow-hidden" aria-label="Vistorias">
         {data.items.map((inspection) => (
           <InspectionItem key={inspection.id} inspection={inspection} />
         ))}
@@ -361,9 +361,9 @@ export function InspectionsResults({ data, error, filtered, onPage, onRetry }: I
 function InspectionItem({ inspection }: { inspection: TorresInspectionSummary }) {
   const { title, fields } = describeInspection(inspection);
   return (
-    <li className="surface relative min-w-0 p-5 transition-colors focus-within:border-primary hover:border-primary">
-      <div className="mb-3 flex items-start justify-between gap-2">
-        <h2 className="text-base font-semibold text-foreground">
+    <li className="relative min-w-0 gap-x-6 px-4 py-4 transition-colors duration-150 focus-within:bg-muted hover:bg-muted sm:px-5 lg:grid lg:grid-cols-[17rem_1fr] lg:items-center">
+      <div className="mb-3 flex items-center justify-between gap-3 lg:mb-0">
+        <h2 className="text-base font-semibold">
           {/* O link cobre o cartão inteiro; o nome acessível é só o título. */}
           <Link to={ROUTES.inspection(inspection.id)} className="after:absolute after:inset-0">
             {title}
@@ -371,7 +371,7 @@ function InspectionItem({ inspection }: { inspection: TorresInspectionSummary })
         </h2>
         <VistoriaStatusBadge status={inspection.status} />
       </div>
-      <dl className="space-y-1 text-sm">
+      <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 xl:grid-cols-[9rem_1.2fr_1.2fr_1fr]">
         {fields.map(([label, value]) => (
           <div key={label} className="flex min-w-0 gap-2">
             <dt className="shrink-0 text-muted-foreground">{label}:</dt>

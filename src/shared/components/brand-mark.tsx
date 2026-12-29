@@ -2,10 +2,10 @@ import { PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { cn } from "@/shared/lib/utils";
 
 /** Símbolo “T” da marca Torres, comum aos dois produtos — sidebar recolhida. */
-export function BrandMark({ className }: { className?: string }) {
+export function BrandMark({ className, onDark = false }: { className?: string; onDark?: boolean }) {
   return (
     <img
-      src={PUBLIC_IMAGES.brand.symbol}
+      src={onDark ? PUBLIC_IMAGES.brand.symbolOnDark : PUBLIC_IMAGES.brand.symbol}
       alt="Torres Vistoria"
       draggable={false}
       decoding="async"

@@ -112,9 +112,7 @@ export function FinancialPage() {
 
   return (
     <RequireAnyPermission permissions={["financial.manage", "financial.read.own"]}>
-      <div className="min-w-0 space-y-8">
-        <FinancialScopeBanner />
-
+      <div className="min-w-0 space-y-6">
         <PageHeader
           title="Financeiro"
           description={
@@ -177,6 +175,8 @@ export function FinancialPage() {
             )
           }
         />
+
+        <FinancialScopeBanner />
 
         {isLoading ? (
           <LoadingSpinner />

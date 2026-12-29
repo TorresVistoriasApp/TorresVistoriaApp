@@ -16,19 +16,19 @@ export function ChartWrapper({
   icon?: LucideIcon;
 }) {
   return (
-    <div className={cn("ui-panel ui-panel-interactive overflow-hidden", className)}>
+    <div className={cn("ui-panel overflow-hidden", className)}>
       {(title || description) && (
         <div className="ui-panel-header">
           <div className="min-w-0">
-            {title && <h3 className="text-[17px] font-bold text-foreground">{title}</h3>}
-            {description && (
-              <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
-            )}
+            {title && <h3 className="text-base font-semibold">{title}</h3>}
+            {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
           </div>
           {Icon && (
-            <span className="ui-icon-box h-10 w-10">
-              <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} aria-hidden />
-            </span>
+            <Icon
+              className="mt-0.5 h-5 w-5 shrink-0 text-subtle-foreground"
+              strokeWidth={1.75}
+              aria-hidden
+            />
           )}
         </div>
       )}

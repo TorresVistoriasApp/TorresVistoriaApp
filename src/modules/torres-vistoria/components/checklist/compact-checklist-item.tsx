@@ -129,7 +129,7 @@ function CompactChecklistItemComponent({
               {item.item_name}
             </p>
             {criteria && (
-              <p className="mt-0.5 line-clamp-1 text-[10px] leading-tight text-muted-foreground sm:text-[11px]">
+              <p className="mt-0.5 line-clamp-1 text-xs leading-tight text-muted-foreground">
                 {criteria}
               </p>
             )}

@@ -1,12 +1,5 @@
 import { Link } from "react-router-dom";
-import {
-  CreditCard,
-  Download,
-  FileText,
-  Mail,
-  Search,
-  UserPlus,
-} from "lucide-react";
+import { CreditCard, Download, FileText, Mail, Search, UserPlus } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { MarketingShell } from "@/modules/torres-consulta/components/marketing/marketing-shell";
 import { ConversionCta } from "@/modules/torres-consulta/components/marketing/conversion-cta";
@@ -14,37 +7,34 @@ import { ConversionCta } from "@/modules/torres-consulta/components/marketing/co
 const STEPS = [
   {
     icon: Search,
-    title: "1. Informe placa ou chassi",
+    title: "Informe placa ou chassi",
     description:
       "Digite o identificador do veículo na página inicial. Validamos o formato antes de seguir.",
   },
   {
     icon: UserPlus,
-    title: "2. Crie sua conta",
+    title: "Crie sua conta",
     description:
       "Cadastro grátis com email. Você precisa estar logado para acessar e baixar relatórios.",
   },
   {
     icon: FileText,
-    title: "3. Escolha o relatório",
-    description:
-      "Selecione o plano que atende sua necessidade: Básico, Completo ou Premium.",
+    title: "Escolha o relatório",
+    description: "Selecione o plano que atende sua necessidade: Básico, Completo ou Premium.",
   },
   {
     icon: CreditCard,
-    title: "4. Realize o pagamento",
-    description:
-      "Pagamento seguro via cartão ou PIX. Confirmação na hora após a aprovação.",
+    title: "Realize o pagamento",
+    description: "Pagamento seguro via cartão ou PIX. Confirmação na hora após a aprovação.",
   },
   {
     icon: Download,
-    title: "5. Acesse o relatório",
-    description:
-      "O relatório fica disponível na hora na área do cliente, com download em PDF.",
+    title: "Acesse o relatório",
+    description: "O relatório fica disponível na hora na área do cliente, com download em PDF.",
   },
   {
     icon: Mail,
-    title: "6. Receba por email",
+    title: "Receba por email",
     description:
       "Enviamos um email com o link de acesso e o resumo da consulta para o seu registro.",
   },
@@ -79,29 +69,33 @@ export function HowItWorksPage() {
       }}
       fullWidth
     >
-      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {STEPS.map((step) => (
-          <article
-            key={step.title}
-            className="rounded-2xl border border-border/60 bg-white p-6 shadow-soft transition-all hover:-translate-y-0.5 hover:shadow-elevated"
-          >
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-              <step.icon className="h-6 w-6" strokeWidth={1.75} />
+      <ol className="grid gap-x-8 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
+        {STEPS.map((step, index) => (
+          <li key={step.title} className="border-t-2 border-foreground pt-5">
+            <div className="flex items-center justify-between">
+              <span className="font-display text-3xl font-semibold text-foreground">
+                {index + 1}
+              </span>
+              <step.icon className="h-6 w-6 text-primary" strokeWidth={1.75} aria-hidden />
             </div>
-            <h2 className="mt-4 font-bold text-foreground">{step.title}</h2>
-            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{step.description}</p>
-          </article>
+            <h2 className="mt-5 text-xl font-semibold">{step.title}</h2>
+            <p className="mt-2 text-base leading-relaxed text-muted-foreground">
+              {step.description}
+            </p>
+          </li>
         ))}
-      </div>
+      </ol>
 
-      <div className="mt-12 rounded-2xl border border-primary/20 bg-primary/5 p-6 text-center sm:p-8">
-        <p className="text-lg font-bold text-foreground">Quer ver o resultado antes de comprar?</p>
-        <p className="mt-2 text-sm text-muted-foreground">
+      <div className="mt-14 border-t border-border pt-8">
+        <p className="font-display text-2xl font-semibold text-foreground">
+          Quer ver o resultado antes de comprar?
+        </p>
+        <p className="mt-2 text-base text-muted-foreground">
           Confira nosso relatório de exemplo com dados fictícios.
         </p>
         <Link
           to={ROUTES.relatorioExemplo}
-          className="mt-4 inline-flex text-sm font-semibold text-primary hover:underline"
+          className="inline-flex min-h-11 items-center font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4"
         >
           Ver relatório de exemplo
         </Link>

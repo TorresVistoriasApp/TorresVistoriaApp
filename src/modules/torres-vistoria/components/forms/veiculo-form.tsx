@@ -215,7 +215,7 @@ export function VeiculoForm({
         name="is_armored"
         render={({ field }) => (
           <label
-            className={`${evaluationSpan3} flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5 transition-colors duration-150 hover:bg-brand-subtle`}
+            className={`${evaluationSpan3} flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5 transition-colors duration-150 hover:bg-muted`}
           >
             <input
               type="checkbox"
@@ -454,7 +454,7 @@ export function VeiculoForm({
           name="is_armored"
           render={({ field }) => (
             <label
-              className={`${formGridFullWidthClass} flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-card p-4 transition-colors duration-150 hover:bg-brand-subtle`}
+              className={`${formGridFullWidthClass} flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-card p-4 transition-colors duration-150 hover:bg-muted`}
             >
               <input
                 type="checkbox"

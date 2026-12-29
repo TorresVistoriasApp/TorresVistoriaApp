@@ -36,12 +36,12 @@ export function SettingsSection({
       <div className="shrink-0 border-b border-border px-4 py-3.5 sm:px-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
-            <span className="ui-icon-box h-10 w-10 shrink-0" aria-hidden>
+            <span className="ui-icon-box ui-icon-box-neutral h-10 w-10 shrink-0" aria-hidden>
               <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </span>
             <div className="min-w-0">
-              <h2 className="text-[17px] font-bold text-foreground">{title}</h2>
-              <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-muted-foreground">
+              <h2 className="text-lg font-semibold leading-snug text-foreground">{title}</h2>
+              <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
                 {description}
               </p>
             </div>

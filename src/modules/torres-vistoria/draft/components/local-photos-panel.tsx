@@ -145,7 +145,7 @@ export function LocalPhotosPanel() {
       <Button type="button" variant="outline" size="sm" className="touch-target" onClick={() => setOpen(true)} aria-label={`Fotos no aparelho: ${pending} por enviar`}>
         <Images className="size-4" aria-hidden />
         <span className="ml-1.5 hidden sm:inline">Fotos no aparelho</span>
-        {pending > 0 && <span className="ui-metric ml-1 text-[11px] font-bold">{pending}</span>}
+        {pending > 0 && <span className="ui-metric ml-1 text-xs font-bold">{pending}</span>}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto p-4 sm:p-6">

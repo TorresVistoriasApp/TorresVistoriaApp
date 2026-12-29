@@ -7,7 +7,7 @@ const TONES = {
   stored: "bg-card text-foreground",
   sending: "bg-card text-primary",
   confirmed: "bg-success text-white",
-  failed: "bg-warning text-black",
+  failed: "bg-warning text-white",
   unprotected: "bg-destructive text-white",
 } as const;
 
@@ -30,7 +30,7 @@ export function PhotoSyncBadge({
     <span
       role="status"
       className={cn(
-        "block rounded-md border border-border px-1.5 py-0.5 text-center text-[10px] font-semibold leading-tight shadow-soft",
+        "block rounded-md border border-border px-1.5 py-0.5 text-center text-xs font-semibold leading-tight shadow-soft",
         TONES[state],
         className,
       )}

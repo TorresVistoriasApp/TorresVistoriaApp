@@ -167,7 +167,7 @@ export function UsersPage() {
                   "rounded-full px-4 py-2 text-sm font-semibold transition-colors",
                   roleFilter === tab.id
                     ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:bg-brand-subtle hover:text-primary",
+                    : "bg-muted text-muted-foreground hover:bg-border hover:text-foreground",
                 )}
               >
                 {tab.label}

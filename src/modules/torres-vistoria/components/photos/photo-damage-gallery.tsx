@@ -30,7 +30,7 @@ export function PhotoDamageGallery({
           <span className="flex aspect-[4/3] w-full items-center justify-center">
             <span className="flex flex-col items-center gap-1 text-primary">
               <Plus className="size-7 stroke-[2.5]" aria-hidden />
-              <span className="px-1 text-center text-[10px] font-semibold leading-tight sm:text-[11px]">
+              <span className="px-1 text-center text-xs font-semibold leading-tight">
                 Registrar avaria
               </span>
             </span>
@@ -57,7 +57,7 @@ export function PhotoDamageGallery({
                     loading="lazy"
                   />
                 ) : (
-                  <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
+                  <span className="flex h-full items-center justify-center text-xs text-muted-foreground">
                     Carregando imagem…
                   </span>
                 )}
@@ -69,7 +69,7 @@ export function PhotoDamageGallery({
                 <PhotoSyncBadge photo={photo} className="absolute inset-x-1 bottom-1" />
               </span>
               <span className="block border-t border-border px-1.5 py-1.5">
-                <span className="line-clamp-2 text-[10px] font-semibold leading-tight text-foreground sm:text-[11px]">
+                <span className="line-clamp-2 text-xs font-semibold leading-tight text-foreground">
                   {label}
                 </span>
               </span>

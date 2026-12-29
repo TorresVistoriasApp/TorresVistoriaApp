@@ -81,7 +81,7 @@ export function ClienteSettingsPage() {
       </SettingsSection>
 
       <ConsumerSurface>
-        <h2 className="text-[17px] font-bold text-foreground">Preferências</h2>
+        <h2 className="text-lg font-semibold text-foreground">Preferências</h2>
         <p className="mt-1 text-[13px] text-muted-foreground">
           Notificações e comunicações (em breve).
         </p>

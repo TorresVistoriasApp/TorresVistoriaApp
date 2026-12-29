@@ -36,7 +36,7 @@ export function ChecklistSummary({
           <p className="text-sm font-semibold tabular-nums">
             {evaluated}/{total} avaliados
           </p>
-          <div className="flex shrink-0 items-center gap-2 text-[11px] font-semibold">
+          <div className="flex shrink-0 items-center gap-2 text-xs font-semibold">
             <span className="inline-flex items-center gap-1 text-success">{conforme}</span>
             {naoConforme > 0 && (
               <span className="inline-flex items-center gap-1 text-warning">{naoConforme}</span>
@@ -134,7 +134,7 @@ function StatCard({
         <span className="ui-microlabel leading-tight">{label}</span>
       </div>
       <p className="ui-metric mt-1.5 text-2xl font-bold text-foreground">{value}</p>
-      {sub && <p className="mt-0.5 text-[10px] text-muted-foreground">{sub}</p>}
+      {sub && <p className="mt-0.5 text-xs text-muted-foreground">{sub}</p>}
     </div>
   );
 }

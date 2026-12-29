@@ -8,7 +8,7 @@ export function Card({
   children: React.ReactNode;
 }) {
   return (
-    <div className={cn("ui-panel ui-panel-interactive overflow-hidden", className)}>{children}</div>
+    <div className={cn("ui-panel overflow-hidden", className)}>{children}</div>
   );
 }
 
@@ -34,7 +34,7 @@ export function CardTitle({
   children: React.ReactNode;
 }) {
   return (
-    <h3 className={cn("text-[17px] font-bold leading-tight text-foreground", className)}>{children}</h3>
+    <h3 className={cn("text-base font-semibold leading-tight text-foreground", className)}>{children}</h3>
   );
 }
 

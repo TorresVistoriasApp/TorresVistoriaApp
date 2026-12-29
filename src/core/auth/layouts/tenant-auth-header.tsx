@@ -7,7 +7,7 @@ export function TenantAuthHeader() {
     <AuthPageHeader
       logoTo={ROUTES.consultaLanding}
       logoAriaLabel="Torres Vistoria, ir para Torres Consulta"
-      logo={<BrandLogo size="sm" />}
+      logo={<BrandLogo size="sm" onDark />}
     />
   );
 }

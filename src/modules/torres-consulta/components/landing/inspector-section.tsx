@@ -1,69 +1,75 @@
-import { ArrowRight, Camera, Check, ClipboardCheck, FileText, QrCode, Users } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ROUTES } from "@/config/routes";
+import { imageSrcSet, PUBLIC_IMAGES } from "@/shared/lib/public-images";
 import { Button } from "@/shared/ui/button";
 import { ScrollReveal } from "./scroll-reveal";
-import { LandingBadge, LandingSection } from "./landing-ui";
+import { LandingSection } from "./landing-ui";
 
-const FEATURES: { icon: LucideIcon; title: string; description: string }[] = [
+const FEATURES = [
   {
-    icon: ClipboardCheck,
-    title: "Checklist de vistoria",
-    description: "Itens organizados por etapa para não esquecer nada na inspeção.",
+    title: "Checklist por etapa",
+    description: "Itens organizados para não esquecer nada na inspeção.",
   },
   {
-    icon: Camera,
     title: "Fotos no celular",
-    description: "O app orienta os ângulos e registra data e local da vistoria.",
+    description: "O app orienta os ângulos e registra data e local.",
   },
   {
-    icon: FileText,
     title: "Laudo em PDF",
-    description: "Documento pronto para o cliente, com parecer e fotos anexadas.",
+    description: "Documento com parecer técnico e fotos anexadas.",
   },
   {
-    icon: QrCode,
     title: "Validação do laudo",
-    description: "Quem recebe o documento confere a autenticidade pelo site.",
+    description: "Quem recebe confere a autenticidade pelo site.",
   },
-];
-
-const HIGHLIGHTS = [
-  "Laudo cautelar com parecer técnico e fotos",
-  "Controle de vistorias, clientes e equipe",
-  "Visão financeira e relatórios da operação",
 ] as const;
 
+const PATHS = [
+  {
+    product: "Torres Consulta",
+    audience: "Vou comprar um carro",
+    description: "Você informa a placa e recebe o histórico do veículo em um relatório.",
+  },
+  {
+    product: "Torres Vistoria",
+    audience: "Faço vistorias",
+    description: "Você inspeciona o veículo, registra tudo e emite o laudo para o seu cliente.",
+  },
+] as const;
+
+/** Apresenta a Torres Vistoria sobre o laranja da marca e explica a diferença entre os produtos. */
 export function InspectorSection() {
   return (
-    <LandingSection id="vistoriadores" tone="ink" aria-labelledby="vistoriadores-title">
-      <div className="grid items-start gap-12 lg:grid-cols-2 lg:gap-16">
+    <LandingSection
+      id="vistoriadores"
+      tone="brand"
+      aria-labelledby="vistoriadores-title"
+      className="overflow-hidden"
+    >
+      <div className="grid items-center gap-12 lg:grid-cols-[0.85fr_1.15fr] lg:gap-16">
         <ScrollReveal>
-          <LandingBadge tone="ink">Torres Vistoria</LandingBadge>
+          <img
+            src={PUBLIC_IMAGES.brand.vistoria.onOrange}
+            alt="Torres Vistoria"
+            width={289}
+            height={102}
+            loading="lazy"
+            decoding="async"
+            className="h-14 w-auto"
+          />
           <h2
             id="vistoriadores-title"
-            className="mt-5 text-balance text-[1.875rem] font-bold leading-[1.1] tracking-[-0.025em] sm:text-[2.125rem] lg:text-[2.5rem]"
+            className="mt-8 text-balance text-[2.25rem] font-semibold leading-[1.06] text-ink sm:text-5xl"
           >
-            A plataforma feita para quem vive de vistoria
+            A plataforma de quem vive de vistoria
           </h2>
-          <p className="mt-4 text-pretty text-[15px] font-medium leading-[1.7] text-white/55 sm:text-base">
-            Se você é vistoriador ou tem uma empresa de vistoria, a Torres Vistoria reúne checklist,
-            fotos, laudo em PDF e gestão da operação no mesmo lugar. Mais agilidade no campo e mais
-            confiança para o seu cliente.
+          <p className="mt-5 max-w-lg text-pretty text-lg leading-relaxed text-ink">
+            Checklist, fotos, laudo e gestão da operação no mesmo lugar, para o vistoriador e para a
+            empresa.
           </p>
-
-          <ul className="mt-7 space-y-3.5">
-            {HIGHLIGHTS.map((item) => (
-              <li key={item} className="flex items-start gap-3 text-sm font-medium text-white/85">
-                <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" strokeWidth={2.5} aria-hidden />
-                {item}
-              </li>
-            ))}
-          </ul>
-
           <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <Button size="lg" className="shadow-glow" asChild>
+            <Button size="lg" variant="ink" className="focus-visible:ring-ink" asChild>
               <Link to={ROUTES.vistoriaLogin}>
                 Entrar na Torres Vistoria
                 <ArrowRight className="h-4 w-4" aria-hidden />
@@ -72,37 +78,53 @@ export function InspectorSection() {
             <Button
               size="lg"
               variant="outline"
-              className="border-white/15 bg-transparent text-white hover:bg-white/[0.06] hover:text-white"
+              className="border-ink/60 bg-transparent text-ink hover:border-ink hover:bg-ink/10 focus-visible:ring-ink"
               asChild
             >
-              <Link to={ROUTES.vistoriaRegister}>
-                <Users className="h-4 w-4" aria-hidden />
-                Criar conta profissional
-              </Link>
+              <Link to={ROUTES.vistoriaRegister}>Criar conta profissional</Link>
             </Button>
           </div>
-
-          <p className="mt-6 text-xs leading-relaxed tracking-wide text-white/35">
-            A Torres Consulta é para quem vai comprar um carro. Esta área é para quem faz e emite
-            vistorias.
-          </p>
         </ScrollReveal>
 
         <ScrollReveal delayMs={80}>
-          <div className="grid gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.08] sm:grid-cols-2">
-            {FEATURES.map((feature) => (
-              <div key={feature.title} className="bg-ink-soft p-6">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-primary">
-                  <feature.icon className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden />
-                </span>
-                <p className="mt-4 text-sm font-bold tracking-tight text-white">{feature.title}</p>
-                <p className="mt-1.5 text-[13px] leading-[1.65] text-white/45">
-                  {feature.description}
-                </p>
-              </div>
-            ))}
-          </div>
+          <img
+            src={PUBLIC_IMAGES.studio.vistoriaPanel[1600]}
+            srcSet={imageSrcSet(PUBLIC_IMAGES.studio.vistoriaPanel)}
+            sizes="(min-width: 64rem) 48rem, 100vw"
+            alt="Painel da Torres Vistoria com indicadores, gráficos e as últimas vistorias (dados fictícios)"
+            width={1600}
+            height={1000}
+            loading="lazy"
+            decoding="async"
+            className="h-auto w-full rounded-lg shadow-[0_24px_60px_rgb(17_18_20_/_0.3)] lg:w-[128%] lg:max-w-none"
+          />
         </ScrollReveal>
+      </div>
+
+      <dl className="mt-14 grid gap-x-8 gap-y-6 border-t border-ink/30 pt-8 sm:grid-cols-2 lg:mt-20 lg:grid-cols-4">
+        {FEATURES.map((feature) => (
+          <div key={feature.title}>
+            <dt className="font-display text-xl font-semibold text-ink">{feature.title}</dt>
+            <dd className="mt-1.5 text-[15px] leading-relaxed text-ink">{feature.description}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <div id="para-quem" className="on-light mt-14 scroll-mt-28 rounded-xl bg-card p-6 sm:p-8">
+        <h3 className="text-2xl font-semibold">Qual das duas é para você?</h3>
+        <div className="mt-6 grid gap-6 md:grid-cols-2 md:gap-0 md:divide-x md:divide-border">
+          {PATHS.map((path) => (
+            <div key={path.product} className="md:px-8 md:first:pl-0 md:last:pr-0">
+              <p className="text-sm text-muted-foreground">{path.audience}</p>
+              <p className="mt-1 font-display text-xl font-semibold text-foreground">
+                {path.product}
+              </p>
+              <p className="mt-2 text-base leading-relaxed text-muted-foreground">
+                {path.description}
+              </p>
+            </div>
+          ))}
+        </div>
       </div>
     </LandingSection>
   );

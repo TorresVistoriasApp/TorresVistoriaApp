@@ -2,52 +2,31 @@
 
 /** Espelha os tokens de src/styles/globals.css — não introduzir cor fora do @theme */
 export const CHART_COLORS = {
-  primary: "#e2570c",
-  primaryLight: "#f97316",
-  primaryDark: "#b4400a",
-  primarySoft: "#fff5ed",
-  neutral: "#10151c",
-  neutralMid: "#5c6672",
-  neutralLight: "#8a939e",
-  amber: "#d97706",
-  grid: "#e4e7eb",
-  gridDark: "#2b3644",
-  tooltipBorder: "#e4e7eb",
+  primary: "#f05a2c",
+  neutral: "#16171a",
+  neutralMid: "#565a61",
+  axis: "#6b6f77",
+  grid: "#e2e3e6",
   surface: "#ffffff",
-  success: "#0f9d6e",
-  danger: "#dc2626",
+  hover: "#eff0f1",
 } as const;
-
-/** Séries distinguíveis usando apenas a paleta da marca */
-export const CHART_SERIES_PALETTE = [
-  "#e2570c", // primary
-  "#131a23", // ink
-  "#d97706", // warning
-  "#b4400a", // brand-emphasis
-  "#8a939e", // subtle-foreground
-  "#f97316", // accent
-] as const;
-
-export function getSeriesColor(index: number): string {
-  return CHART_SERIES_PALETTE[index % CHART_SERIES_PALETTE.length] ?? CHART_COLORS.primary;
-}
 
 export const chartTooltipStyle = {
   contentStyle: {
-    borderRadius: "1.125rem",
-    border: `1px solid ${CHART_COLORS.tooltipBorder}`,
+    borderRadius: "0.5rem",
+    border: `1px solid ${CHART_COLORS.grid}`,
     backgroundColor: CHART_COLORS.surface,
-    boxShadow: "0 2px 4px rgb(16 21 28 / 0.04), 0 12px 28px rgb(16 21 28 / 0.08)",
+    boxShadow: "0 2px 4px rgb(17 18 20 / 0.05), 0 12px 28px rgb(17 18 20 / 0.1)",
     fontSize: "13px",
     padding: "10px 14px",
   },
-  labelStyle: { fontWeight: 700, color: CHART_COLORS.neutral, marginBottom: 4 },
-  itemStyle: { color: CHART_COLORS.neutralMid, fontWeight: 600 },
-  cursor: { stroke: CHART_COLORS.neutralLight, strokeWidth: 1, strokeDasharray: "4 4" },
+  labelStyle: { fontWeight: 600, color: CHART_COLORS.neutral, marginBottom: 4 },
+  itemStyle: { color: CHART_COLORS.neutralMid, fontWeight: 500 },
+  cursor: { stroke: CHART_COLORS.axis, strokeWidth: 1 },
 };
 
 export const chartAxisStyle = {
-  tick: { fontSize: 11, fill: CHART_COLORS.neutralLight, fontWeight: 600 },
+  tick: { fontSize: 12, fill: CHART_COLORS.axis },
   axisLine: false as const,
   tickLine: false as const,
 };

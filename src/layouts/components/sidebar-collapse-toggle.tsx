@@ -21,21 +21,21 @@ export function SidebarCollapseToggle({
       aria-label={label}
       title={label}
       className={cn(
-        "group flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-        "border border-border bg-card text-muted-foreground",
+        "group flex h-9 min-h-9 w-9 shrink-0 items-center justify-center rounded-md",
+        "text-ink-muted",
         "transition-colors duration-150",
-        "hover:bg-brand-subtle hover:text-primary",
+        "hover:bg-white/10 hover:text-white",
         className,
       )}
     >
       {collapsed ? (
         <ChevronRight
-          className="h-4 w-4 stroke-[2.75] transition-transform group-hover:translate-x-0.5"
+          className="h-4 w-4 transition-transform group-hover:translate-x-0.5"
           aria-hidden
         />
       ) : (
         <ChevronLeft
-          className="h-4 w-4 stroke-[2.75] transition-transform group-hover:-translate-x-0.5"
+          className="h-4 w-4 transition-transform group-hover:-translate-x-0.5"
           aria-hidden
         />
       )}

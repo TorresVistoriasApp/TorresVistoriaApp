@@ -33,7 +33,7 @@ export function PhotoCaptureProgressSummary({ stats, className }: PhotoCapturePr
         />
       </div>
 
-      <p className="mt-2 text-[11px] text-muted-foreground sm:text-xs">
+      <p className="mt-2 text-xs text-muted-foreground">
         {remainingSlots > 0
           ? `${remainingSlots} restante${remainingSlots === 1 ? "" : "s"} na sequência`
           : "Sequência principal concluída"}

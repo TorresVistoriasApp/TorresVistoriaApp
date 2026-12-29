@@ -16,6 +16,7 @@ export function ReportsSummary({ inspections, isLoading }: ReportsSummaryProps) 
 
   return (
     <StatsGrid
+      className="grid-cols-2"
       items={[
         {
           title: "Total filtrado",

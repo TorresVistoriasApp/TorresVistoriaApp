@@ -32,7 +32,7 @@ export function UserCard({
             <h3 className="truncate text-[17px] font-bold text-foreground">{user.full_name}</h3>
             <RoleBadge role={user.role} />
             {!user.is_active && (
-              <span className="ui-chip-negative uppercase tracking-wide">Inativo</span>
+              <span className="ui-chip-negative">Inativo</span>
             )}
           </div>
           <p className="truncate text-sm text-muted-foreground">{redactEmail(user.email)}</p>

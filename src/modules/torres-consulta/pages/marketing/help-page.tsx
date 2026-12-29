@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Search } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { HELP_ARTICLES, HELP_CATEGORIES } from "@/modules/torres-consulta/data/help-center";
 import { MarketingShell } from "@/modules/torres-consulta/components/marketing/marketing-shell";
@@ -78,8 +78,10 @@ export function HelpPage() {
           type="button"
           onClick={() => setCategory(null)}
           className={cn(
-            "rounded-full px-4 py-2 text-sm font-medium transition-colors",
-            !category ? "bg-primary text-white" : "bg-muted text-muted-foreground hover:bg-muted/80",
+            "rounded-md px-4 py-2 text-sm font-medium transition-colors",
+            !category
+              ? "bg-ink text-white"
+              : "border border-border-strong bg-card text-foreground hover:bg-muted",
           )}
         >
           Todas
@@ -90,10 +92,10 @@ export function HelpPage() {
             type="button"
             onClick={() => setCategory(cat)}
             className={cn(
-              "rounded-full px-4 py-2 text-sm font-medium transition-colors",
+              "rounded-md px-4 py-2 text-sm font-medium transition-colors",
               category === cat
-                ? "bg-primary text-white"
-                : "bg-muted text-muted-foreground hover:bg-muted/80",
+                ? "bg-ink text-white"
+                : "border border-border-strong bg-card text-foreground hover:bg-muted",
             )}
           >
             {cat}
@@ -102,7 +104,7 @@ export function HelpPage() {
       </div>
 
       {filtered.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border/60 bg-muted/20 px-6 py-12 text-center text-muted-foreground">
+        <p className="rounded-xl border border-dashed border-border-strong px-6 py-12 text-center text-muted-foreground">
           Nenhum resultado para &ldquo;{query}&rdquo;.{" "}
           <Link to={ROUTES.contato} className="font-semibold text-primary hover:underline">
             Fale conosco
@@ -112,17 +114,18 @@ export function HelpPage() {
         <div className="space-y-10">
           {Array.from(grouped.entries()).map(([cat, articles]) => (
             <section key={cat}>
-              <h2 className="text-lg font-bold text-foreground">{cat}</h2>
-              <div className="mt-4 space-y-3">
+              <h2 className="text-2xl font-semibold">{cat}</h2>
+              <div className="mt-4 divide-y divide-border border-y border-border">
                 {articles.map((article) => (
-                  <details
-                    key={article.id}
-                    className="group rounded-2xl border border-border/60 bg-white shadow-soft"
-                  >
-                    <summary className="cursor-pointer list-none px-5 py-4 font-semibold text-foreground marker:content-none">
+                  <details key={article.id} className="group">
+                    <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 py-4 text-base font-medium text-foreground marker:content-none sm:text-lg [&::-webkit-details-marker]:hidden">
                       {article.question}
+                      <Plus
+                        className="h-5 w-5 shrink-0 text-subtle-foreground transition-transform duration-150 group-open:rotate-45"
+                        aria-hidden
+                      />
                     </summary>
-                    <p className="border-t border-border/40 px-5 py-4 text-sm leading-relaxed text-muted-foreground">
+                    <p className="max-w-3xl pb-5 pr-9 text-base leading-relaxed text-muted-foreground">
                       {article.answer}
                     </p>
                   </details>

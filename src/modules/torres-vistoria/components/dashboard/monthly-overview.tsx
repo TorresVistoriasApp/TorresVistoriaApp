@@ -1,11 +1,4 @@
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import {
   CHART_COLORS,
   chartAxisStyle,
@@ -44,7 +37,6 @@ export function MonthlyOverview({
   onNext,
 }: MonthlyOverviewProps) {
   const areaGradient = useSvgGradientRef("countArea");
-  const lineGradient = useSvgGradientRef("countLine");
   const chartData = data.map((row) => ({
     ...row,
     label: formatMonthLabel(row.month),
@@ -78,19 +70,21 @@ export function MonthlyOverview({
       )}
       <div className="chart-responsive">
         <ChartResponsiveContainer>
-          <AreaChart data={visibleData} margin={{ top: 12, right: 12, left: -8, bottom: 4 }}>
+          <AreaChart data={visibleData} margin={{ top: 12, right: 16, left: -8, bottom: 4 }}>
             <defs>
               <linearGradient id={areaGradient.id} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={CHART_COLORS.primary} stopOpacity={0.18} />
+                <stop offset="0%" stopColor={CHART_COLORS.primary} stopOpacity={0.14} />
                 <stop offset="100%" stopColor={CHART_COLORS.primary} stopOpacity={0} />
               </linearGradient>
-              <linearGradient id={lineGradient.id} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={CHART_COLORS.primaryDark} />
-                <stop offset="100%" stopColor={CHART_COLORS.primary} />
-              </linearGradient>
             </defs>
-            <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="label" {...chartAxisStyle} interval={0} dy={8} />
+            <CartesianGrid stroke={CHART_COLORS.grid} vertical={false} />
+            <XAxis
+              dataKey="label"
+              {...chartAxisStyle}
+              interval={0}
+              dy={8}
+              tickFormatter={(value: string) => value.slice(0, 3)}
+            />
             <YAxis
               {...chartAxisStyle}
               allowDecimals={false}
@@ -106,7 +100,7 @@ export function MonthlyOverview({
             <Area
               type="monotone"
               dataKey="count"
-              stroke={lineGradient.url}
+              stroke={CHART_COLORS.primary}
               strokeWidth={2}
               fill={areaGradient.url}
               name="Vistorias"
@@ -118,7 +112,7 @@ export function MonthlyOverview({
               }}
               activeDot={{
                 r: 5,
-                fill: CHART_COLORS.primaryDark,
+                fill: CHART_COLORS.primary,
                 stroke: CHART_COLORS.surface,
                 strokeWidth: 2,
               }}

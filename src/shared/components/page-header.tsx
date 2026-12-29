@@ -19,21 +19,18 @@ export function PageHeader({
   badge,
 }: PageHeaderProps) {
   return (
-    <div className={cn("page-header-strip", className)}>
+    <div className={cn("min-w-0", className)}>
       <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          {badge && <p className="ui-eyebrow">{badge}</p>}
+          {badge && <p className="mb-1 text-sm font-medium text-muted-foreground">{badge}</p>}
           <h1
-            className={cn(
-              "text-balance text-[1.625rem] font-bold leading-[1.15] sm:text-[1.875rem]",
-              badge && "mt-2",
-            )}
+            className="text-balance text-[1.75rem] font-semibold leading-[1.1] sm:text-[2.125rem]"
             data-testid={testId}
           >
             {title}
           </h1>
           {description && (
-            <p className="mt-2 max-w-2xl text-pretty text-[15px] leading-relaxed text-muted-foreground">
+            <p className="mt-1.5 max-w-2xl text-pretty text-base leading-relaxed text-muted-foreground">
               {description}
             </p>
           )}

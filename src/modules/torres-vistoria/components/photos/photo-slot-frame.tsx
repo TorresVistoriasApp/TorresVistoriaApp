@@ -59,7 +59,7 @@ export function PhotoSlotFrame({
       )}
     >
       {required && !isFilled && (
-        <span className="absolute right-1.5 top-1.5 z-10 rounded border border-warning-border bg-warning-subtle px-1 py-0.5 text-[8px] font-bold uppercase leading-none text-warning sm:text-[9px]">
+        <span className="absolute right-1.5 top-1.5 z-10 rounded border border-warning-border bg-warning-subtle px-1 py-0.5 text-xs font-bold uppercase leading-none text-warning">
           Obrig.
         </span>
       )}
@@ -75,14 +75,14 @@ export function PhotoSlotFrame({
             <img src={imageUrl!} alt={label} className="h-full w-full object-cover" loading="lazy" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
             {indexBadge != null ? (
-              <div className="ui-metric absolute left-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground shadow-soft sm:size-7 sm:text-xs">
+              <div className="ui-metric absolute left-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground shadow-soft sm:size-7">
                 {indexBadge}
               </div>
             ) : (
               !isUploading && (
                 <div className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full bg-success text-white shadow-soft sm:size-7">
                   {countBadge != null && countBadge > 1 ? (
-                    <span className="text-[10px] font-bold sm:text-xs">{countBadge}</span>
+                    <span className="text-xs font-bold">{countBadge}</span>
                   ) : (
                     <CheckCircle2 className="size-3.5 sm:size-4" />
                   )}
@@ -110,7 +110,7 @@ export function PhotoSlotFrame({
 
             <div className="absolute bottom-1.5 right-1.5 flex items-center gap-0.5 rounded-md border border-border bg-card px-1.5 py-1 shadow-soft sm:bottom-2 sm:right-2 sm:gap-1 sm:px-2">
               <Camera className="size-3 text-primary sm:size-3.5" />
-              <span className="text-[8px] font-bold uppercase tracking-wide text-primary sm:text-[9px]">
+              <span className="text-xs font-bold text-primary">
                 Capturar
               </span>
             </div>
@@ -125,10 +125,10 @@ export function PhotoSlotFrame({
       </div>
 
       <div className="border-t border-border bg-card px-2 py-2 sm:px-3 sm:py-2.5">
-        <p className="line-clamp-2 text-[11px] font-bold leading-tight text-foreground sm:text-xs">
+        <p className="line-clamp-2 text-xs font-bold leading-tight text-foreground">
           {label}
         </p>
-        <p className="mt-0.5 hidden line-clamp-2 text-[10px] leading-snug text-muted-foreground sm:block">
+        <p className="mt-0.5 hidden line-clamp-2 text-xs leading-snug text-muted-foreground sm:block">
           {hint}
         </p>
       </div>

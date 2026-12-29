@@ -148,7 +148,7 @@ export function PhotoDamageCaptureSheet({
                       "rounded-xl border-2 px-3 py-2.5 text-left transition-colors",
                       isSelected
                         ? "border-primary bg-brand-subtle"
-                        : "border-border bg-card hover:bg-brand-subtle",
+                        : "border-border bg-card hover:bg-muted",
                     )}
                   >
                     <span className="block text-sm font-semibold text-foreground">
