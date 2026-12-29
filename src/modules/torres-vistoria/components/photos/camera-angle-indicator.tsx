@@ -47,7 +47,7 @@ export function CameraAngleIndicator({ camera, className }: CameraAngleIndicator
           />
         </g>
       </svg>
-      <span className="text-center text-[8px] font-semibold leading-tight text-muted-foreground">
+      <span className="text-center text-xs font-semibold leading-tight text-muted-foreground">
         {camera.distance}
       </span>
       {camera.targetLabel && (

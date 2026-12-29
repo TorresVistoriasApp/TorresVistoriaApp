@@ -21,7 +21,7 @@ type AuditDetailDialogProps = {
 function MetadataRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-      <dt className="shrink-0 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+      <dt className="shrink-0 text-xs font-semibold text-muted-foreground">
         {label}
       </dt>
       <dd className="min-w-0 text-sm text-foreground sm:text-right">{value}</dd>
@@ -81,15 +81,15 @@ export function AuditDetailDialog({ log, open, onOpenChange }: AuditDetailDialog
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-border bg-muted">
-                      <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <th className="px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground">
                         Campo
                       </th>
                       {log.action === "UPDATE" && (
-                        <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        <th className="px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground">
                           Antes
                         </th>
                       )}
-                      <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      <th className="px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground">
                         {log.action === "UPDATE" ? "Depois" : "Valor"}
                       </th>
                     </tr>

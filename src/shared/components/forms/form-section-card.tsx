@@ -62,7 +62,7 @@ export function FormSectionCard({
             type="button"
             onClick={() => setOpen(!resolvedOpen)}
             className={cn(
-              "flex w-full items-start gap-3 px-4 py-4 text-left transition-colors duration-150 hover:bg-brand-subtle sm:gap-4 sm:px-6 sm:py-5",
+              "flex w-full items-start gap-3 px-4 py-4 text-left transition-colors duration-150 hover:bg-muted sm:gap-4 sm:px-6 sm:py-5",
             )}
             aria-expanded={resolvedOpen}
           >

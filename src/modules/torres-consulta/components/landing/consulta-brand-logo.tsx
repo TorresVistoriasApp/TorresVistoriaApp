@@ -10,8 +10,8 @@ interface ConsultaBrandLogoProps {
 }
 
 const sizeStyles = {
-  sm: { image: "h-8", sub: "text-[10px]" },
-  md: { image: "h-9", sub: "text-[11px]" },
+  sm: { image: "h-8", sub: "text-xs" },
+  md: { image: "h-9", sub: "text-xs" },
 };
 
 /** Logo da Torres Consulta. A da Torres Vistoria é `BrandLogo`. */
@@ -37,11 +37,7 @@ export function ConsultaBrandLogo({
       />
       {showSubtitle && (
         <span
-          className={cn(
-            "font-medium tracking-wide",
-            onDark ? "text-white/45" : "text-muted-foreground",
-            s.sub,
-          )}
+          className={cn("font-medium", onDark ? "text-ink-muted" : "text-muted-foreground", s.sub)}
         >
           Consulta veicular com confiança
         </span>

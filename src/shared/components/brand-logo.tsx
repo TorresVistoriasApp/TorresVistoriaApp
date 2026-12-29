@@ -14,7 +14,7 @@ interface BrandLogoProps {
 }
 
 const sizeStyles = {
-  sm: { image: "h-9 sm:h-10", tagline: "text-xs" },
+  sm: { image: "h-10", tagline: "text-xs" },
   md: { image: "h-10 sm:h-12", tagline: "text-sm" },
   lg: { image: "h-14 sm:h-16", tagline: "text-sm" },
   xl: {
@@ -51,7 +51,7 @@ export function BrandLogo({
           centered && "mx-auto",
         )}
       >
-        <BrandMark className="h-full w-full" />
+        <BrandMark className="h-full w-full" onDark={onDark} />
       </div>
     );
   }

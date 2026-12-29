@@ -133,7 +133,7 @@ export function ClienteProfilePage() {
           <div className="ui-panel overflow-hidden">
             <div className="border-b border-border px-5 py-6 text-center">
               <UserAvatar name={displayName} size="xl" className="mx-auto h-24 w-24 text-2xl" />
-              <p className="mt-4 truncate text-lg font-bold text-foreground">{displayName}</p>
+              <p className="mt-4 truncate font-display text-lg font-semibold text-foreground">{displayName}</p>
               <p className="mt-1 truncate text-sm text-muted-foreground">{email}</p>
               {!isInactive ? (
                 <span className="ui-chip-positive mt-3 inline-flex">Conta ativa</span>
@@ -155,7 +155,7 @@ export function ClienteProfilePage() {
           </div>
         </aside>
 
-        <div className="grid min-w-0 gap-5 lg:grid-cols-2 lg:items-stretch">
+        <div className="grid min-w-0 gap-5 lg:grid-cols-2 lg:items-start">
           <SettingsSection
             icon={User}
             title="Dados pessoais"
@@ -232,8 +232,7 @@ export function ClienteProfilePage() {
             icon={Shield}
             title="Segurança"
             description="Altere sua senha de acesso."
-            className="min-w-0 h-full"
-            fillHeight
+            className="min-w-0"
           >
             {isInactive ? (
               <p className="text-sm text-muted-foreground">
@@ -249,8 +248,7 @@ export function ClienteProfilePage() {
               icon={Trash2}
               title="Privacidade e LGPD"
               description="Exclusão de conta com prazo de recuperação de 90 dias."
-              className="min-w-0 h-full"
-              fillHeight
+              className="min-w-0"
             >
               <ConsumerAccountPrivacySection
                 profile={consumerProfile}

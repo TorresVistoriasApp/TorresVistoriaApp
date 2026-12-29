@@ -129,7 +129,7 @@ function ServiceCard({ service, selected, disabled, onClick }: ServiceCardProps)
         "disabled:pointer-events-none disabled:opacity-50",
         selected
           ? "border-primary bg-brand-subtle shadow-soft"
-          : "border-border bg-card hover:bg-brand-subtle",
+          : "border-border bg-card hover:bg-muted",
       )}
     >
       <div className="flex items-start justify-between gap-4">

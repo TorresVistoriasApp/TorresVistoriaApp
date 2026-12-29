@@ -1,15 +1,7 @@
 import { Link } from "react-router-dom";
-import { Facebook, Instagram, Linkedin, Youtube } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { MARKETING_FOOTER } from "@/modules/torres-consulta/components/marketing/marketing-nav";
 import { ConsultaBrandLogo } from "./consulta-brand-logo";
-
-const SOCIAL = [
-  { icon: Instagram, label: "Instagram", href: "#" },
-  { icon: Facebook, label: "Facebook", href: "#" },
-  { icon: Linkedin, label: "LinkedIn", href: "#" },
-  { icon: Youtube, label: "YouTube", href: "#" },
-] as const;
 
 function FooterColumn({
   title,
@@ -20,15 +12,13 @@ function FooterColumn({
 }) {
   return (
     <div>
-      <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/35">
-        {title}
-      </h3>
-      <ul className="mt-4 space-y-3">
+      <h3 className="text-sm font-semibold text-white">{title}</h3>
+      <ul className="mt-2 lg:mt-3">
         {links.map((link) => (
           <li key={link.label}>
             <Link
               to={link.to}
-              className="text-sm font-medium text-white/60 transition-colors hover:text-primary"
+              className="inline-flex min-h-11 items-center text-sm text-ink-muted transition-colors hover:text-white lg:min-h-9"
             >
               {link.label}
             </Link>
@@ -41,49 +31,57 @@ function FooterColumn({
 
 export function LandingFooter() {
   return (
-    <footer className="border-t border-white/[0.06] bg-[#080b10] text-white">
-      <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16 lg:px-8">
-        <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-6 lg:gap-12">
-          <div className="sm:col-span-2">
-            <ConsultaBrandLogo size="md" onDark />
-            <p className="mt-5 max-w-xs text-sm font-medium leading-[1.7] text-white/45">
-              Consulta veicular completa para quem compra com responsabilidade. Dados claros,
-              resultado na hora e a confiança da marca Torres.
+    <footer className="on-dark border-t border-white/10 bg-ink-deep">
+      <div className="mx-auto max-w-7xl px-4 pb-8 pt-14 sm:px-6 sm:pt-16 lg:px-8">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-10 md:grid-cols-4 lg:grid-cols-[1.6fr_repeat(4,1fr)]">
+          <div className="col-span-2 md:col-span-4 lg:col-span-1">
+            <ConsultaBrandLogo size="md" showSubtitle={false} onDark />
+            <p className="mt-5 max-w-xs text-sm leading-relaxed text-ink-muted">
+              Consulta veicular por placa ou chassi, para quem quer comprar um usado sabendo o que
+              está levando.
             </p>
-            <div className="mt-6 flex gap-2">
-              {SOCIAL.map(({ icon: Icon, label, href }) => (
-                <a
-                  key={label}
-                  href={href}
-                  aria-label={label}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.02] text-white/40 transition-colors hover:border-primary/35 hover:text-primary"
-                >
-                  <Icon className="h-4 w-4" strokeWidth={1.5} aria-hidden />
-                </a>
-              ))}
-            </div>
           </div>
 
-          <FooterColumn title="Empresa" links={MARKETING_FOOTER.empresa} />
           <FooterColumn title="Produto" links={MARKETING_FOOTER.produto} />
+          <FooterColumn title="Empresa" links={MARKETING_FOOTER.empresa} />
+          <FooterColumn title="Acesso" links={MARKETING_FOOTER.suporte} />
           <FooterColumn title="Legal" links={MARKETING_FOOTER.legal} />
-          <FooterColumn title="Suporte" links={MARKETING_FOOTER.suporte} />
         </div>
 
-        <div className="mt-12 flex flex-col gap-3 border-t border-white/[0.06] pt-7 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs tracking-wide text-white/35">
-            © {new Date().getFullYear()} Torres Consulta. Todos os direitos reservados.
-          </p>
-          <p className="text-xs tracking-wide text-white/35">
+        <div className="mt-12 flex flex-col gap-3 border-t border-white/10 pt-6 text-[13px] text-ink-subtle md:flex-row md:justify-between">
+          <p>© {new Date().getFullYear()} Torres Consulta. Todos os direitos reservados.</p>
+          <p>
             Parte do Ecossistema Torres. Conheça também a{" "}
             <Link
               to={ROUTES.vistoriaLogin}
-              className="font-semibold text-white/70 hover:text-primary"
+              className="font-medium text-ink-foreground underline-offset-4 hover:underline"
             >
               Torres Vistoria
             </Link>
+            .
           </p>
         </div>
+        <p className="mt-3 text-xs text-ink-subtle">
+          Imagem do carro: adaptada do modelo 3D{" "}
+          <a
+            href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-white"
+          >
+            CarConcept
+          </a>
+          , © 2024 Darmstadt Graphics Group GmbH e Eric Chadwick,{" "}
+          <a
+            href="https://creativecommons.org/licenses/by/4.0/deed.pt-br"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-white"
+          >
+            CC BY 4.0
+          </a>
+          .
+        </p>
       </div>
     </footer>
   );

@@ -19,25 +19,20 @@ export function IntegrationPendingNotice() {
   if (pending.length === 0) return null;
 
   return (
-    <div className="rounded-xl border border-dashed border-border bg-muted px-6 py-10 text-center">
-      <div className="ui-icon-box mx-auto mb-4 h-12 w-12">
-        <PlugZap className="h-5 w-5" strokeWidth={1.5} />
+    <div className="flex flex-col gap-4 rounded-xl border border-warning-border bg-warning-subtle p-5 sm:flex-row sm:p-6">
+      <PlugZap className="h-6 w-6 shrink-0 text-warning" strokeWidth={1.75} aria-hidden />
+      <div className="min-w-0">
+        <p className="font-display text-lg font-semibold text-foreground">Integração pendente</p>
+        <p className="mt-1 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
+          O Torres Consulta já está integrado à plataforma, mas ainda aguarda a conexão dos serviços
+          externos abaixo.
+        </p>
+        <ul className="mt-3 space-y-1 text-[15px] font-medium text-foreground">
+          {pending.map((reason) => (
+            <li key={reason}>{REASON_LABELS[reason]}</li>
+          ))}
+        </ul>
       </div>
-      <p className="text-[17px] font-bold tracking-tight">Integração pendente</p>
-      <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-        O Torres Consulta já está integrado à plataforma, mas ainda aguarda a conexão dos serviços
-        externos abaixo.
-      </p>
-      <ul className="mx-auto mt-4 flex max-w-xs flex-col gap-2">
-        {pending.map((reason) => (
-          <li
-            key={reason}
-            className="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium"
-          >
-            {REASON_LABELS[reason]}
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

@@ -45,7 +45,7 @@ export function SyncStatusIndicator({
   return (
     <div
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[11px] font-semibold",
+        "inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-semibold",
         config.textClass,
         className,
       )}
@@ -56,7 +56,7 @@ export function SyncStatusIndicator({
       <span className={cn("size-2 shrink-0 rounded-full", config.dotClass)} aria-hidden />
       {!compact && <span>{config.label}</span>}
       {status === "pending" && pendingCount > 0 && (
-        <span className="ui-metric rounded-full bg-muted px-1.5 text-[10px] font-bold">
+        <span className="ui-metric rounded-md bg-muted px-1.5 text-xs font-bold">
           {pendingCount}
         </span>
       )}

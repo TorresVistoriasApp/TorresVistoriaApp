@@ -17,11 +17,11 @@ export function getConsumerConsultaStatusLabel(status: ConsultaStatus): string {
 export function getConsumerConsultaStatusClass(status: ConsultaStatus): string {
   switch (status) {
     case ConsultaStatus.COMPLETED:
-      return "ui-chip-positive uppercase tracking-wide";
+      return "ui-chip-positive";
     case ConsultaStatus.PROCESSING:
-      return "ui-chip-warning uppercase tracking-wide";
+      return "ui-chip-warning";
     case ConsultaStatus.FAILED:
-      return "ui-chip-negative uppercase tracking-wide";
+      return "ui-chip-negative";
   }
 }
 

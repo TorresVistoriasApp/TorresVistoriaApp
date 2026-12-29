@@ -6,7 +6,7 @@ import { cn } from "@/shared/lib/utils";
 interface ConsumerPageHeaderProps {
   title: string;
   subtitle?: string;
-  /** Rótulo uppercase acima do título, na cor da marca. */
+  /** Rótulo discreto acima do título. */
   eyebrow?: string;
   /** Alias de eyebrow — páginas internas passam `badge`. */
   badge?: string;
@@ -29,11 +29,11 @@ export function ConsumerPageHeader({
   const label = eyebrow ?? badge;
 
   return (
-    <header className={cn("page-header-strip", className)}>
+    <header className={cn("min-w-0", className)}>
       {backTo && (
         <Link
           to={backTo}
-          className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
+          className="mb-2 inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden />
           {backLabel}
@@ -42,17 +42,17 @@ export function ConsumerPageHeader({
 
       <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          {label && <p className="ui-eyebrow">{label}</p>}
+          {label && <p className="text-sm font-medium text-muted-foreground">{label}</p>}
           <h1
             className={cn(
-              "text-balance text-[1.625rem] font-bold leading-[1.15] sm:text-[1.875rem]",
-              label && "mt-2",
+              "text-balance text-[1.75rem] font-semibold leading-[1.1] sm:text-[2.125rem]",
+              label && "mt-1",
             )}
           >
             {title}
           </h1>
           {subtitle && (
-            <p className="mt-2 max-w-2xl text-pretty text-[15px] leading-relaxed text-muted-foreground">
+            <p className="mt-1.5 max-w-2xl text-pretty text-base leading-relaxed text-muted-foreground">
               {subtitle}
             </p>
           )}
@@ -81,9 +81,9 @@ export function ConsumerSectionHeading({
   return (
     <div className="mb-3 flex items-end justify-between gap-3">
       <div className="min-w-0">
-        <h2 className="text-[17px] font-bold text-foreground">{title}</h2>
+        <h2 className="text-xl font-semibold text-foreground">{title}</h2>
         {description && (
-          <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
+          <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
         )}
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}

@@ -18,11 +18,14 @@ const HEAVY_CHUNK_IGNORE = [
   "**/charts-*.js",
 ];
 
+/** Imagens da landing e das telas de acesso: só baixam quando a página é aberta. */
+const MARKETING_IMAGE_IGNORE = ["images/landing/**", "images/consultations/*.webp", "images/auth/**"];
+
 /** Únicos arquivos da identidade visual que o app usa: só eles entram no precache (as demais variações, não). */
 const BRAND_PRECACHE = [
   "images/favicon/favicons/{B-laranja-e-branco,C-branco-e-preto}/{favicon.ico,favicon.svg,apple-touch-icon.png}",
   "images/favicon/logo/A-laranja-e-preto/{simbolo.svg,torres-consulta-horizontal.svg,torres-vistorias-empilhada.svg,torres-vistorias-empilhada.png}",
-  "images/favicon/logo/B-laranja-e-branco/{torres-consulta-horizontal.svg,torres-vistorias-empilhada.svg}",
+  "images/favicon/logo/B-laranja-e-branco/{simbolo.svg,torres-consulta-horizontal.svg,torres-vistorias-empilhada.svg}",
 ];
 
 const stagingDev = process.env.TORRES_STAGING_DEV === "1";
@@ -121,7 +124,7 @@ const sharedConfig = defineConfig({
         // Shell + rotas comuns cabem abaixo disso; libs de PDF/Excel ficam de fora.
         maximumFileSizeToCacheInBytes: 800 * 1024,
         globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
-        globIgnores: ["**/node_modules/**", "images/favicon/**", ...HEAVY_CHUNK_IGNORE],
+        globIgnores: ["**/node_modules/**", "images/favicon/**", ...MARKETING_IMAGE_IGNORE, ...HEAVY_CHUNK_IGNORE],
         navigateFallback: "index.html",
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
@@ -160,17 +163,6 @@ const sharedConfig = defineConfig({
               expiration: {
                 maxEntries: 80,
                 maxAgeSeconds: 60 * 60 * 24 * 7,
-              },
-            },
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
-            handler: "CacheFirst",
-            options: {
-              cacheName: "google-fonts",
-              expiration: {
-                maxEntries: 20,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
               },
             },
           },

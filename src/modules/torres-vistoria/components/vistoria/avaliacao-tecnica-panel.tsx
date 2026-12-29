@@ -323,7 +323,7 @@ function EvaluationProgressBar({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
+      <div className="flex items-center justify-between text-xs">
         <span className="font-medium text-foreground">{label}</span>
         <span
           className={cn(
@@ -615,7 +615,7 @@ export function AvaliacaoTecnicaPanel({
       className="w-full space-y-2.5 sm:space-y-3"
     >
       <div className="sticky top-16 z-20 -mx-1 space-y-2 rounded-lg border border-border bg-card px-2.5 py-2 shadow-soft sm:px-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground sm:text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1">
             <Camera className="size-3 shrink-0" />
             {PHOTO_REQUIREMENTS_ENABLED
@@ -643,7 +643,7 @@ export function AvaliacaoTecnicaPanel({
           )}
         </div>
         {isDraft && (
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-success">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-success">
             <Save className="size-3" />
             Rascunho salvo automaticamente
           </p>

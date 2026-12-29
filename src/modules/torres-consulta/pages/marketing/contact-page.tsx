@@ -3,6 +3,7 @@ import { Clock, Mail, MapPin, Phone } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { MarketingShell } from "@/modules/torres-consulta/components/marketing/marketing-shell";
 import { Button } from "@/shared/ui/button";
+import { textareaInputClass } from "@/shared/lib/form-styles";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 
@@ -57,18 +58,15 @@ export function ContactPage() {
           {sent ? (
             <div
               role="status"
-              className="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-8 text-center"
+              className="rounded-xl border border-success-border bg-success-subtle p-8"
             >
-              <p className="text-lg font-bold text-emerald-800">Mensagem enviada!</p>
+              <p className="font-display text-xl font-semibold text-success">Mensagem enviada!</p>
               <p className="mt-2 text-sm text-muted-foreground">
                 Retornaremos em até 1 dia útil no e-mail informado.
               </p>
             </div>
           ) : (
-            <form
-              onSubmit={handleSubmit}
-              className="space-y-5 rounded-2xl border border-border/60 bg-white p-6 shadow-soft sm:p-8"
-            >
+            <form onSubmit={handleSubmit} className="ui-panel space-y-5 p-5 sm:p-8">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="nome">Nome</Label>
@@ -76,7 +74,13 @@ export function ContactPage() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="email">E-mail</Label>
-                  <Input id="email" name="email" type="email" required placeholder="seu@email.com" />
+                  <Input
+                    id="email"
+                    name="email"
+                    type="email"
+                    required
+                    placeholder="seu@email.com"
+                  />
                 </div>
               </div>
               <div className="space-y-2">
@@ -91,7 +95,7 @@ export function ContactPage() {
                   required
                   rows={5}
                   placeholder="Como podemos ajudar?"
-                  className="flex w-full rounded-xl border border-border bg-background px-4 py-3 text-sm shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={textareaInputClass}
                 />
               </div>
               <Button type="submit" size="lg" className="w-full sm:w-auto">
@@ -102,8 +106,8 @@ export function ContactPage() {
         </div>
 
         <aside className="space-y-6 lg:col-span-2">
-          <div className="rounded-2xl border border-border/60 bg-white p-6 shadow-soft">
-            <h2 className="font-bold text-foreground">Horário de atendimento</h2>
+          <div className="ui-panel p-6">
+            <h2 className="text-xl font-semibold">Horário de atendimento</h2>
             <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
               <Clock className="h-4 w-4 text-primary" />
               Segunda a sexta, 9h às 18h
@@ -124,13 +128,8 @@ export function ContactPage() {
             </ul>
           </div>
 
-          <div className="flex aspect-video items-center justify-center rounded-2xl border border-dashed border-border/60 bg-slate-100 text-sm text-muted-foreground">
-            <MapPin className="mr-2 h-5 w-5" />
-            Mapa em breve
-          </div>
-
-          <div className="rounded-2xl border border-border/60 bg-slate-50 p-6">
-            <h2 className="font-bold text-foreground">FAQ rápido</h2>
+          <div className="ui-panel p-6">
+            <h2 className="text-xl font-semibold">FAQ rápido</h2>
             <dl className="mt-4 space-y-4">
               {QUICK_FAQ.map((item) => (
                 <div key={item.q}>

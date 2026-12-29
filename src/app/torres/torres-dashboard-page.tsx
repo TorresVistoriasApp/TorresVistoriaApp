@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, ChevronRight, ClipboardList, Clock3, DollarSign, Info, PieChart, Plus, TrendingUp } from "lucide-react";
+import { BarChart3, ClipboardList, Clock3, DollarSign, PieChart, Plus, TrendingUp } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTorresAuth } from "@/app/torres/torres-auth-context";
@@ -33,7 +33,7 @@ import {
   type TorresDashboardSummary,
   type TorresInspectionSummary,
 } from "@/infra/torres-api";
-import { VistoriaStatusBadge } from "@/modules/torres-vistoria/components/vistoria/vistoria-status-badge";
+import { InspectionRow, InspectionRowsSkeleton } from "@/modules/torres-vistoria/components/vistoria/inspection-row";
 import { ChartWrapper } from "@/shared/components/charts/chart-wrapper";
 import { StatsGrid, type StatItem } from "@/shared/components/charts/stats-grid";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
@@ -43,8 +43,8 @@ import { Button } from "@/shared/ui/button";
 const MonthlyOverview = lazy(() =>
   import("@/modules/torres-vistoria/components/dashboard/monthly-overview").then((m) => ({ default: m.MonthlyOverview })),
 );
-const InspectionsPieChart = lazy(() =>
-  import("@/modules/torres-vistoria/components/charts/inspections-pie-chart").then((m) => ({ default: m.InspectionsPieChart })),
+const InspectionsByBrandChart = lazy(() =>
+  import("@/modules/torres-vistoria/components/charts/inspections-by-brand-chart").then((m) => ({ default: m.InspectionsByBrandChart })),
 );
 
 /**
@@ -137,7 +137,7 @@ export function TorresDashboardView({ scope, canCreate, year, summary, monthly, 
   ];
 
   return (
-    <div className="min-w-0 space-y-6 lg:space-y-8">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         title="Dashboard"
         badge={labels.badge}
@@ -176,11 +176,11 @@ export function TorresDashboardView({ scope, canCreate, year, summary, monthly, 
           </p>
         </ChartWrapper>
 
-        <ChartWrapper className="xl:col-span-5" title="Vistorias por marca" description={labels.brands} icon={PieChart}>
+        <ChartWrapper className="xl:col-span-4" title="Vistorias por marca" description={labels.brands} icon={PieChart}>
           <BrandsBlock block={brands} />
         </ChartWrapper>
 
-        <div className="xl:col-span-7">
+        <div className="xl:col-span-8">
           <RecentInspectionsPanel block={recent} title={labels.recentTitle} description={labels.recentDescription} />
         </div>
       </div>
@@ -191,17 +191,12 @@ export function TorresDashboardView({ scope, canCreate, year, summary, monthly, 
 /** Mesmo aviso do Dashboard original (dashboard-scope-banner.tsx), decidido pelo escopo da API e não pelo papel. */
 function PersonalScopeBanner() {
   return (
-    <div className="ui-panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5" data-testid="dashboard-personal-scope">
-      <div className="flex items-start gap-3">
-        <span className="ui-icon-box h-9 w-9">
-          <Info className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-        </span>
-        <div className="min-w-0">
-          <p className="text-[15px] font-bold text-foreground">Seu painel pessoal</p>
-          <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">Métricas, gráficos e histórico limitados às vistorias sob sua responsabilidade.</p>
-        </div>
-      </div>
-      <Button asChild variant="outline" size="sm" className="shrink-0">
+    <div className="flex flex-col gap-x-4 gap-y-1 border-l-2 border-primary pl-4 text-sm sm:flex-row sm:items-center sm:justify-between" data-testid="dashboard-personal-scope">
+      <p className="text-muted-foreground">
+          <span className="font-semibold text-foreground">Seu painel pessoal.</span>{" "}
+          Métricas, gráficos e histórico limitados às vistorias sob sua responsabilidade.
+      </p>
+      <Button asChild variant="ghost" size="sm" className="shrink-0 self-start px-0 text-foreground underline underline-offset-4 hover:bg-transparent sm:self-auto">
         <Link to={ROUTES.inspections}>Ver minhas vistorias</Link>
       </Button>
     </div>
@@ -265,7 +260,7 @@ function BrandsBlock({ block }: { block: DashboardBlock<TorresDashboardBrands> }
   }
   return (
     <Suspense fallback={<ChartFallback />}>
-      <InspectionsPieChart data={block.data.items} />
+      <InspectionsByBrandChart data={block.data.items} />
     </Suspense>
   );
 }
@@ -273,16 +268,11 @@ function BrandsBlock({ block }: { block: DashboardBlock<TorresDashboardBrands> }
 /** Mesmo painel das últimas vistorias do Dashboard original, com os dados da listagem Torres. */
 function RecentInspectionsPanel({ block, title, description }: { block: DashboardBlock<TorresInspectionSummary[]>; title: string; description: string }) {
   return (
-    <div className="ui-panel ui-panel-interactive flex h-full flex-col overflow-hidden">
-      <div className="ui-panel-header items-center">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="ui-icon-box h-10 w-10">
-            <ClipboardList className="h-[18px] w-[18px]" strokeWidth={1.75} aria-hidden />
-          </span>
-          <div className="min-w-0">
-            <h3 className="text-[17px] font-bold text-foreground">{title}</h3>
-            <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
-          </div>
+    <div className="ui-panel flex h-full flex-col overflow-hidden">
+      <div className="ui-panel-header">
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold">{title}</h3>
+          <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
         </div>
       </div>
 
@@ -293,7 +283,7 @@ function RecentInspectionsPanel({ block, title, description }: { block: Dashboar
       ) : (
         <div className="divide-y divide-border">
           {!block.data ? (
-            Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-[76px] bg-muted" aria-hidden />)
+            <InspectionRowsSkeleton />
           ) : block.data.length === 0 ? (
             <p className="py-12 text-center text-sm text-muted-foreground">Nenhuma vistoria encontrada</p>
           ) : (
@@ -308,26 +298,14 @@ function RecentInspectionsPanel({ block, title, description }: { block: Dashboar
 function RecentInspectionRow({ inspection }: { inspection: TorresInspectionSummary }) {
   const { number, vehicle, plate, client, date } = describeRecentInspection(inspection);
   return (
-    <Link
+    <InspectionRow
       to={ROUTES.inspection(inspection.id)}
-      className="group flex items-center justify-between gap-4 px-5 py-4 transition-colors duration-150 hover:bg-brand-subtle md:px-6"
-    >
-      <div className="flex min-w-0 items-center gap-4">
-        <span className="ui-icon-box ui-metric h-11 w-11 text-[13px] font-bold">{number}</span>
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-bold">{vehicle}</span>
-            <VistoriaStatusBadge status={inspection.status} />
-          </div>
-          <p className="truncate text-xs text-muted-foreground">
-            <span className="font-mono font-semibold uppercase tracking-[0.08em] text-foreground">{plate}</span>
-            {" · "}
-            {client}
-          </p>
-          <p className="text-[11px] text-muted-foreground">{date}</p>
-        </div>
-      </div>
-      <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
-    </Link>
+      number={number}
+      vehicle={vehicle}
+      plate={plate}
+      client={client}
+      date={date}
+      status={inspection.status}
+    />
   );
 }

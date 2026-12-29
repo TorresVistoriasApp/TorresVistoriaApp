@@ -8,19 +8,23 @@ export function LandingSection({
   className,
   tone,
   ...props
-}: { children: ReactNode; tone?: "surface" | "ink" | "cinematic" } & HTMLAttributes<HTMLElement>) {
+}: {
+  children: ReactNode;
+  tone?: "surface" | "ink" | "cinematic" | "brand";
+} & HTMLAttributes<HTMLElement>) {
   return (
     <section
       className={cn(
         "landing-section",
         tone === "surface" && "landing-section-surface",
-        tone === "ink" && "landing-section-ink",
-        tone === "cinematic" && "landing-section-cinematic",
+        tone === "ink" && "landing-section-ink on-dark",
+        tone === "cinematic" && "landing-section-cinematic on-dark",
+        tone === "brand" && "landing-section-brand",
         className,
       )}
       {...props}
     >
-      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">{children}</div>
+      <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">{children}</div>
     </section>
   );
 }
@@ -30,7 +34,10 @@ export function LandingCard({
   interactive,
   featured,
   ...props
-}: HTMLAttributes<HTMLDivElement> & { interactive?: boolean; featured?: boolean }) {
+}: HTMLAttributes<HTMLDivElement> & {
+  interactive?: boolean;
+  featured?: boolean;
+}) {
   return (
     <div
       className={cn(

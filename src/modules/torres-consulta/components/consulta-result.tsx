@@ -7,15 +7,15 @@ import type { VehicleFinding } from "@/core/integrations/ports/vehicle-lookup";
 import type { Consulta } from "@/modules/torres-consulta/domain/entities/consulta";
 
 const SEVERITY_STYLES: Record<VehicleFinding["severity"], { icon: typeof Info; className: string }> = {
-  info: { icon: Info, className: "border-border/60 bg-muted/30 text-muted-foreground" },
-  warning: { icon: AlertTriangle, className: "border-amber-500/30 bg-amber-500/5 text-amber-700" },
-  critical: { icon: ShieldAlert, className: "border-destructive/30 bg-destructive/5 text-destructive" },
+  info: { icon: Info, className: "border-border bg-muted text-muted-foreground" },
+  warning: { icon: AlertTriangle, className: "border-warning-border bg-warning-subtle text-warning" },
+  critical: { icon: ShieldAlert, className: "border-destructive-border bg-destructive-subtle text-destructive" },
 };
 
 function Field({ label, value }: { label: string; value: string | number | null }) {
   return (
     <div className="space-y-0.5">
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <p className="text-xs font-semibold text-muted-foreground">
         {label}
       </p>
       <p className="text-sm font-medium">{value ?? "—"}</p>
@@ -49,7 +49,7 @@ export function ConsultaResult({ consulta }: { consulta: Consulta }) {
 
       {findings.length > 0 && (
         <div className="space-y-3">
-          <h2 className="text-sm font-bold tracking-tight">Ocorrências encontradas</h2>
+          <h2 className="text-lg font-semibold">Ocorrências encontradas</h2>
           {findings.map((finding, index) => {
             const style = SEVERITY_STYLES[finding.severity];
             const Icon = style.icon;
@@ -61,7 +61,7 @@ export function ConsultaResult({ consulta }: { consulta: Consulta }) {
                 <Icon className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="min-w-0 space-y-1">
                   <p className="text-sm font-semibold text-foreground">{finding.title}</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
+                  <p className="text-sm leading-relaxed text-muted-foreground">
                     {finding.description}
                   </p>
                 </div>

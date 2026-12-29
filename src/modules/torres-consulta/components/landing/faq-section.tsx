@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { Plus } from "lucide-react";
+import { ROUTES } from "@/config/routes";
 import { ScrollReveal } from "./scroll-reveal";
 import { SectionHeader } from "./section-header";
 import { LandingSection } from "./landing-ui";
@@ -48,40 +50,41 @@ export function FaqSection() {
 
   return (
     <LandingSection id="faq" tone="surface" aria-labelledby="faq-title">
-      <div className="mx-auto max-w-3xl">
-        <ScrollReveal>
-          <SectionHeader
-            eyebrow="Tire suas dúvidas"
-            title="Perguntas frequentes"
-            description="Respostas diretas para você entender o valor da Torres e comprar com confiança."
-            titleId="faq-title"
-          />
+      <div className="grid gap-10 lg:grid-cols-[0.7fr_1.3fr] lg:gap-16">
+        <ScrollReveal className="lg:sticky lg:top-28 lg:self-start">
+          <SectionHeader align="left" title="Perguntas frequentes" titleId="faq-title" />
+          <p className="mt-4 text-base text-muted-foreground">
+            Não achou a sua?{" "}
+            <Link
+              to={ROUTES.ajuda}
+              className="font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4"
+            >
+              Veja a central de ajuda
+            </Link>
+          </p>
         </ScrollReveal>
 
-        <div className="mt-10 overflow-hidden rounded-2xl border border-[rgb(16_21_28_/_0.08)] bg-card lg:mt-12">
+        <div className="border-t-2 border-foreground">
           {FAQ_ITEMS.map((item, index) => {
             const isOpen = openIndex === index;
             const panelId = `faq-panel-${index}`;
 
             return (
-              <div
-                key={item.question}
-                className={cn(index > 0 && "border-t border-[rgb(16_21_28_/_0.06)]")}
-              >
+              <div key={item.question} className="border-b border-border">
                 <h3>
                   <button
                     type="button"
-                    className="flex w-full items-center justify-between gap-4 px-6 py-5 text-left"
+                    className="flex w-full items-center justify-between gap-4 py-5 text-left"
                     onClick={() => setOpenIndex(isOpen ? null : index)}
                     aria-expanded={isOpen}
                     aria-controls={panelId}
                   >
-                    <span className="text-[15px] font-semibold tracking-tight text-foreground sm:text-base">
+                    <span className="font-display text-lg font-medium text-foreground sm:text-xl">
                       {item.question}
                     </span>
                     <Plus
                       className={cn(
-                        "h-4 w-4 shrink-0 transition-transform duration-200",
+                        "h-5 w-5 shrink-0 transition-transform duration-200",
                         isOpen ? "rotate-45 text-primary" : "text-subtle-foreground",
                       )}
                       aria-hidden
@@ -92,13 +95,14 @@ export function FaqSection() {
                   id={panelId}
                   role="region"
                   aria-hidden={!isOpen}
+                  inert={!isOpen}
                   className={cn(
                     "grid transition-[grid-template-rows] duration-200 ease-out",
                     isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
                   )}
                 >
                   <div className="overflow-hidden">
-                    <p className="max-w-2xl px-6 pb-5 pr-14 text-[15px] leading-[1.7] text-muted-foreground">
+                    <p className="max-w-2xl pb-6 pr-10 text-base leading-relaxed text-muted-foreground">
                       {item.answer}
                     </p>
                   </div>

@@ -1,7 +1,8 @@
 import { useParams, Link } from "react-router-dom";
-import { Download, FileText } from "lucide-react";
+import { Download } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
+import { PlateTag } from "@/shared/components/plate-tag";
 import { Button } from "@/shared/ui/button";
 import { ConsumerPageHeader } from "@/modules/torres-consulta/components/consumer-app/consumer-page-header";
 import { ConsumerSurface } from "@/modules/torres-consulta/components/consumer-app/consumer-surface";
@@ -36,8 +37,8 @@ export function ClienteConsultaDetailPage() {
           backTo={ROUTES.consultaAppConsultas}
           backLabel="Minhas consultas"
         />
-        <ConsumerSurface className="border-dashed px-6 py-10 text-center">
-          <p className="text-[17px] font-bold text-foreground">Nada por aqui</p>
+        <ConsumerSurface className="border-dashed border-border-strong px-6 py-10 text-center">
+          <p className="font-display text-xl font-semibold text-foreground">Nada por aqui</p>
           <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
             Volte ao histórico para ver suas consultas.
           </p>
@@ -55,45 +56,35 @@ export function ClienteConsultaDetailPage() {
   const statusLabel = getConsumerConsultaStatusLabel(consulta.status);
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-3xl space-y-6">
       <ConsumerPageHeader
         title="Detalhe da consulta"
-        subtitle={identifier}
         backTo={ROUTES.consultaAppConsultas}
         backLabel="Minhas consultas"
-        badge={statusLabel}
       />
 
       <ConsumerSurface>
-        <div className="flex items-start gap-4">
-          <span className="ui-icon-box h-12 w-12 shrink-0">
-            <FileText className="h-5 w-5" strokeWidth={1.75} aria-hidden />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="font-mono text-lg font-bold uppercase tracking-[0.08em] text-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          {consulta.plate ? (
+            <PlateTag plate={identifier} size="lg" />
+          ) : (
+            <p className="min-w-0 break-all font-mono text-lg font-semibold tracking-[0.04em] text-foreground">
               {identifier}
             </p>
-            <p className="mt-1 text-sm text-muted-foreground">{consulta.planName}</p>
-          </div>
-          <span className={`shrink-0 ${getConsumerConsultaStatusClass(consulta.status)}`}>
-            {statusLabel}
-          </span>
+          )}
+          <span className={getConsumerConsultaStatusClass(consulta.status)}>{statusLabel}</span>
         </div>
 
-        <dl className="mt-6 grid grid-cols-2 gap-4 rounded-xl border border-border bg-muted p-4 text-sm sm:grid-cols-3">
+        <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-border pt-5">
           <div>
-            <dt className="ui-microlabel">Plano</dt>
-            <dd className="mt-1.5 font-semibold text-foreground">{consulta.planName}</dd>
+            <dt className="text-sm text-muted-foreground">Plano</dt>
+            <dd className="mt-1 text-base font-semibold text-foreground">{consulta.planName}</dd>
           </div>
           <div>
-            <dt className="ui-microlabel">Data</dt>
-            <dd className="mt-1.5 font-semibold text-foreground">
+            <dt className="text-sm text-muted-foreground">Data</dt>
+            <dd className="mt-1 text-base font-semibold text-foreground">
               {formatConsumerConsultaDate(consulta.createdAt)}
             </dd>
-          </div>
-          <div className="col-span-2 sm:col-span-1">
-            <dt className="ui-microlabel">Status</dt>
-            <dd className="mt-1.5 font-semibold text-foreground">{statusLabel}</dd>
           </div>
         </dl>
 
@@ -111,7 +102,7 @@ export function ClienteConsultaDetailPage() {
         )}
 
         {consulta.status === ConsultaStatus.COMPLETED && !consulta.resultPayload && (
-          <p className="mt-4 text-sm text-muted-foreground">
+          <p className="mt-5 text-[15px] leading-relaxed text-muted-foreground">
             Consulta concluída. O relatório detalhado será exibido quando a integração estiver
             completa.
           </p>

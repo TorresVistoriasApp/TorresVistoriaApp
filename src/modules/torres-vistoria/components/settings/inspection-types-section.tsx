@@ -196,7 +196,7 @@ export function InspectionTypesSection({
           <ul
             className={cn(
               "divide-y divide-border overflow-hidden rounded-lg border border-border bg-card",
-              fillHeight && "min-h-0 flex-1 overflow-y-auto",
+              fillHeight && "min-h-0 overflow-y-auto",
             )}
           >
             {types.map((type) => (

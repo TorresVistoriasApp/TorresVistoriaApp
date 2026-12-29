@@ -61,7 +61,7 @@ export function EvaluationSection({
         type="button"
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex w-full items-center gap-2.5 text-left transition-colors duration-150 hover:bg-brand-subtle",
+          "flex w-full items-center gap-2.5 text-left transition-colors duration-150 hover:bg-muted",
           dense ? "px-3 py-2.5 sm:px-3.5" : "px-3.5 py-3.5 sm:px-4 sm:py-4",
         )}
         aria-expanded={open}
@@ -72,14 +72,14 @@ export function EvaluationSection({
               {title}
             </h2>
             {optional && (
-              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                 Opcional
               </span>
             )}
             {statusText && (
               <span
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-[10px] font-semibold sm:text-xs",
+                  "rounded-md px-2 py-0.5 text-xs font-semibold",
                   toneClasses[statusTone],
                 )}
               >

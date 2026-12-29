@@ -26,7 +26,7 @@ export const SAMPLE_VEHICLE_PHOTOS = [
 export const SAMPLE_VEHICLE = {
   marca: "Volkswagen",
   modelo: "T-Cross Highline 1.4 TSI",
-  ano: "2021/2022",
+  ano: "2019/2019",
   placa: "BRA2E19",
   chassi: "9BWZZZ377VT004***",
   cor: "Branco Puro",
@@ -64,8 +64,8 @@ export const SCORE_LABELS: Record<ScoreLevel, string> = {
 };
 
 export const SCORE_COLORS: Record<ScoreLevel, string> = {
-  excelente: "text-emerald-600",
-  bom: "text-sky-600",
-  atencao: "text-amber-600",
-  critico: "text-red-600",
+  excelente: "text-success",
+  bom: "text-foreground",
+  atencao: "text-warning",
+  critico: "text-destructive",
 };

@@ -2,7 +2,6 @@ import { LandingHeader } from "@/modules/torres-consulta/components/landing/land
 import { LandingFooter } from "@/modules/torres-consulta/components/landing/landing-footer";
 import { HeroSection } from "@/modules/torres-consulta/components/landing/hero-section";
 import { TrustStrip } from "@/modules/torres-consulta/components/landing/trust-strip";
-import { AudienceSection } from "@/modules/torres-consulta/components/landing/audience-section";
 import { BenefitsSection } from "@/modules/torres-consulta/components/landing/benefits-section";
 import { HowItWorksSection } from "@/modules/torres-consulta/components/landing/how-it-works-section";
 import { ReportPreviewSection } from "@/modules/torres-consulta/components/landing/report-preview-section";
@@ -30,10 +29,9 @@ export function LandingPage() {
         <main id={MAIN_CONTENT_ID} tabIndex={-1}>
           <HeroSection />
           <TrustStrip />
-          <AudienceSection />
           <BenefitsSection />
-          <HowItWorksSection />
           <ReportPreviewSection />
+          <HowItWorksSection />
           <PricingSection />
           <InspectorSection />
           <FaqSection />

@@ -58,9 +58,9 @@ export function ConsumerSurfaceHeader({
           </span>
         )}
         <div className="min-w-0">
-          <h2 className="text-[17px] font-bold text-foreground">{title}</h2>
+          <h2 className="text-lg font-semibold text-foreground">{title}</h2>
           {description && (
-            <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
+            <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
           )}
         </div>
       </div>

@@ -26,16 +26,12 @@ export function ConsumerAccountMenu({ displayName, onSignOut }: ConsumerAccountM
           type="button"
           aria-label="Abrir menu da conta"
           className={cn(
-            "group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5",
-            "transition-colors duration-150 hover:bg-muted data-[state=open]:bg-muted",
-            "sm:gap-2.5 sm:px-2.5",
+            "group flex items-center gap-2 rounded-md px-2 py-1.5",
+            "transition-colors duration-150 hover:bg-white/10 data-[state=open]:bg-white/10",
           )}
         >
           <UserAvatar name={displayName} size="sm" />
-          <div className="hidden min-w-0 text-left sm:block">
-            <p className="max-w-[7rem] truncate text-sm font-semibold text-foreground">{firstName}</p>
-            <p className="text-[10px] text-muted-foreground">Minha conta</p>
-          </div>
+          <span className="hidden max-w-[9rem] truncate text-sm font-semibold sm:block">{firstName}</span>
           <ChevronDown
             className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180"
             aria-hidden

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CreditCard, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
@@ -66,17 +66,18 @@ export function ConsumerConsultaForm({
   return (
     <form
       onSubmit={handleSubmit((data) => onSubmit(toConsumerConsultaRequest(data)))}
-      className="space-y-6"
+      className="space-y-8"
     >
       <div className="space-y-3">
-        <div className="landing-segment">
+        <div className="landing-segment inline-flex! w-full sm:w-auto">
           {SEARCH_MODES.map((mode) => (
             <button
               key={mode.id}
               type="button"
               onClick={() => switchMode(mode.id)}
+              aria-pressed={searchBy === mode.id}
               className={cn(
-                "relative z-10 rounded-md px-4 py-2 text-sm font-semibold transition-colors duration-150",
+                "relative z-10 flex-1 whitespace-nowrap rounded-md px-5 py-2 text-sm font-semibold transition-colors duration-150",
                 searchBy === mode.id
                   ? "bg-card text-foreground shadow-soft"
                   : "text-muted-foreground hover:text-foreground",
@@ -89,19 +90,28 @@ export function ConsumerConsultaForm({
 
         {searchBy === "plate" ? (
           <div className="space-y-2">
-            <Label htmlFor="consumer-consulta-plate">Placa</Label>
+            <Label htmlFor="consumer-consulta-plate">Placa do veículo</Label>
             <Controller
               control={control}
               name="plate"
               render={({ field }) => (
-                <Input
-                  id="consumer-consulta-plate"
-                  placeholder="ABC1D23"
-                  autoComplete="off"
-                  className="font-mono uppercase tracking-widest"
-                  value={field.value ?? ""}
-                  onChange={(event) => field.onChange(maskPlate(event.target.value))}
-                />
+                <div className="plate flex! w-full max-w-sm transition-shadow duration-150 focus-within:ring-2 focus-within:ring-primary focus-within:ring-offset-2">
+                  <span className="plate-band h-6 px-3 text-xs" aria-hidden>
+                    <span>BRASIL</span>
+                    <span>BR</span>
+                  </span>
+                  <input
+                    id="consumer-consulta-plate"
+                    placeholder="ABC1D23"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    aria-invalid={Boolean(errors.plate)}
+                    className="plate-code h-16 w-full bg-transparent px-3 text-center text-[2.25rem] text-ink outline-none placeholder:text-[#8d9097]"
+                    value={field.value ?? ""}
+                    onChange={(event) => field.onChange(maskPlate(event.target.value))}
+                  />
+                </div>
               )}
             />
             {errors.plate && <p className="text-sm text-destructive">{errors.plate.message}</p>}
@@ -129,35 +139,53 @@ export function ConsumerConsultaForm({
       </div>
 
       <div className="space-y-3">
-        <Label>Escolha o plano</Label>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <p id="consumer-consulta-plano" className="text-sm font-medium text-foreground">
+          Escolha o plano
+        </p>
+        <div
+          role="group"
+          aria-labelledby="consumer-consulta-plano"
+          className="grid gap-3 sm:grid-cols-3"
+        >
           {PRICING_PLANS.map((plan) => {
-            const Icon = plan.icon;
             const isSelected = selectedPlan === plan.name;
             return (
               <button
                 key={plan.name}
                 type="button"
                 onClick={() => setValue("planName", plan.name as ConsumerPlanName)}
+                aria-pressed={isSelected}
                 className={cn(
-                  "relative rounded-xl border px-4 py-3.5 text-left transition-colors duration-150",
+                  "flex items-center justify-between gap-3 rounded-lg border p-4 text-left transition-colors duration-150 sm:flex-col sm:items-start",
                   isSelected
-                    ? "border-primary bg-brand-subtle"
-                    : "border-border bg-card hover:border-border-strong",
-                  plan.highlighted && !isSelected && "landing-card-featured",
+                    ? "border-primary bg-brand-subtle ring-1 ring-primary"
+                    : "border-border-strong bg-card hover:border-foreground/40",
                 )}
               >
-                {plan.highlighted && (
-                  <span className="absolute -top-2 right-3 rounded-full bg-primary px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.07em] text-primary-foreground">
-                    Top
+                <span className="flex min-w-0 items-center gap-3 sm:w-full sm:justify-between">
+                  <span className="font-display text-lg font-semibold text-foreground">
+                    {plan.name}
                   </span>
-                )}
-                <div className="flex items-center gap-2">
-                  <Icon className="h-4 w-4 text-primary" strokeWidth={1.75} />
-                  <p className="font-semibold">{plan.name}</p>
-                </div>
-                <p className="mt-1 text-sm font-bold text-foreground">R$ {plan.price}</p>
-                <p className="text-[11px] text-muted-foreground">pagamento avulso</p>
+                  <span
+                    className={cn(
+                      "order-first flex size-5 shrink-0 items-center justify-center rounded-full border sm:order-none",
+                      isSelected
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border-strong",
+                    )}
+                    aria-hidden
+                  >
+                    {isSelected && <Check className="size-3.5" strokeWidth={3} />}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right sm:text-left">
+                  <span className="ui-metric block text-xl font-semibold text-foreground">
+                    R$ {plan.price}
+                  </span>
+                  <span className="block text-[13px] text-muted-foreground">
+                    {plan.highlighted ? "Recomendado" : "Pagamento avulso"}
+                  </span>
+                </span>
               </button>
             );
           })}
@@ -165,22 +193,25 @@ export function ConsumerConsultaForm({
         {errors.planName && <p className="text-sm text-destructive">{errors.planName.message}</p>}
       </div>
 
-      <div className="rounded-xl border border-border bg-muted px-4 py-3">
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <CreditCard className="h-4 w-4 shrink-0 text-primary" />
-          Você pagará <span className="font-bold text-foreground">{priceLabel}</span> por esta
-          consulta
-          {selectedPlanData?.originalPrice && (
-            <span className="text-xs line-through">R$ {selectedPlanData.originalPrice}</span>
-          )}
-          . Aceitamos cartão e PIX.
-        </p>
+      <div className="flex flex-col gap-5 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="flex items-baseline gap-2">
+            <span className="ui-metric text-[1.75rem] font-semibold leading-none text-foreground">
+              {priceLabel}
+            </span>
+            {selectedPlanData?.originalPrice && (
+              <s className="text-sm text-subtle-foreground">R$ {selectedPlanData.originalPrice}</s>
+            )}
+          </p>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Valor desta consulta, no cartão ou PIX.
+          </p>
+        </div>
+        <Button type="submit" size="lg" disabled={submitting} className="w-full sm:w-auto">
+          <Search className="h-5 w-5" aria-hidden />
+          {submitting ? "Processando..." : `Consultar por ${priceLabel}`}
+        </Button>
       </div>
-
-      <Button type="submit" disabled={submitting} className="h-12 w-full text-base sm:w-auto">
-        <Search className="h-4 w-4" />
-        {submitting ? "Processando..." : `Consultar por ${priceLabel}`}
-      </Button>
     </form>
   );
 }

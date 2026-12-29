@@ -1,29 +1,28 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Check, Search } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { cn } from "@/shared/lib/utils";
 
 type QueryMode = "plate" | "chassis";
-
-const TRUST_BADGES = ["Fontes oficiais", "Dados protegidos", "Resultado na hora"] as const;
 
 const MODES = [
   { id: "plate" as const, label: "Placa" },
   { id: "chassis" as const, label: "Chassi" },
 ] as const;
 
+/** Busca do hero. No modo placa, o campo tem o desenho da própria placa Mercosul. */
 export function HeroConsultaForm() {
   const navigate = useNavigate();
   const [mode, setMode] = useState<QueryMode>("plate");
   const [value, setValue] = useState("");
-  const [focused, setFocused] = useState(false);
+  const isPlate = mode === "plate";
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!value.trim()) return;
     const params = new URLSearchParams();
-    if (mode === "plate") {
+    if (isPlate) {
       params.set("placa", value.trim().toUpperCase());
     } else {
       params.set("chassi", value.trim().toUpperCase());
@@ -35,96 +34,82 @@ export function HeroConsultaForm() {
     <form
       id="consultar"
       onSubmit={handleSubmit}
-      className="mx-auto w-full max-w-xl"
+      className="w-full max-w-[34rem] scroll-mt-40"
       aria-label="Formulário de consulta veicular"
     >
-      <div
-        className={cn(
-          "overflow-hidden rounded-2xl border bg-[rgb(8_11_16_/_0.78)] p-2 shadow-[0_1px_0_rgb(255_255_255_/_0.08)_inset,0_24px_64px_rgb(0_0_0_/_0.5)] backdrop-blur-xl transition-[border-color,box-shadow] duration-200",
-          focused
-            ? "border-primary/45 shadow-[0_1px_0_rgb(255_255_255_/_0.08)_inset,0_24px_64px_rgb(0_0_0_/_0.5),0_0_0_1px_rgb(226_87_12_/_0.25)]"
-            : "border-white/15",
-        )}
-      >
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-1.5">
-          <fieldset className="shrink-0">
-            <legend className="sr-only">Tipo de consulta</legend>
-            <div className="flex rounded-xl bg-white/[0.06] p-1">
-              {MODES.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => {
-                    setMode(option.id);
-                    setValue("");
-                  }}
-                  aria-pressed={mode === option.id}
-                  className={cn(
-                    "h-11 min-h-11 flex-1 rounded-lg px-4 text-[13px] font-semibold tracking-wide transition-all duration-200 sm:flex-none",
-                    mode === option.id
-                      ? "bg-white text-foreground shadow-[0_2px_8px_rgb(0_0_0_/_0.2)]"
-                      : "text-white/60 hover:text-white",
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-
-          <div className="relative min-w-0 flex-1">
-            <label htmlFor="vehicle-identifier" className="sr-only">
-              {mode === "plate" ? "Placa do veículo" : "Chassi do veículo"}
-            </label>
-            <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40"
-              aria-hidden
-            />
-            <input
-              id="vehicle-identifier"
-              value={value}
-              onChange={(e) => setValue(e.target.value.toUpperCase())}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              placeholder={mode === "plate" ? "ABC1D23" : "17 caracteres"}
-              maxLength={mode === "plate" ? 7 : 17}
-              autoComplete="off"
-              spellCheck={false}
-              className="h-12 w-full border-0 bg-transparent pl-10 pr-3 text-[15px] font-semibold uppercase tracking-[0.16em] text-white outline-none placeholder:font-medium placeholder:tracking-normal placeholder:text-white/35"
-              aria-describedby="consulta-hint"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-primary px-6 text-[14px] font-semibold tracking-wide text-primary-foreground shadow-glow transition-[background-color,transform] duration-200 hover:bg-primary-hover hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-          >
-            Consultar agora
-            <ArrowRight className="h-4 w-4" aria-hidden />
-          </button>
+      <fieldset className="mb-3">
+        <legend className="sr-only">Tipo de consulta</legend>
+        <div className="flex gap-1">
+          {MODES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => {
+                setMode(option.id);
+                setValue("");
+              }}
+              aria-pressed={mode === option.id}
+              className={cn(
+                "rounded-md px-4 text-[15px] font-medium transition-colors duration-150",
+                mode === option.id
+                  ? "bg-white/15 text-white"
+                  : "text-ink-muted hover:bg-white/5 hover:text-white",
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
         </div>
+      </fieldset>
+
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <label
+          htmlFor="vehicle-identifier"
+          className={cn(
+            "plate min-w-0 flex-1 cursor-text rounded-lg border-0 ring-0 transition-shadow duration-150",
+            "focus-within:ring-4 focus-within:ring-primary",
+          )}
+        >
+          <span
+            className={cn("plate-band h-6 px-3 text-xs", !isPlate && "justify-start bg-ink-border")}
+          >
+            <span className="sr-only">{isPlate ? "Placa do veículo" : "Chassi do veículo"}</span>
+            <span aria-hidden>{isPlate ? "BRASIL" : "Número do chassi"}</span>
+            {isPlate && <span aria-hidden>BR</span>}
+          </span>
+          <input
+            id="vehicle-identifier"
+            value={value}
+            onChange={(e) => setValue(e.target.value.toUpperCase())}
+            placeholder={isPlate ? "ABC1D23" : "17 caracteres"}
+            maxLength={isPlate ? 7 : 17}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            aria-describedby="consulta-hint"
+            className={cn(
+              "plate-code h-14 w-full bg-transparent px-3 text-center text-ink outline-none placeholder:text-[#8d9097] sm:h-[3.75rem]",
+              isPlate
+                ? "text-[2rem] tracking-[0.12em] sm:text-[2.25rem]"
+                : "text-lg placeholder:normal-case placeholder:tracking-normal",
+            )}
+          />
+        </label>
+
+        <button
+          type="submit"
+          className="inline-flex h-14 shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-7 text-base font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary-hover sm:h-auto"
+        >
+          Consultar agora
+          <ArrowRight className="h-5 w-5" aria-hidden />
+        </button>
       </div>
 
-      <p
-        id="consulta-hint"
-        className="mt-4 text-center text-[12px] font-medium tracking-wide text-white/65"
-      >
-        {mode === "plate"
+      <p id="consulta-hint" className="mt-3 text-sm text-ink-muted">
+        {isPlate
           ? "Aceita placa antiga e Mercosul. Cadastro grátis para começar."
           : "Informe os 17 caracteres do chassi. Cadastro grátis para começar."}
       </p>
-
-      <ul className="mt-3.5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-        {TRUST_BADGES.map((badge) => (
-          <li
-            key={badge}
-            className="flex items-center gap-1.5 text-[12px] font-medium tracking-wide text-white/75"
-          >
-            <Check className="h-3.5 w-3.5 text-[#3ecf8e]" strokeWidth={2.5} aria-hidden />
-            {badge}
-          </li>
-        ))}
-      </ul>
     </form>
   );
 }

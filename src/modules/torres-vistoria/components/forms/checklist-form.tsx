@@ -170,7 +170,7 @@ export function ChecklistForm({
                 "rounded-lg px-3 py-2 text-xs font-semibold transition-colors",
                 activeCategory === g.key
                   ? "bg-foreground text-background"
-                  : "bg-muted text-muted-foreground hover:bg-brand-subtle hover:text-primary",
+                  : "bg-muted text-muted-foreground hover:bg-border hover:text-foreground",
               )}
             >
               {getChecklistCategoryLabel(g.key)}

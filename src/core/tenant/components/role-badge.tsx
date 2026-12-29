@@ -17,7 +17,7 @@ export function RoleBadge({ role, className }: RoleBadgeProps) {
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide",
+        "inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium",
         ROLE_STYLES[role] ?? "bg-muted text-muted-foreground border-border",
         className,
       )}

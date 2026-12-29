@@ -3,10 +3,10 @@ import { cn } from "@/shared/lib/utils";
 import { useUiStore } from "@/shared/stores/ui-store";
 
 const typeStyles = {
-  default: "border-border bg-background text-foreground",
-  success: "border-success/30 bg-success/10 text-foreground",
-  error: "border-destructive/30 bg-destructive/10 text-foreground",
-  warning: "border-warning/30 bg-warning/10 text-foreground",
+  default: "border-l-ink-subtle",
+  success: "border-l-success",
+  error: "border-l-destructive",
+  warning: "border-l-warning",
 } as const;
 
 export function ToastViewport() {
@@ -24,15 +24,15 @@ export function ToastViewport() {
         <div
           key={item.id}
           className={cn(
-            "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border px-4 py-3 shadow-elevated",
+            "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-md border border-l-4 border-border bg-card px-4 py-3 text-foreground shadow-elevated",
             typeStyles[item.type],
           )}
           role="status"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">{item.title}</p>
+            <p className="text-sm font-semibold">{item.title}</p>
             {item.description && (
-              <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">{item.description}</p>
             )}
           </div>
           <button

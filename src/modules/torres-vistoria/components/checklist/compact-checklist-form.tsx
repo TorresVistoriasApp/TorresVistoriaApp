@@ -127,7 +127,7 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
     <div className="space-y-1.5">
       {flashCategory && (
         <div
-          className="flex items-center gap-1.5 rounded-md border border-success-border bg-success-subtle px-2.5 py-1.5 text-[11px] font-semibold text-success"
+          className="flex items-center gap-1.5 rounded-md border border-success-border bg-success-subtle px-2.5 py-1.5 text-xs font-semibold text-success"
           role="status"
         >
           <Check className="size-3 shrink-0" />
@@ -135,7 +135,7 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
         </div>
       )}
 
-      <div className="flex items-center justify-between px-0.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between px-0.5 text-xs text-muted-foreground">
         <span className="font-medium text-foreground">
           {summary.evaluated} de {items.length}
         </span>
@@ -162,12 +162,12 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
             <button
               type="button"
               onClick={() => handleToggle(group.key)}
-              className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors duration-150 hover:bg-brand-subtle sm:px-3"
+              className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors duration-150 hover:bg-muted sm:px-3"
               aria-expanded={isOpen}
             >
               <span
                 className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold",
+                  "flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-bold",
                   complete ? "bg-success-subtle text-success" : "bg-muted text-muted-foreground",
                 )}
               >
@@ -177,7 +177,7 @@ export function CompactChecklistForm({ items, onUpdate, disabled }: CompactCheck
                 <p className="text-[13px] font-semibold leading-tight sm:text-sm">
                   {getChecklistCategoryLabel(group.key)}
                 </p>
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {evaluated} de {total}
                 </p>
               </div>

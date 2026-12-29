@@ -9,7 +9,13 @@ import { useUiStore } from "@/shared/stores/ui-store";
 import { MAIN_CONTENT_ID, SkipLink } from "@/shared/components/skip-link";
 import { cn } from "@/shared/lib/utils";
 
-export function AppShell({ children, headerActions }: { children?: ReactNode; headerActions?: ReactNode }) {
+export function AppShell({
+  children,
+  headerActions,
+}: {
+  children?: ReactNode;
+  headerActions?: ReactNode;
+}) {
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
 
   return (
@@ -17,14 +23,14 @@ export function AppShell({ children, headerActions }: { children?: ReactNode; he
       <SkipLink />
       <aside
         className={cn(
-          "sidebar-panel fixed inset-y-0 left-0 z-30 hidden flex-col overflow-visible transition-[width] duration-200 ease-out md:flex",
-          sidebarCollapsed ? "w-[76px]" : "w-[280px]",
+          "sidebar-panel on-dark fixed inset-y-0 left-0 z-30 hidden flex-col overflow-visible transition-[width] duration-200 ease-out md:flex",
+          sidebarCollapsed ? "w-[76px]" : "w-[256px]",
         )}
       >
         <div
           className={cn(
             "flex h-full w-full flex-col overflow-y-auto overflow-x-visible",
-            sidebarCollapsed ? "items-center px-2.5 pt-1.5 pb-4" : "p-5 lg:p-6",
+            sidebarCollapsed ? "items-center px-2.5 pb-4 pt-2" : "px-3 pb-4 pt-0",
           )}
         >
           <Sidebar />
@@ -34,7 +40,7 @@ export function AppShell({ children, headerActions }: { children?: ReactNode; he
       <div
         className={cn(
           "flex min-h-dvh w-full min-w-0 flex-col overflow-x-clip transition-[padding] duration-200 ease-out",
-          sidebarCollapsed ? "md:pl-[76px]" : "md:pl-[280px]",
+          sidebarCollapsed ? "md:pl-[76px]" : "md:pl-[256px]",
         )}
       >
         <Header actions={headerActions} />

@@ -20,7 +20,7 @@ type StatsGridProps = {
 function columnsClass(count: number) {
   if (count <= 1) return "";
   if (count === 2) return "sm:grid-cols-2";
-  if (count === 3) return "sm:grid-cols-2 lg:grid-cols-3";
+  if (count === 3) return "sm:grid-cols-2 sm:max-lg:[&>*:last-child]:col-span-2 lg:grid-cols-3";
   return "sm:grid-cols-2 xl:grid-cols-4";
 }
 

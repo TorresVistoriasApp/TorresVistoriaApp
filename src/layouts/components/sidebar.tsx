@@ -23,35 +23,29 @@ export function Sidebar({ className, onNavigate, embedded }: SidebarProps) {
 
   return (
     <aside className={cn("flex h-full w-full flex-col", className)}>
-      {!embedded && (
-        collapsed ? (
+      {!embedded &&
+        (collapsed ? (
           <div className="mb-2 flex w-full shrink-0 flex-col items-center gap-1">
-            <BrandLogo variant="mark" align="center" className="h-[3.25rem] w-full" />
+            <BrandLogo variant="mark" align="center" className="h-11 w-11" onDark />
             <SidebarCollapseToggle collapsed onToggle={toggleSidebarCollapsed} />
           </div>
         ) : (
-          <div className="relative mb-4 flex w-full shrink-0 items-center justify-between gap-2 px-1">
-            <BrandLogo size="md" variant="full" align="left" />
+          <div className="relative mb-3 flex h-16 w-full shrink-0 items-center justify-between gap-2 border-b border-white/10 pl-2">
+            <BrandLogo size="sm" variant="full" align="left" onDark />
             <SidebarCollapseToggle
               collapsed={false}
               onToggle={toggleSidebarCollapsed}
               className="hidden md:inline-flex"
             />
           </div>
-        )
-      )}
+        ))}
 
-      {!embedded && <SidebarProfile className="mb-4" collapsed={collapsed} />}
-
-      <nav className={cn("flex-1", collapsed && "space-y-1.5")}>
+      <nav aria-label="Navegação do painel" className={cn("flex-1", collapsed && "space-y-1.5")}>
         <SidebarNav sections={navSections} collapsed={collapsed} onNavigate={onNavigate} />
       </nav>
 
-      {!embedded && !collapsed && (
-        <div className="mt-6 border-t border-border pt-4">
-          <p className="ui-microlabel px-1">{APP_NAME} · v0.1</p>
-        </div>
-      )}
+      <SidebarProfile className="mt-6" collapsed={collapsed} />
+      {!collapsed && <p className="mt-3 px-2 text-xs text-ink-subtle">{APP_NAME} · v0.1</p>}
     </aside>
   );
 }

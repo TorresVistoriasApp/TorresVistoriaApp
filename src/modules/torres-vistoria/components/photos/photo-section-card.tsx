@@ -38,7 +38,7 @@ export function PhotoSectionCard({
         <button
           type="button"
           onClick={() => onOpenChange(!open)}
-          className="flex w-full items-center gap-2.5 px-3 py-3 text-left transition-colors duration-150 hover:bg-brand-subtle sm:gap-3 sm:px-4 sm:py-3.5"
+          className="flex w-full items-center gap-2.5 px-3 py-3 text-left transition-colors duration-150 hover:bg-muted sm:gap-3 sm:px-4 sm:py-3.5"
           aria-expanded={open}
         >
           <span
@@ -56,13 +56,13 @@ export function PhotoSectionCard({
                 {title}
               </span>
               {isComplete && (
-                <span className="shrink-0 text-[10px] font-semibold text-success sm:text-xs">
+                <span className="shrink-0 text-xs font-semibold text-success">
                   Etapa concluída
                 </span>
               )}
             </span>
             {!open && photoCount > 0 && (
-              <span className="mt-0.5 block text-[11px] text-muted-foreground">
+              <span className="mt-0.5 block text-xs text-muted-foreground">
                 {photoCount} foto{photoCount === 1 ? "" : "s"}
               </span>
             )}
@@ -80,7 +80,7 @@ export function PhotoSectionCard({
         {open && (
           <div className="space-y-3 border-t border-border px-3 pb-3 pt-2.5 sm:space-y-3.5 sm:px-4 sm:pb-4 sm:pt-3">
             {guidance && (
-              <p className="text-[11px] leading-relaxed text-muted-foreground sm:text-xs">
+              <p className="text-xs leading-relaxed text-muted-foreground">
                 {guidance}
               </p>
             )}

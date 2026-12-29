@@ -86,7 +86,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
     category: "Privacidade",
     question: "Meus dados estão seguros?",
     answer:
-      "Utilizamos criptografia TLS, autenticação segura via Supabase e controles de acesso rigorosos. Consulte nossa Política de Privacidade para detalhes.",
+      "Utilizamos criptografia TLS, autenticação segura e controles de acesso rigorosos. Consulte nossa Política de Privacidade para detalhes.",
     keywords: ["segurança", "dados", "proteção"],
   },
   {

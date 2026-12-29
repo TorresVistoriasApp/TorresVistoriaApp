@@ -14,7 +14,7 @@ interface MobileNavProps {
 const MAX_SLOTS = 5;
 
 const slotClass =
-  "flex min-h-[52px] min-w-0 flex-1 basis-0 flex-col items-center justify-center gap-0.5 rounded-lg px-0.5 py-1.5 text-[10px] font-bold leading-tight transition-colors duration-150";
+  "flex relative min-h-[60px] min-w-0 flex-1 basis-0 flex-col items-center justify-center gap-1 px-0.5 py-1.5 text-[11px] font-medium leading-tight transition-colors duration-150";
 
 const labelClass = "block w-full truncate text-center";
 
@@ -28,10 +28,10 @@ export function MobileNav({ className }: MobileNavProps) {
 
   return (
     <nav
-      className={cn("fixed bottom-3 left-3 right-3 z-40 md:hidden", className)}
+      className={cn("fixed inset-x-0 bottom-0 z-40 md:hidden", className)}
       aria-label="Navegação principal"
     >
-      <div className="flex items-stretch gap-0.5 rounded-2xl border border-border bg-card px-1 py-1 shadow-elevated safe-area-inset-bottom">
+      <div className="flex items-stretch border-t border-border bg-card px-1 safe-area-inset-bottom">
         {visibleItems.map(({ to, shortLabel, icon: Icon, end }) => (
           <NavLink
             key={to}
@@ -41,12 +41,12 @@ export function MobileNav({ className }: MobileNavProps) {
               cn(
                 slotClass,
                 isActive
-                  ? "bg-brand-subtle text-brand-emphasis"
+                  ? "font-semibold text-foreground before:absolute before:inset-x-3 before:top-0 before:h-[3px] before:bg-primary [&>svg]:text-primary"
                   : "text-muted-foreground hover:text-foreground",
               )
             }
           >
-            <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={2} />
+            <Icon className="h-5 w-5 shrink-0" strokeWidth={2} />
             <span className={labelClass}>{shortLabel}</span>
           </NavLink>
         ))}
@@ -58,7 +58,7 @@ export function MobileNav({ className }: MobileNavProps) {
             aria-label="Abrir menu completo"
             className={cn(slotClass, "text-muted-foreground hover:text-foreground")}
           >
-            <MoreHorizontal className="h-[18px] w-[18px] shrink-0" strokeWidth={2} />
+            <MoreHorizontal className="h-5 w-5 shrink-0" strokeWidth={2} />
             <span className={labelClass}>Menu</span>
           </button>
         )}

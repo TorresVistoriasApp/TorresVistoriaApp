@@ -33,16 +33,16 @@ export function PhotoLegacyGallery({ items, onView }: PhotoLegacyGalleryProps) {
                 {imageUrl ? (
                   <img src={imageUrl} alt={item.label} className="h-full w-full object-cover" loading="lazy" />
                 ) : (
-                  <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
+                  <span className="flex h-full items-center justify-center text-xs text-muted-foreground">
                     Imagem indisponível
                   </span>
                 )}
-                <span className="absolute left-1 top-1 inline-flex items-center gap-1 rounded-full bg-canvas/90 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground shadow-soft">
+                <span className="absolute left-1 top-1 inline-flex items-center gap-1 rounded-md bg-canvas/90 px-1.5 py-0.5 text-xs font-semibold text-muted-foreground shadow-soft">
                   <History className="size-3" aria-hidden />
                   {LEGACY_RECORD_BADGE}
                 </span>
               </span>
-              <span className="block border-t border-border px-1.5 py-1.5 text-[11px] font-semibold leading-tight text-foreground sm:text-xs">
+              <span className="block border-t border-border px-1.5 py-1.5 text-xs font-semibold leading-tight text-foreground">
                 {item.label}
               </span>
             </button>

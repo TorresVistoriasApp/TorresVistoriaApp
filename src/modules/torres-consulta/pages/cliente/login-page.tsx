@@ -2,7 +2,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate, useLocation } from "react-router-dom";
-import { ArrowRight, ArrowUpRight, Sparkles } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { ROUTES } from "@/config/routes";
 import { EmailField } from "@/core/auth/components/email-field";
 import { FormError } from "@/core/auth/components/form-error";
@@ -11,13 +11,11 @@ import { useSession } from "@/core/auth/session-context";
 import { useAuth } from "@/core/auth/use-auth";
 import { consumerAuthService } from "@/core/auth/services/consumer-auth-service";
 import { checkRateLimit, tooManyAttemptsMessage } from "@/core/auth/rate-limit";
-import {
-  consumerLoginSchema,
-  type ConsumerLoginInput,
-} from "@/core/auth/schemas/consumer-auth";
+import { consumerLoginSchema, type ConsumerLoginInput } from "@/core/auth/schemas/consumer-auth";
 import { Button } from "@/shared/ui/button";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { usePrincipal } from "@/core/auth/use-principal";
+import { AuthProductLink, AuthRegisterCta } from "@/core/auth/components/auth-panel";
 import { ConsumerAuthPanel } from "@/modules/torres-consulta/components/consumer-app/consumer-auth-panel";
 import { MfaChallengeForm } from "@/core/auth/components/mfa-challenge-form";
 import { useTurnstile } from "@/core/security/use-turnstile";
@@ -93,54 +91,19 @@ export function ClienteLoginPage() {
       title="Boas vindas de volta"
       description="Entre para consultar veículos, baixar relatórios e comprar com mais segurança."
       cta={
-        <Link
+        <AuthRegisterCta
           to={ROUTES.consultaRegister}
-          className="group relative block w-full overflow-hidden rounded-2xl border border-primary/20 bg-gradient-to-br from-white via-[#fff8f3] to-primary/[0.08] p-4 shadow-[0_10px_28px_rgb(16_21_28_/_0.06)] transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-[0_16px_36px_rgb(232_104_42_/_0.16)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:p-5"
-        >
-          <span
-            className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-primary via-[#ff9a5c] to-primary/70"
-            aria-hidden
-          />
-          <span
-            className="pointer-events-none absolute -right-8 -top-10 h-28 w-28 rounded-full bg-primary/10 blur-2xl transition-opacity duration-300 group-hover:opacity-100"
-            aria-hidden
-          />
-          <span
-            className="pointer-events-none absolute inset-0 translate-x-[-120%] bg-gradient-to-r from-transparent via-white/50 to-transparent opacity-0 transition-[transform,opacity] duration-700 group-hover:translate-x-[120%] group-hover:opacity-100"
-            aria-hidden
-          />
-
-          <div className="relative flex items-start gap-3.5">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary shadow-[0_0_0_4px_rgb(232_104_42_/_0.06)] transition-transform duration-300 group-hover:scale-105">
-              <Sparkles className="h-4 w-4" strokeWidth={2} aria-hidden />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary/80">
-                Novo por aqui?
-              </p>
-              <p className="mt-1.5 inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-foreground">
-                Criar conta grátis
-                <ArrowRight
-                  className="h-4 w-4 text-primary transition-transform duration-300 group-hover:translate-x-1"
-                  aria-hidden
-                />
-              </p>
-              <p className="mt-1.5 text-[12px] font-medium leading-relaxed text-muted-foreground">
-                Cadastro em um minuto. Você só paga ao gerar o relatório.
-              </p>
-            </div>
-          </div>
-        </Link>
+          question="Novo por aqui?"
+          label="Criar conta grátis"
+          description="Cadastro em um minuto. Você só paga ao gerar o relatório."
+        />
       }
       footer={
-        <Link
+        <AuthProductLink
           to={ROUTES.vistoriaLogin}
-          className="flex items-center justify-center gap-1.5 rounded-xl border border-[rgb(16_21_28_/_0.08)] bg-white/60 px-4 py-3.5 text-center text-sm text-muted-foreground transition-colors duration-150 hover:border-primary/25 hover:text-foreground"
-        >
-          É vistoriador?
-          <span className="font-semibold text-primary">Acesse a Torres Vistoria</span>
-          <ArrowUpRight className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-        </Link>
+          question="É vistoriador?"
+          label="Acesse a Torres Vistoria"
+        />
       }
     >
       <form onSubmit={onSubmit} className="space-y-4" noValidate data-testid="consulta-login-form">
@@ -158,7 +121,7 @@ export function ClienteLoginPage() {
           labelAction={
             <Link
               to={ROUTES.consultaForgotPassword}
-              className="text-xs font-semibold tracking-wide text-primary hover:underline"
+              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
             >
               Esqueci minha senha
             </Link>
@@ -201,12 +164,7 @@ export function ClienteLoginPage() {
 
         {turnstile.field}
 
-        <Button
-          type="submit"
-          className="mt-1 h-12 w-full text-[15px] tracking-wide shadow-glow"
-          size="lg"
-          disabled={isSubmitting}
-        >
+        <Button type="submit" className="h-12 w-full" size="lg" disabled={isSubmitting}>
           {isSubmitting ? (
             <>
               <span

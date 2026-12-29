@@ -3,63 +3,111 @@
 @source not "../modules/torres-vistoria/domain/laudo/pdf/section-icons.ts";
 
 /*
- * Sistema visual Torres — regras de performance:
- * nunca usar backdrop-filter, filter: blur() ou animações infinitas.
+ * Sistema visual Torres: base única da landing, da área do cliente e do painel Torres Vistoria.
+ *
+ * Cor: o laranja oficial preenche; por cima dele o texto é sempre preto (combinação da marca, 5,5:1).
+ * Laranja como TEXTO usa `--text-color-primary`, que escurece em fundo claro e clareia em `.on-dark`.
+ *
+ * Performance: nunca usar backdrop-filter, filter: blur() ou animações infinitas.
  * Apenas opacity/transform são animados; gradientes são estáticos.
  */
 
+/* Fontes da interface, servidas pelo próprio site (licenças OFL em public/fonts/interface). */
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/interface/outfit-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+D, U+20-7E, U+A0-AC, U+AE-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215;
+}
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/interface/outfit-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+100-107, U+10A-113, U+116-11B, U+11E-123, U+126-127, U+12A-12B, U+12E-130, U+132-133, U+136-137, U+139-13E, U+141-148, U+14A-14D, U+150-151, U+154-15B, U+15E-161, U+164-165, U+16A-17E, U+1CD-1CE, U+218-21B, U+237, U+2C7, U+2DD, U+1E80-1E85, U+1E9E, U+1EF2-1EF3;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/interface/inter-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+D, U+20-7E, U+A0-AC, U+AE-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/interface/inter-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+100-107, U+10A-113, U+116-11B, U+11E-123, U+126-127, U+12A-12B, U+12E-130, U+132-133, U+136-137, U+139-13E, U+141-148, U+14A-14D, U+150-151, U+154-15B, U+15E-161, U+164-165, U+16A-17E, U+1CD-1CE, U+218-21B, U+237, U+2C7, U+2DD, U+1E80-1E85, U+1E9E, U+1EF2-1EF3;
+}
+
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Outfit", "Inter", ui-sans-serif, system-ui, sans-serif;
 
-  --color-primary: #e2570c;
-  --color-primary-foreground: #ffffff;
-  --color-primary-hover: #c74a08;
-  --color-accent: #f97316;
-  --color-accent-foreground: #ffffff;
-  --color-brand-subtle: #fff5ed;
-  --color-brand-muted: #ffe6d5;
-  --color-brand-border: #f7cdae;
-  --color-brand-emphasis: #b4400a;
+  /* Marca */
+  --color-primary: #f05a2c;
+  --color-primary-foreground: #111214;
+  --color-primary-hover: #ff7446;
+  --text-color-primary: #c2410f;
+  --color-accent: #f05a2c;
+  --color-accent-foreground: #111214;
+  --color-brand-subtle: #fff2ec;
+  --color-brand-muted: #ffe0d3;
+  --color-brand-border: #f9cdb9;
+  --color-brand-emphasis: #a8360b;
 
-  --color-background: #f7f8f9;
-  --color-canvas: #f7f8f9;
-  --color-sidebar: #ffffff;
-  --color-foreground: #10151c;
+  /* Neutros */
+  --color-background: #f5f5f6;
+  --color-canvas: #f5f5f6;
+  --color-sidebar: #111214;
+  --color-foreground: #16171a;
   --color-card: #ffffff;
-  --color-card-foreground: #10151c;
-  --color-muted: #f1f3f5;
-  --color-muted-foreground: #5c6672;
-  --color-subtle-foreground: #6b7480;
-  --color-border: #e4e7eb;
-  --color-border-strong: #d3d8de;
-  --color-destructive: #dc2626;
-  --color-destructive-subtle: #fdecec;
-  --color-destructive-border: #f5c4c4;
-  --color-success: #0f9d6e;
-  --color-success-subtle: #e7f7f1;
-  --color-success-border: #b2e2d1;
-  --color-warning: #d97706;
-  --color-warning-subtle: #fdf3e5;
-  --color-warning-border: #f1d7a6;
-  --color-ring: #e2570c;
+  --color-card-foreground: #16171a;
+  --color-muted: #eff0f1;
+  --color-muted-foreground: #565a61;
+  --color-subtle-foreground: #6b6f77;
+  --color-border: #e2e3e6;
+  --color-border-strong: #c9cbd0;
+  --color-ring: #f05a2c;
 
-  --color-ink: #131a23;
-  --color-ink-soft: #1d2632;
-  --color-ink-foreground: #f4f5f7;
-  --color-ink-muted: #97a1ae;
-  --color-ink-border: #2b3644;
+  /* Estados */
+  --color-destructive: #c21f3a;
+  --color-destructive-foreground: #ffffff;
+  --color-destructive-subtle: #fdecef;
+  --color-destructive-border: #f3c3cc;
+  --color-success: #0b7550;
+  --color-success-subtle: #e8f5ef;
+  --color-success-border: #b5dccb;
+  --color-warning: #9a5406;
+  --color-warning-subtle: #fdf3e3;
+  --color-warning-border: #efd5a8;
 
-  --radius-sm: 0.375rem;
-  --radius-md: 0.625rem;
-  --radius-lg: 0.875rem;
-  --radius-xl: 1.125rem;
-  --radius-2xl: 1.375rem;
+  /* Grafite institucional */
+  --color-ink: #111214;
+  --color-ink-deep: #0b0c0e;
+  --color-ink-soft: #1a1b1e;
+  --color-ink-foreground: #f4f4f5;
+  --color-ink-muted: #a3a6ad;
+  --color-ink-subtle: #8b8e96;
+  --color-ink-border: #2c2e33;
 
-  --shadow-soft: 0 1px 2px rgb(16 21 28 / 0.05);
-  --shadow-card: 0 1px 2px rgb(16 21 28 / 0.04), 0 2px 6px rgb(16 21 28 / 0.04);
-  --shadow-elevated: 0 2px 4px rgb(16 21 28 / 0.04), 0 12px 28px rgb(16 21 28 / 0.08);
-  --shadow-glow: 0 1px 2px rgb(180 64 10 / 0.2), 0 6px 16px rgb(226 87 12 / 0.18);
-  --shadow-sidebar: 1px 0 0 rgb(16 21 28 / 0.05);
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.125rem;
+
+  --shadow-soft: 0 1px 2px rgb(17 18 20 / 0.05);
+  --shadow-card: 0 1px 2px rgb(17 18 20 / 0.04);
+  --shadow-elevated: 0 2px 4px rgb(17 18 20 / 0.05), 0 16px 36px rgb(17 18 20 / 0.1);
+  --shadow-glow: 0 1px 2px rgb(17 18 20 / 0.12);
+  --shadow-sidebar: none;
 
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
@@ -94,7 +142,6 @@
 
   body {
     @apply bg-canvas text-foreground font-sans min-h-dvh overflow-x-clip;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   body[data-scroll-locked] {
@@ -110,12 +157,12 @@
   h2,
   h3,
   h4 {
-    @apply font-sans font-bold text-foreground;
-    letter-spacing: -0.02em;
+    @apply font-display font-semibold text-foreground;
+    letter-spacing: -0.015em;
   }
 
   h1 {
-    letter-spacing: -0.035em;
+    letter-spacing: -0.025em;
   }
 
   button,
@@ -124,12 +171,12 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 2px solid var(--color-ring);
     outline-offset: 2px;
   }
 
   ::selection {
-    background-color: rgb(226 87 12 / 0.2);
+    background-color: rgb(240 90 44 / 0.25);
     color: var(--color-foreground);
   }
 }
@@ -163,7 +210,60 @@
 
   .sidebar-panel {
     background-color: var(--color-sidebar);
-    border-right: 1px solid var(--color-border);
+    color: var(--color-ink-foreground);
+  }
+
+  /* Superfície escura: laranja e neutros de texto passam para a versão legível no grafite. */
+  .on-dark {
+    --text-color-primary: #ff7d52;
+    --color-ring: #ff7d52;
+    --color-foreground: var(--color-ink-foreground);
+    --color-muted-foreground: var(--color-ink-muted);
+    --color-subtle-foreground: var(--color-ink-subtle);
+    --color-border: var(--color-ink-border);
+    color: var(--color-ink-foreground);
+  }
+
+  /* Volta ao tema claro dentro de uma área escura (cartão, menu, formulário). */
+  .on-light {
+    --text-color-primary: #c2410f;
+    --color-ring: #f05a2c;
+    --color-foreground: #16171a;
+    --color-muted-foreground: #565a61;
+    --color-subtle-foreground: #6b6f77;
+    --color-border: #e2e3e6;
+    color: var(--color-foreground);
+  }
+
+  /*
+   * Prévia do laudo na tela: documento fica fora da reformulação visual.
+   * Este escopo fixa as cores, raios e sombras que a prévia já usava.
+   */
+  .document-preview-scope {
+    --color-primary: #e2570c;
+    --text-color-primary: #e2570c;
+    --color-primary-foreground: #ffffff;
+    --color-brand-subtle: #fff5ed;
+    --color-brand-muted: #ffe6d5;
+    --color-brand-border: #f7cdae;
+    --color-brand-emphasis: #b4400a;
+    --color-background: #f7f8f9;
+    --color-canvas: #f7f8f9;
+    --color-foreground: #10151c;
+    --color-card-foreground: #10151c;
+    --color-muted: #f1f3f5;
+    --color-muted-foreground: #5c6672;
+    --color-subtle-foreground: #6b7480;
+    --color-border: #e4e7eb;
+    --color-border-strong: #d3d8de;
+    --color-destructive: #dc2626;
+    --color-destructive-foreground: currentColor;
+    --color-success: #0f9d6e;
+    --color-warning: #d97706;
+    --radius-md: 0.625rem;
+    --radius-lg: 0.875rem;
+    --radius-xl: 1.125rem;
+    --radius-2xl: 1.375rem;
   }
 
   /* ---------- Superfícies unificadas (app + landing) ---------- */
@@ -213,26 +313,25 @@
 
   .ui-eyebrow,
   .landing-eyebrow {
-    @apply inline-flex items-center gap-2 text-[10px] font-semibold uppercase sm:text-[11px];
-    letter-spacing: 0.16em;
-    color: var(--color-primary);
+    @apply inline-flex items-center gap-2 text-sm font-semibold;
+    color: var(--text-color-primary);
   }
 
   .landing-eyebrow-on-dark {
-    color: var(--color-primary);
+    color: #ff7d52;
   }
 
   /* Rótulo de métrica / seção — discreto, sem cor de marca */
   .ui-microlabel {
-    @apply text-[10px] font-bold uppercase;
-    letter-spacing: 0.08em;
-    color: var(--color-subtle-foreground);
+    @apply text-xs font-medium;
+    color: var(--color-muted-foreground);
   }
 
   /* Número de destaque: tabular para alinhar colunas de KPI */
   .ui-metric {
+    font-family: var(--font-display);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.02em;
   }
 
   /* Grid de divisórias de 1px, sem bordas duplas */
@@ -247,12 +346,7 @@
     @apply flex shrink-0 items-center justify-center rounded-lg border;
     border-color: var(--color-brand-border);
     background-color: var(--color-brand-subtle);
-    color: var(--color-primary);
-  }
-
-  /* A landing é referência aprovada: mantém o tom original da borda. */
-  .landing-icon-box {
-    border-color: #f9d7bf;
+    color: var(--text-color-primary);
   }
 
   .ui-icon-box-neutral,
@@ -263,14 +357,14 @@
   }
 
   .landing-icon-box-ghost {
-    border-color: rgb(16 21 28 / 0.08);
-    background-color: rgb(16 21 28 / 0.03);
+    border-color: rgb(17 18 20 / 0.08);
+    background-color: rgb(17 18 20 / 0.03);
     color: var(--color-foreground);
   }
 
   .ui-badge,
   .landing-badge {
-    @apply inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold;
+    @apply inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold;
     border-color: var(--color-brand-border);
     background-color: var(--color-brand-subtle);
     color: var(--color-brand-emphasis);
@@ -279,35 +373,34 @@
 
   /* Chips de variação — semântica por token, nunca por cor bruta */
   .ui-chip-positive {
-    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold;
+    @apply inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold;
     border-color: var(--color-success-border);
     background-color: var(--color-success-subtle);
     color: var(--color-success);
   }
 
   .ui-chip-negative {
-    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold;
+    @apply inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold;
     border-color: var(--color-destructive-border);
     background-color: var(--color-destructive-subtle);
     color: var(--color-destructive);
   }
 
   .ui-chip-warning {
-    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold;
+    @apply inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold;
     border-color: var(--color-warning-border);
     background-color: var(--color-warning-subtle);
     color: var(--color-warning);
   }
 
   .gradient-brand {
-    background: linear-gradient(135deg, #b4400a 0%, #e2570c 100%);
+    background: var(--color-primary);
   }
 
   /* ---------- Landing / marketing ---------- */
 
   .consulta-page {
     @apply relative isolate min-h-dvh bg-canvas text-foreground;
-    letter-spacing: -0.011em;
   }
 
   .landing-section {
@@ -317,45 +410,32 @@
   /* Faixa clara sobre o canvas — separa blocos sem peso visual */
   .landing-section-surface {
     background-color: #ffffff;
-    border-top: 1px solid rgb(16 21 28 / 0.06);
-    border-bottom: 1px solid rgb(16 21 28 / 0.06);
+    border-top: 1px solid rgb(17 18 20 / 0.06);
+    border-bottom: 1px solid rgb(17 18 20 / 0.06);
   }
 
-  /* Faixa escura sólida: contraste editorial, custo zero de render */
-  .landing-section-ink {
-    background-color: #0c1017;
-    background-image: radial-gradient(
-      48rem 26rem at 88% -10%,
-      rgb(226 87 12 / 0.09),
-      transparent 68%
-    );
+  /* Faixa grafite: contraste institucional, custo zero de render */
+  .landing-section-ink,
+  .landing-section-cinematic {
+    background-color: var(--color-ink-deep);
     color: var(--color-ink-foreground);
   }
 
   .landing-section-ink h2,
-  .landing-section-ink h3 {
+  .landing-section-ink h3,
+  .landing-section-cinematic h2,
+  .landing-section-cinematic h3 {
     color: var(--color-ink-foreground);
   }
 
-  /* Bloco cinematográfico (CTA final) — mesma família do hero/header */
-  .landing-section-cinematic {
-    background-color: #080b10;
-    background-image:
-      radial-gradient(56rem 28rem at 50% 120%, rgb(226 87 12 / 0.12), transparent 62%),
-      radial-gradient(40rem 20rem at 12% -5%, rgb(226 87 12 / 0.05), transparent 70%);
-    color: #f4f5f7;
-  }
-
-  .landing-panel-glass {
-    border: 1px solid rgb(255 255 255 / 0.1);
-    background-color: rgb(10 14 20 / 0.78);
-    box-shadow:
-      0 1px 0 rgb(255 255 255 / 0.04) inset,
-      0 24px 56px rgb(0 0 0 / 0.4);
+  /* Faixa laranja: fundo da marca com tinta preta por cima */
+  .landing-section-brand {
+    background-color: var(--color-primary);
+    color: var(--color-primary-foreground);
   }
 
   .landing-panel-soft {
-    border: 1px solid rgb(16 21 28 / 0.08);
+    border: 1px solid rgb(17 18 20 / 0.08);
     background-color: var(--color-card);
     box-shadow: none;
   }
@@ -365,8 +445,8 @@
     background: linear-gradient(
       90deg,
       transparent,
-      rgb(16 21 28 / 0.1) 20%,
-      rgb(16 21 28 / 0.1) 80%,
+      rgb(17 18 20 / 0.1) 20%,
+      rgb(17 18 20 / 0.1) 80%,
       transparent
     );
   }
@@ -381,41 +461,29 @@
     );
   }
 
-  /* Gradiente estático do topo — pintado uma vez, sem blur */
   .landing-hero-bg {
-    background-color: var(--color-canvas);
-    background-image:
-      linear-gradient(180deg, #ffffff 0%, rgb(255 255 255 / 0) 62%),
-      radial-gradient(60rem 28rem at 78% -10%, rgb(226 87 12 / 0.07), transparent 70%);
+    background-color: var(--color-card);
   }
 
-  /* Hero cinematográfico da home — foto full-bleed + véu de legibilidade */
+  /*
+   * Hero da home: a arte já nasce no grafite do fundo.
+   * O véu só segura a leitura do texto nas larguras em que o carro se aproxima dele.
+   */
   .landing-hero-cinematic {
-    background-color: #080b10;
+    background-color: var(--color-ink-deep);
   }
 
   .landing-hero-photo {
-    animation: landing-hero-photo-in 1.2s var(--ease-out-expo) both;
+    animation: landing-hero-photo-in 1.1s var(--ease-out-expo) both;
   }
 
   .landing-hero-cinematic-veil {
-    background-image:
-      /* Faixa central escura — garante leitura do título/subtítulo sobre a foto */
-      radial-gradient(
-        90% 70% at 50% 42%,
-        rgb(6 9 14 / 0.78) 0%,
-        rgb(6 9 14 / 0.55) 45%,
-        rgb(6 9 14 / 0.25) 75%,
-        transparent 100%
-      ),
-      linear-gradient(
-        180deg,
-        rgb(6 9 14 / 0.88) 0%,
-        rgb(6 9 14 / 0.72) 22%,
-        rgb(6 9 14 / 0.55) 48%,
-        rgb(6 9 14 / 0.7) 78%,
-        rgb(6 9 14 / 0.95) 100%
-      );
+    background-image: linear-gradient(
+      90deg,
+      rgb(11 12 14 / 0.92) 0%,
+      rgb(11 12 14 / 0.7) 34%,
+      rgb(11 12 14 / 0) 58%
+    );
   }
 
   .landing-hero-enter {
@@ -445,7 +513,7 @@
   @keyframes landing-hero-photo-in {
     from {
       opacity: 0;
-      transform: scale(1.05);
+      transform: translate3d(3%, 0, 0);
     }
     to {
       opacity: 1;
@@ -466,13 +534,13 @@
 
   .landing-hairline-grid {
     background-image:
-      linear-gradient(to right, rgb(16 21 28 / 0.035) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(16 21 28 / 0.035) 1px, transparent 1px);
+      linear-gradient(to right, rgb(17 18 20 / 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(17 18 20 / 0.035) 1px, transparent 1px);
     background-size: 64px 64px;
   }
 
   .landing-card-featured {
-    border-color: #f3b489;
+    border-color: var(--color-primary);
     box-shadow: var(--shadow-elevated);
   }
 
@@ -483,13 +551,9 @@
   }
 
   .landing-badge-ink {
-    border-color: rgb(255 255 255 / 0.1);
-    background-color: rgb(255 255 255 / 0.04);
-    color: rgb(255 255 255 / 0.7);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    font-size: 10px;
-    font-weight: 600;
+    border-color: var(--color-ink-border);
+    background-color: var(--color-ink-soft);
+    color: var(--color-ink-foreground);
   }
 
   .landing-segment {
@@ -504,7 +568,7 @@
   }
 
   .text-gradient-brand {
-    color: var(--color-primary);
+    color: var(--text-color-primary);
   }
 
   .text-balance {
@@ -517,6 +581,27 @@
 
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- Placa (assinatura visual) ---------- */
+
+  /* Placa no padrão Mercosul: campo de busca do hero e identificação do veículo nas listas. */
+  .plate {
+    @apply inline-flex flex-col overflow-hidden border-2 bg-white text-center;
+    border-color: var(--color-ink);
+    border-radius: 0.375rem;
+    color: var(--color-ink);
+  }
+
+  .plate-band {
+    @apply flex items-center justify-between font-sans font-semibold text-white;
+    background-color: #1d3f94;
+  }
+
+  .plate-code {
+    @apply font-display font-semibold uppercase;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.06em;
   }
 
   /* ---------- Auth (tenant) ---------- */
@@ -537,7 +622,6 @@
 
   .gradient-mesh {
     background-color: var(--color-canvas);
-    background-image: radial-gradient(48rem 22rem at 12% -5%, rgb(226 87 12 / 0.05), transparent 70%);
   }
 
   .landing-section-alt {

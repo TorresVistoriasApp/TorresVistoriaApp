@@ -9,14 +9,14 @@ export function LoadingSpinner({ label = "Carregando..." }: { label?: string }) 
       aria-busy="true"
     >
       <Loader2 className="h-7 w-7 animate-spin text-primary" aria-hidden strokeWidth={2} />
-      <p className="text-sm font-semibold">{label}</p>
+      <p className="text-sm font-medium">{label}</p>
     </div>
   );
 }
 
 export function LoadingScreen({ label }: { label?: string }) {
   return (
-    <div className="gradient-mesh flex min-h-dvh items-center justify-center">
+    <div className="flex min-h-dvh items-center justify-center">
       <LoadingSpinner label={label ?? "Carregando Torres Vistoria..."} />
     </div>
   );

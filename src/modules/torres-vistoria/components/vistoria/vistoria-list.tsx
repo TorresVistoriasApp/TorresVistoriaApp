@@ -19,19 +19,26 @@ export function VistoriaList({
   }
 
   if (inspections.length === 0) {
-    return (
-      <EmptyState
-        title="Nenhuma vistoria"
-        description="Crie a primeira vistoria cautelar."
-      />
-    );
+    return <EmptyState title="Nenhuma vistoria" description="Crie a primeira vistoria cautelar." />;
   }
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {inspections.map((inspection) => (
-        <VistoriaCard key={inspection.id} inspection={inspection} />
-      ))}
+    <div className="ui-panel overflow-hidden">
+      <div
+        className="hidden grid-cols-[7rem_1.4fr_1fr_6.5rem_7rem_2.75rem] gap-x-4 border-b border-border bg-muted px-5 py-2.5 md:grid"
+        aria-hidden
+      >
+        {["Placa", "Veículo", "Cliente", "Data", "Status"].map((column) => (
+          <span key={column} className="ui-microlabel">
+            {column}
+          </span>
+        ))}
+      </div>
+      <ul className="divide-y divide-border" aria-label="Vistorias">
+        {inspections.map((inspection) => (
+          <VistoriaCard key={inspection.id} inspection={inspection} />
+        ))}
+      </ul>
     </div>
   );
 }

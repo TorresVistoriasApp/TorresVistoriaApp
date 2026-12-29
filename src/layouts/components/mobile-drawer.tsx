@@ -77,22 +77,23 @@ export function MobileDrawer() {
       />
       <div
         className={cn(
-          "mobile-drawer-panel absolute left-0 top-0 flex h-full w-[min(320px,88vw)] max-w-[320px] flex-col rounded-r-2xl border-r border-border bg-sidebar p-5 shadow-elevated transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none",
+          "mobile-drawer-panel absolute left-0 top-0 flex h-full w-[min(320px,88vw)] max-w-[320px] flex-col on-dark overflow-y-auto bg-sidebar px-4 pb-5 shadow-elevated transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none",
           visible ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        <div className="mb-6 flex items-center justify-between">
-          <BrandLogo size="md" />
+        <div className="mb-3 flex h-16 shrink-0 items-center justify-between border-b border-white/10">
+          <BrandLogo size="sm" onDark />
           <Button
             variant="ghost"
             size="icon"
             onClick={close}
             aria-label="Fechar menu"
+            className="text-white hover:bg-white/10 hover:text-white"
           >
             <X className="h-5 w-5" />
           </Button>
         </div>
-        <Sidebar onNavigate={close} className="w-full" embedded />
+        <Sidebar onNavigate={close} className="h-auto w-full flex-1" embedded />
       </div>
     </div>
   );

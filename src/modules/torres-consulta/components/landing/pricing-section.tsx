@@ -8,9 +8,9 @@ export function PricingSection() {
     <LandingSection id="planos" tone="surface" aria-labelledby="planos-title">
       <ScrollReveal>
         <SectionHeader
-          eyebrow="Investimento que evita prejuízo"
+          align="left"
           title="Pague só pela consulta que precisar"
-          description="Sem assinatura e sem fidelidade. Escolha o nível de análise e compre com a segurança que a Torres entrega."
+          description="Sem assinatura e sem fidelidade. Todos os planos incluem download na hora e cópia salva na sua conta."
           titleId="planos-title"
         />
       </ScrollReveal>
@@ -18,10 +18,6 @@ export function PricingSection() {
       <ScrollReveal delayMs={60}>
         <PricingCarousel />
       </ScrollReveal>
-
-      <p className="mt-8 text-center text-sm font-medium tracking-wide text-muted-foreground">
-        Todos os planos incluem download na hora e cópia salva na sua conta.
-      </p>
     </LandingSection>
   );
 }

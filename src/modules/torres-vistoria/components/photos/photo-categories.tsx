@@ -19,7 +19,7 @@ export function PhotoCategories({
             "touch-target rounded-full px-3 py-1.5 text-xs font-semibold transition-all",
             selected === cat
               ? "bg-primary text-primary-foreground shadow-soft"
-              : "border border-border bg-card text-muted-foreground hover:bg-brand-subtle hover:text-primary",
+              : "border border-border bg-card text-muted-foreground hover:bg-border hover:text-foreground",
           )}
         >
           {PHOTO_CATEGORY_LABELS[cat] ?? cat.replace(/_/g, " ")}

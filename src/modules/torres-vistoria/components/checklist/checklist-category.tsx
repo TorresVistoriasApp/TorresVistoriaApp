@@ -35,7 +35,7 @@ export function ChecklistCategory({
               {getChecklistCategoryLabel(category)}
             </h3>
             {description && (
-              <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground sm:line-clamp-none sm:text-xs">
+              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground sm:line-clamp-none">
                 {description}
               </p>
             )}
@@ -43,7 +43,7 @@ export function ChecklistCategory({
           <div className="flex items-center gap-2 text-xs">
             <span
               className={cn(
-                "ui-metric rounded-full border px-2.5 py-1 font-semibold",
+                "ui-metric rounded-md border px-2.5 py-1 font-semibold",
                 allDone
                   ? "border-success-border bg-success-subtle text-success"
                   : "border-border bg-muted text-muted-foreground",
@@ -52,7 +52,7 @@ export function ChecklistCategory({
               {evaluated}/{items.length}
             </span>
             {nonConform > 0 && (
-              <span className="rounded-full border border-warning-border bg-warning-subtle px-2.5 py-1 font-semibold text-warning">
+              <span className="rounded-md border border-warning-border bg-warning-subtle px-2.5 py-1 font-semibold text-warning">
                 {nonConform} {getChecklistStatusShortLabel(ChecklistStatus.NAO_CONFORME)}
               </span>
             )}

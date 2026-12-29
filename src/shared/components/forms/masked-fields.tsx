@@ -61,7 +61,7 @@ export function OptionalMaskedField<T extends FieldValues>({
                   className={cn(inputClassName, isNA && "opacity-50")}
                 />
               )}
-              <label className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground transition-colors duration-150 hover:bg-brand-subtle">
+              <label className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground transition-colors duration-150 hover:bg-muted">
                 <input
                   type="checkbox"
                   checked={isNA}

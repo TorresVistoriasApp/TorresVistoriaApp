@@ -33,332 +33,73 @@ export function InspectionWizardStepper({
   inspectionId,
   onStepClick,
 }: InspectionWizardStepperProps) {
-  const currentMeta = WIZARD_STEPS.find((s) => s.step === currentStep)!;
-
   return (
-    <nav aria-label="Progresso da vistoria" className="w-full space-y-3">
-      <ProgressBar currentStep={currentStep} />
-
-      {/* Mobile / tablet: trilha compacta + card do passo atual */}
-      <div className="space-y-3 lg:hidden">
-        <CompactStepTrack
-          currentStep={currentStep}
-          inspectionId={inspectionId}
-          onStepClick={onStepClick}
-        />
-        <CurrentStepCard
-          step={currentStep}
-          label={currentMeta.label}
-          description={currentMeta.description}
-          hint={getStepHint(currentStep)}
-          icon={currentMeta.icon}
-        />
-      </div>
-
-      {/* Desktop: stepper horizontal completo */}
-      <ol className="hidden lg:flex">
-        {WIZARD_STEPS.map(({ step, label, description, icon: Icon }, index) => {
+    <nav aria-label="Progresso da vistoria" className="w-full">
+      <ol className="grid grid-cols-3 gap-2 sm:gap-4">
+        {WIZARD_STEPS.map(({ step, label, description, icon: Icon }) => {
           const isCompleted = step < currentStep;
           const isCurrent = step === currentStep;
-          const isLocked = step > currentStep;
           const isClickable = Boolean(inspectionId && isCompleted && onStepClick);
-          const hint = isCurrent ? getStepHint(step) : "";
+          const StatusIcon = isCompleted ? Check : isCurrent ? Icon : Lock;
 
-          const node = (
-            <div
-              className={cn(
-                "flex w-full flex-col items-center gap-1.5 rounded-lg px-2 py-2",
-                isCurrent && "border border-brand-border bg-brand-subtle",
-              )}
-            >
-              <StepCircle
-                isCompleted={isCompleted}
-                isCurrent={isCurrent}
-                isLocked={isLocked}
-                icon={Icon}
-                step={step}
-                interactive={isClickable}
-                size="lg"
-              />
-              <StepLabel
-                step={step}
-                label={label}
-                description={description}
-                isCompleted={isCompleted}
-                isCurrent={isCurrent}
-                isLocked={isLocked}
-                showDescription
-              />
-              {isCurrent && hint && (
-                <p className="mt-0.5 px-1 text-center text-xs leading-relaxed text-muted-foreground">
-                  {hint}
-                </p>
-              )}
-            </div>
+          const content = (
+            <span className="block w-full pt-3 text-left">
+              <span
+                className={cn(
+                  "flex items-center gap-2 text-sm font-semibold sm:text-base",
+                  step > currentStep ? "text-subtle-foreground" : "text-foreground",
+                )}
+              >
+                <StatusIcon
+                  className={cn(
+                    "size-4 shrink-0 sm:size-5",
+                    isCompleted && "text-success",
+                    isCurrent && "text-primary",
+                  )}
+                  strokeWidth={2}
+                  aria-hidden
+                />
+                <span className="truncate">{label}</span>
+                <span className="sr-only">
+                  {isCompleted ? ", concluído" : isCurrent ? ", em andamento" : ", bloqueado"}
+                </span>
+              </span>
+              <span className="mt-0.5 hidden text-sm text-muted-foreground sm:block">
+                {description}
+              </span>
+            </span>
           );
 
           return (
             <li
               key={step}
-              className={cn("flex min-w-0", index < WIZARD_STEPS.length - 1 && "flex-1")}
-            >
-              <div className="flex min-w-0 flex-1 flex-col items-stretch">
-                {isClickable ? (
-                  <button
-                    type="button"
-                    onClick={() => onStepClick?.(step)}
-                    aria-label={`Voltar ao passo ${step}: ${label}`}
-                    className="group w-full rounded-lg"
-                  >
-                    {node}
-                  </button>
-                ) : (
-                  <div
-                    className="w-full"
-                    aria-current={isCurrent ? "step" : undefined}
-                    aria-disabled={isLocked || undefined}
-                  >
-                    {node}
-                  </div>
-                )}
-              </div>
-
-              {index < WIZARD_STEPS.length - 1 && (
-                <div className="flex min-w-2 flex-1 items-start px-1 pt-6">
-                  <div
-                    className={cn(
-                      "h-0.5 w-full rounded-full",
-                      isCompleted ? "bg-primary" : "bg-border",
-                    )}
-                    aria-hidden
-                  />
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
-  );
-}
-
-function ProgressBar({ currentStep }: { currentStep: WizardStep }) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="ui-microlabel shrink-0">
-        Passo {currentStep} de {WIZARD_STEP_COUNT}
-      </span>
-      <div className="flex min-w-0 flex-1 gap-1" aria-hidden>
-        {WIZARD_STEPS.map(({ step }) => (
-          <div
-            key={step}
-            className={cn(
-              "h-1.5 flex-1 rounded-full transition-colors duration-150",
-              step < currentStep && "bg-primary",
-              step === currentStep && "bg-brand-muted",
-              step > currentStep && "bg-muted",
-            )}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function CompactStepTrack({
-  currentStep,
-  inspectionId,
-  onStepClick,
-}: {
-  currentStep: WizardStep;
-  inspectionId?: string;
-  onStepClick?: (step: WizardStep) => void;
-}) {
-  return (
-    <ol className="flex items-start">
-      {WIZARD_STEPS.map(({ step, label, icon: Icon }, index) => {
-        const isCompleted = step < currentStep;
-        const isCurrent = step === currentStep;
-        const isLocked = step > currentStep;
-        const isClickable = Boolean(inspectionId && isCompleted && onStepClick);
-
-        const content = (
-          <div className="flex flex-col items-center gap-1.5">
-            <StepCircle
-              isCompleted={isCompleted}
-              isCurrent={isCurrent}
-              isLocked={isLocked}
-              icon={Icon}
-              step={step}
-              interactive={isClickable}
-            />
-            <span
+              aria-current={isCurrent ? "step" : undefined}
               className={cn(
-                "max-w-[4rem] truncate text-center text-[10px] font-semibold leading-none",
-                isCurrent && "text-primary",
-                isCompleted && "text-foreground",
-                isLocked && "text-subtle-foreground",
+                "min-w-0 border-t-4",
+                isCompleted && "border-success",
+                isCurrent && "border-primary",
+                step > currentStep && "border-border",
               )}
             >
-              {label}
-            </span>
-          </div>
-        );
-
-        return (
-          <li
-            key={step}
-            className={cn("flex min-w-0 items-start", index < WIZARD_STEPS.length - 1 && "flex-1")}
-          >
-            <div className="mx-auto flex shrink-0 flex-col items-center">
               {isClickable ? (
                 <button
                   type="button"
                   onClick={() => onStepClick?.(step)}
                   aria-label={`Voltar ao passo ${step}: ${label}`}
-                  className="rounded-lg"
+                  className="w-full rounded-sm underline-offset-4 hover:underline"
                 >
                   {content}
                 </button>
               ) : (
-                <div aria-current={isCurrent ? "step" : undefined}>{content}</div>
+                content
               )}
-            </div>
-            {index < WIZARD_STEPS.length - 1 && (
-              <div className="flex min-w-3 flex-1 items-center px-0.5 pt-4">
-                <div
-                  className={cn(
-                    "h-0.5 w-full rounded-full",
-                    isCompleted ? "bg-primary" : "bg-border",
-                  )}
-                  aria-hidden
-                />
-              </div>
-            )}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-function CurrentStepCard({
-  step,
-  label,
-  description,
-  hint,
-  icon: Icon,
-}: {
-  step: WizardStep;
-  label: string;
-  description: string;
-  hint: string;
-  icon: typeof Camera;
-}) {
-  return (
-    <div
-      className="flex gap-3 rounded-lg border border-brand-border bg-brand-subtle px-3.5 py-3"
-      aria-current="step"
-    >
-      <span className="ui-metric flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-primary-foreground">
-        {step}
-      </span>
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex items-center gap-2">
-          <Icon className="size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden />
-          <p className="text-sm font-bold leading-tight text-foreground">
-            {label}
-            <span className="font-normal text-muted-foreground">, {description}</span>
-          </p>
-        </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>
-      </div>
-    </div>
-  );
-}
-
-function StepCircle({
-  isCompleted,
-  isCurrent,
-  isLocked,
-  icon: Icon,
-  step,
-  interactive,
-  size = "md",
-}: {
-  isCompleted: boolean;
-  isCurrent: boolean;
-  isLocked: boolean;
-  icon: typeof Camera;
-  step: WizardStep;
-  interactive?: boolean;
-  size?: "md" | "lg";
-}) {
-  return (
-    <span
-      className={cn(
-        "relative flex shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150",
-        size === "lg" ? "size-10" : "size-8",
-        isCurrent && "border-primary bg-primary text-primary-foreground shadow-soft",
-        isCompleted && "border-primary bg-brand-subtle text-primary",
-        isLocked && "border-border bg-muted text-subtle-foreground",
-        interactive && "group-hover:bg-brand-muted",
-      )}
-    >
-      {isCompleted ? (
-        <Check className={cn(size === "lg" ? "size-4" : "size-3.5")} strokeWidth={2.5} />
-      ) : isLocked ? (
-        <Lock className={cn(size === "lg" ? "size-3.5" : "size-3")} aria-hidden />
-      ) : (
-        <Icon className={cn(size === "lg" ? "size-4" : "size-3.5")} aria-hidden />
-      )}
-      <span className="sr-only">
-        Passo {step}
-        {isCompleted ? ", concluído" : isCurrent ? ", em andamento" : ", bloqueado"}
-      </span>
-    </span>
-  );
-}
-
-function StepLabel({
-  step,
-  label,
-  description,
-  isCompleted,
-  isCurrent,
-  isLocked,
-  showDescription,
-}: {
-  step: WizardStep;
-  label: string;
-  description: string;
-  isCompleted: boolean;
-  isCurrent: boolean;
-  isLocked: boolean;
-  showDescription?: boolean;
-}) {
-  return (
-    <div className="flex w-full min-w-0 flex-col items-center gap-0.5">
-      <span
-        className={cn(
-          "text-center text-xs font-bold leading-tight",
-          isCurrent && "text-primary",
-          isCompleted && "text-foreground",
-          isLocked && "text-subtle-foreground",
-        )}
-      >
-        <span className="tabular-nums">{step}.</span> {label}
-      </span>
-      {showDescription && (
-        <span
-          className={cn(
-            "text-center text-[11px] leading-tight text-muted-foreground",
-            isCurrent && "text-brand-emphasis",
-          )}
-        >
-          {description}
-        </span>
-      )}
-    </div>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+        {getStepHint(currentStep)}
+      </p>
+    </nav>
   );
 }

@@ -99,20 +99,20 @@ export function InspectionWizardShell({
 
   return (
     <div className={cn("min-w-0 w-full space-y-4 lg:space-y-5", className)}>
-      <div className="ui-panel px-5 py-4 sm:px-6 lg:sticky lg:top-16 lg:z-10">
+      <div className="ui-panel px-5 py-3 sm:px-6 lg:sticky lg:top-16 lg:z-10">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-start gap-3">
+          <div className="flex min-w-0 items-center gap-2">
             <Button
               variant="ghost"
               size="icon"
-              className="mt-0.5 shrink-0 touch-target"
+              className="-ml-3 shrink-0"
               onClick={handleBack}
               aria-label={cancelLabel}
             >
               <ArrowLeft className="h-5 w-5" />
             </Button>
             <div className="min-w-0">
-              <h1 className="text-lg font-bold tracking-tight sm:text-xl md:text-2xl">{title}</h1>
+              <h1 className="text-xl font-semibold leading-tight sm:text-2xl">{title}</h1>
               <p className="mt-0.5 hidden text-sm text-muted-foreground sm:block">
                 Passo {currentStep} de {WIZARD_STEP_COUNT}: {stepLabels[currentStep]}
               </p>
@@ -141,10 +141,7 @@ export function InspectionWizardShell({
         <DraftAutoSaveBanner draftExpiresAt={draftExpiresAt} />
       )}
 
-      <div className="rounded-xl border border-border bg-card p-4 shadow-soft sm:p-5 lg:p-4">
-        <p className="mb-3 text-[10px] font-bold uppercase tracking-widest text-muted-foreground sm:text-xs lg:sr-only">
-          Fluxo em {WIZARD_STEP_COUNT} etapas
-        </p>
+      <div className="ui-panel px-4 pb-4 pt-0 sm:px-6 sm:pb-5">
         <InspectionWizardStepper
           currentStep={currentStep}
           inspectionId={inspectionId}

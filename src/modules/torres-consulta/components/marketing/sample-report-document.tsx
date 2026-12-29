@@ -1,8 +1,4 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Minus,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, Minus } from "lucide-react";
 import { ConsultaBrandLogo } from "@/modules/torres-consulta/components/landing/consulta-brand-logo";
 import {
   SAMPLE_STATUS_CARDS,
@@ -15,38 +11,38 @@ import {
 import { cn } from "@/shared/lib/utils";
 
 function StatusIcon({ status }: { status: "ok" | "warn" | "danger" }) {
-  if (status === "ok") return <CheckCircle2 className="h-5 w-5 text-emerald-600" />;
-  if (status === "warn") return <AlertTriangle className="h-5 w-5 text-amber-600" />;
-  return <Minus className="h-5 w-5 text-red-600" />;
+  if (status === "ok") return <CheckCircle2 className="h-5 w-5 text-success" />;
+  if (status === "warn") return <AlertTriangle className="h-5 w-5 text-warning" />;
+  return <Minus className="h-5 w-5 text-destructive" />;
 }
 
 export function SampleReportDocument() {
   const vehicle = SAMPLE_VEHICLE;
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-border/70 bg-white shadow-elevated">
+    <div className="relative overflow-hidden rounded-xl border border-border bg-card">
       {/* Marca d'água */}
       <div
         className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
         aria-hidden
       >
-        <span className="-rotate-12 select-none text-[6rem] font-black uppercase tracking-[0.3em] text-slate-900/[0.04] sm:text-[8rem]">
+        <span className="-rotate-12 select-none text-[6rem] font-display font-bold uppercase tracking-[0.3em] text-ink/[0.035] sm:text-[8rem]">
           Exemplo
         </span>
       </div>
 
-      <div className="relative border-b border-white/10 bg-slate-950 px-5 py-6 text-white sm:px-8 [&_h2]:text-white">
+      <div className="relative on-dark bg-ink-deep px-5 py-7 sm:px-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <ConsultaBrandLogo size="sm" showSubtitle={false} onDark />
-            <h2 className="mt-4 text-xl font-black text-white sm:text-2xl">
+            <h2 className="mt-4 text-2xl font-semibold text-white sm:text-3xl">
               Relatório Veicular Completo
             </h2>
-            <p className="mt-1 text-sm text-slate-300">
+            <p className="mt-1 text-sm text-ink-muted">
               Protocolo {vehicle.protocolo}, {vehicle.consultaEm}
             </p>
           </div>
-          <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-amber-300">
+          <span className="rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground">
             Documento de exemplo
           </span>
         </div>
@@ -55,10 +51,8 @@ export function SampleReportDocument() {
       <div className="relative space-y-8 p-5 sm:p-8">
         {/* Resumo */}
         <section>
-          <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">
-            Resumo do Veículo
-          </h3>
-          <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <h3 className="font-display text-xl font-semibold text-foreground">Resumo do Veículo</h3>
+          <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-4">
             {[
               ["Marca", vehicle.marca],
               ["Modelo", vehicle.modelo],
@@ -68,10 +62,8 @@ export function SampleReportDocument() {
               ["Cor", vehicle.cor],
               ["Categoria", vehicle.categoria],
             ].map(([label, value]) => (
-              <div key={label} className="rounded-xl border border-border/50 bg-slate-50/80 px-4 py-3">
-                <dt className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  {label}
-                </dt>
+              <div key={label} className="border-t border-border pt-3">
+                <dt className="text-sm text-muted-foreground">{label}</dt>
                 <dd className="mt-0.5 font-semibold text-foreground">{value}</dd>
               </div>
             ))}
@@ -79,34 +71,44 @@ export function SampleReportDocument() {
         </section>
 
         {/* Score */}
-        <section className="rounded-2xl border border-border/60 bg-gradient-to-br from-slate-50 to-white p-6">
-          <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">
-            Situação Geral
-          </h3>
+        <section className="rounded-lg bg-muted p-5 sm:p-7">
+          <h3 className="font-display text-xl font-semibold text-foreground">Situação Geral</h3>
           <div className="mt-4 flex flex-col items-center gap-4 sm:flex-row sm:gap-8">
             <div className="relative flex h-32 w-32 items-center justify-center">
               <svg className="h-full w-full -rotate-90" viewBox="0 0 100 100">
-                <circle cx="50" cy="50" r="42" fill="none" stroke="#e2e8f0" strokeWidth="8" />
                 <circle
                   cx="50"
                   cy="50"
                   r="42"
                   fill="none"
-                  stroke="#0ea5e9"
+                  stroke="var(--color-border-strong)"
+                  strokeWidth="8"
+                />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="42"
+                  fill="none"
+                  stroke="var(--color-primary)"
                   strokeWidth="8"
                   strokeDasharray={`${vehicle.score * 2.64} 264`}
                   strokeLinecap="round"
                 />
               </svg>
               <div className="absolute text-center">
-                <p className="text-3xl font-black text-foreground">{vehicle.score}</p>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Score
+                <p className="ui-metric text-4xl font-semibold leading-none text-foreground">
+                  {vehicle.score}
                 </p>
+                <p className="mt-1 text-xs text-muted-foreground">Score</p>
               </div>
             </div>
             <div>
-              <p className={cn("text-2xl font-black", SCORE_COLORS[vehicle.scoreLevel])}>
+              <p
+                className={cn(
+                  "font-display text-3xl font-semibold",
+                  SCORE_COLORS[vehicle.scoreLevel],
+                )}
+              >
                 {SCORE_LABELS[vehicle.scoreLevel]}
               </p>
               <p className="mt-2 max-w-sm text-sm text-muted-foreground">
@@ -118,10 +120,10 @@ export function SampleReportDocument() {
                   <span
                     key={level}
                     className={cn(
-                      "rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                      "rounded-md px-2.5 py-1 text-xs font-medium",
                       vehicle.scoreLevel === level
-                        ? "bg-primary/10 text-primary ring-1 ring-primary/20"
-                        : "bg-muted text-muted-foreground",
+                        ? "bg-ink text-white"
+                        : "bg-card text-muted-foreground",
                     )}
                   >
                     {SCORE_LABELS[level]}
@@ -134,20 +136,15 @@ export function SampleReportDocument() {
 
         {/* Cards status */}
         <section>
-          <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">
-            Verificações
-          </h3>
+          <h3 className="font-display text-xl font-semibold text-foreground">Verificações</h3>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {SAMPLE_STATUS_CARDS.map((card) => (
-              <div
-                key={card.id}
-                className="rounded-xl border border-border/50 bg-white p-4 shadow-soft transition-shadow hover:shadow-elevated"
-              >
+              <div key={card.id} className="rounded-lg border border-border bg-card p-4">
                 <div className="flex items-center justify-between">
                   <p className="font-semibold text-foreground">{card.label}</p>
                   <StatusIcon status={card.status} />
                 </div>
-                <p className="mt-2 text-xs text-muted-foreground">{card.detail}</p>
+                <p className="mt-1.5 text-sm text-muted-foreground">{card.detail}</p>
               </div>
             ))}
           </div>
@@ -155,22 +152,20 @@ export function SampleReportDocument() {
 
         {/* Timeline */}
         <section>
-          <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">
-            Linha do Tempo
-          </h3>
-          <ol className="relative mt-4 space-y-0 border-l-2 border-primary/20 pl-6">
+          <h3 className="font-display text-xl font-semibold text-foreground">Linha do Tempo</h3>
+          <ol className="relative mt-4 space-y-0 border-l-2 border-border pl-6">
             {SAMPLE_TIMELINE.map((item) => (
               <li key={item.date} className="relative pb-6 last:pb-0">
                 <span
                   className={cn(
                     "absolute -left-[1.6rem] top-1 h-3 w-3 rounded-full ring-4 ring-white",
-                    item.type === "ok" && "bg-emerald-500",
-                    item.type === "warn" && "bg-amber-500",
-                    item.type === "info" && "bg-sky-500",
+                    item.type === "ok" && "bg-success",
+                    item.type === "warn" && "bg-warning",
+                    item.type === "info" && "bg-ink",
                   )}
                 />
-                <p className="text-xs font-bold text-primary">{item.date}</p>
-                <p className="mt-0.5 text-sm text-foreground">{item.event}</p>
+                <p className="text-sm font-semibold text-foreground">{item.date}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">{item.event}</p>
               </li>
             ))}
           </ol>
@@ -178,14 +173,12 @@ export function SampleReportDocument() {
 
         {/* Fotos */}
         <section>
-          <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">
-            Fotos Históricas
-          </h3>
+          <h3 className="font-display text-xl font-semibold text-foreground">Fotos Históricas</h3>
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {SAMPLE_VEHICLE_PHOTOS.map((photo) => (
               <figure
                 key={photo.src}
-                className="group overflow-hidden rounded-xl border border-border/60 bg-slate-50 shadow-soft"
+                className="group overflow-hidden rounded-lg border border-border bg-card"
               >
                 <div className="aspect-[4/3] overflow-hidden">
                   <img
@@ -196,7 +189,7 @@ export function SampleReportDocument() {
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                 </div>
-                <figcaption className="border-t border-border/40 px-2 py-1.5 text-center text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <figcaption className="border-t border-border/40 px-3 py-2 text-sm text-muted-foreground">
                   {photo.label}
                 </figcaption>
               </figure>
@@ -205,7 +198,7 @@ export function SampleReportDocument() {
         </section>
 
         {/* Observações */}
-        <section className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-5">
+        <section className="rounded-lg border border-warning-border bg-warning-subtle p-5">
           <h3 className="font-semibold text-foreground">Observações</h3>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
             <li>Dados consolidados de múltiplas fontes oficiais e parceiros homologados.</li>
@@ -216,12 +209,12 @@ export function SampleReportDocument() {
         </section>
       </div>
 
-      <footer className="border-t border-border/60 bg-slate-50 px-5 py-4 text-center text-xs text-muted-foreground sm:px-8">
+      <footer className="border-t border-border bg-muted px-5 py-4 text-center text-xs text-muted-foreground sm:px-8">
         <p>
           Este documento é apenas um exemplo ilustrativo. Os dados apresentados são fictícios e não
           representam um veículo real.
         </p>
-        <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground/80">
+        <p className="mt-2 text-xs leading-relaxed">
           Fotos do Volkswagen T-Cross via Wikimedia Commons (licenças Creative Commons).
         </p>
       </footer>

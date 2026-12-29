@@ -31,7 +31,7 @@ export function NotificationBell() {
       >
         <Bell className="h-5 w-5" />
         {unread > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[11px] font-semibold text-destructive-foreground">
             {unread > 9 ? "9+" : unread}
           </span>
         )}
@@ -48,11 +48,11 @@ export function NotificationBell() {
             />
             <div className="ui-panel-elevated fixed right-4 top-16 z-50 mt-2 w-[calc(100vw-2rem)] max-w-sm overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-                <p className="text-sm font-bold tracking-tight">Notificações</p>
+                <p className="font-display text-base font-semibold">Notificações</p>
                 {unread > 0 && (
                   <button
                     type="button"
-                    className="shrink-0 text-xs font-semibold text-primary hover:underline"
+                    className="shrink-0 text-[13px] font-medium text-primary hover:underline"
                     onClick={() => void markAllRead.mutateAsync()}
                   >
                     Marcar todas como lidas
@@ -89,7 +89,7 @@ export function NotificationBell() {
                             {inspectionId && (
                               <Link
                                 to={ROUTES.inspection(inspectionId)}
-                                className="mt-1 inline-block text-xs font-semibold text-primary hover:underline"
+                                className="mt-1 inline-block text-[13px] font-medium text-primary hover:underline"
                                 onClick={() => {
                                   if (!n.read_at) void markRead.mutateAsync(n.id);
                                   setOpen(false);
@@ -102,7 +102,7 @@ export function NotificationBell() {
                           {!n.read_at && (
                             <button
                               type="button"
-                              className="shrink-0 text-xs font-semibold text-primary hover:underline"
+                              className="shrink-0 text-[13px] font-medium text-primary hover:underline"
                               onClick={() => void markRead.mutateAsync(n.id)}
                             >
                               Lida

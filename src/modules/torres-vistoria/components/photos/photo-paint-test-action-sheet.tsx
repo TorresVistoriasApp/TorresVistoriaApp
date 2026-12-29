@@ -58,7 +58,7 @@ export function PhotoPaintTestActionSheet({
                       "flex items-start gap-3 rounded-xl border-2 px-3 py-3 text-left transition-colors",
                       isSelected
                         ? "border-primary bg-brand-subtle"
-                        : "border-border bg-card hover:bg-brand-subtle",
+                        : "border-border bg-card hover:bg-muted",
                     )}
                   >
                     <Icon
